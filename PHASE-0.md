@@ -29,15 +29,16 @@ _Parent: `IMPLEMENTATION_PLAN.md` §4. Budget: ~10–13 h across 4–5 sessions 
 
 **Exit:** `npm install && npm run lint && npm test` all green on the empty skeleton; first commit; GitHub repo created (public) and pushed.
 
-### T0.2 — OpenFOAM in Docker (updated 2026-09-27: WSL → Docker, per Elliot)
-OpenFOAM has no native Windows build; WSL was superseded by Docker (C: drive is full; Docker data movable to D:; self-contained image).
-1. **User steps**: start Docker Desktop; Settings → Resources → Advanced → point the container disk/WSL data at **D:** (C: has 1.8 GB free).
-2. `docker build -t wcc-foam:14 .` (or just run `scripts/foam.sh` — it auto-builds). Image = `ubuntu:24.04` + `openfoam14` from the official apt repo (key: `https://dl.openfoam.org/gpg.key`, dist `noble`) + `python3-numpy`/`python3-pytest`. **All Python (converter, prebake, pytest) runs inside this same container** via `scripts/foam.sh` — one pinned env.
-3. Record exact version string in the Progress log — it becomes part of `build-verify` output.
-4. **GPL check** (PLAN.md system check): `scripts/foam.sh cat /opt/openfoam14/etc/openfoam/license*` (or equivalent) shows GPLv3; health module asserts the license file exists in the image.
-5. Smoke: run OpenFOAM's `cavity` tutorial inside the container to prove the toolchain.
+### T0.2 — OpenFOAM on native Ubuntu (updated 2026-09-28: Docker → native Ubuntu dual boot, per Elliot)
+The machine dual-boots into a native Ubuntu install; **that is now the primary dev environment**. Everything (Node, Python, OpenFOAM) runs natively there — no Docker, no WSL. The Windows side stays available for IDE use; `Dockerfile` + `scripts/foam.sh` remain in-repo as a portable fallback but are no longer on the critical path.
+1. On the Ubuntu side: `bash <repo>/scripts/setup-native-ubuntu.sh` (detects codename, adds the official apt repo — key `https://dl.openfoam.org/gpg.key` — installs `openfoam14` + `python3-numpy`/`python3-pytest`, sources `/opt/openfoam14/etc/bashrc` from `~/.bashrc` idempotently).
+2. Record exact `simpleFoam --version` string in the Progress log — it becomes part of `build-verify` output.
+3. **GPL check** (PLAN.md system check): license file under `/opt/openfoam14/etc/` shows GPLv3; the health module asserts its presence.
+4. Smoke: run OpenFOAM's `cavity` tutorial end-to-end to prove the toolchain.
 
-**Exit:** `scripts/foam.sh simpleFoam --version` prints v14.x; cavity tutorial converges; `scripts/foam.sh python3 -c "import numpy"` works; `npm run test:py` green in-container.
+**Exit:** `simpleFoam --version` prints v14.x in a login shell; cavity converges; `python3 -c "import numpy"` works; `npm run test:py` (now plain `python3 -m pytest tests/python -q` — no container wrapper) green.
+
+**Env note (Ubuntu side):** the repo lives on the shared D: (NTFS) mount. That's fine for a repo this size; if Vite's file-watching misbehaves on the NTFS mount, copy the repo to `~/wind-comfort-calculator` and sync via git, and keep CFD cases in `~/wind-comfort/cases/` (ext4) with final `.npz`/`.json` copied back into the repo.
 
 ### T0.3 — Port `convert_building_cfd.py` → `scripts/convert_building_cfd.py` (~2 h)
 Re-implement under MIT header (no RTWT code copied — re-implemented from the documented format):
@@ -95,9 +96,18 @@ Run sequence (one script: `scripts/run_case.sh`, invoked via `scripts/foam.sh ba
 ## Progress log
 
 - **2026-09-27, T0.1 (mostly done):** git init (main); workspaces scaffolded (`app/` Vite 8 + three 0.186 + fflate, `server/` stub); ESLint flat config + Prettier + ruff (`pyproject.toml`); MIT `LICENSE`; README stub; dir skeleton; `npm install/build/test/lint` all green. Full-res `data/building_cache/` gitignored (100 MB binaries stay local; web copies in `app/public/cache/` are committed).
-- **2026-09-27, WSL → Docker pivot (Elliot):** `Dockerfile` (ubuntu:24.04 + openfoam14 + python3) + `scripts/foam.sh` wrapper added; WSL setup script deleted. All Python now runs in-container.
-- **Blocked on user:** (a) start Docker Desktop + Settings → Resources → Advanced → move container disk to **D:** (C: is 100% full, 1.8 GB free — the ~2 GB image won't fit); (b) install gh CLI (`winget install --id GitHub.cli` — the in-session download was blocked by the tooling permission classifier) then `gh auth login`.
-- **Note:** root `npm test` is TS-only for now; `npm run test:all` (adds in-container pytest) goes live once the image builds (T0.2).
+- **2026-09-27, WSL → Docker pivot (Elliot):** `Dockerfile` (ubuntu:24.04 + openfoam14 + python3) + `scripts/foam.sh` wrapper added; WSL setup script deleted. All Python would have run in-container.
+- **2026-09-28, Docker → native-Ubuntu pivot (Elliot, final):** development moves to the machine's native Ubuntu install (dual boot). `scripts/setup-native-ubuntu.sh` added (native apt install of openfoam14). `Dockerfile`/`foam.sh` demoted to portable fallback. Docker image was **never built** (pivot happened first). Docker Desktop's WSL data was moved to `D:\docker` that morning (C: freed from 1.8 GB → ~110 GB) but Docker is now unused by this project. Test scripts switched back to plain `python3 -m pytest`.
+- **State at handoff:** T0.1 complete and committed (`378a61b`, `10f00c6` + this commit). No remote yet — **GitHub repo creation + first push is the first task on the Ubuntu side** (needs `gh auth login` there). T0.2–T0.7 pending, all to run on Ubuntu.
+
+## Resume on Linux (checklist for the Ubuntu session)
+
+1. Boot into Ubuntu; confirm the D: drive is mounted (e.g. `/mnt/d` or an fstab entry) and `cd` to this repo.
+2. `bash scripts/setup-native-ubuntu.sh` (asks sudo password once; ~10 min).
+3. T0.2 smoke: record `simpleFoam --version`; run the `cavity` tutorial.
+4. GitHub: install `gh` (apt/snap), `gh auth login`, create the **public** repo, push, enable CI (GitHub Actions: lint + tests on push).
+5. Continue T0.3 (converter port + golden tests) → T0.4 (TS metrics) → T0.5 (build-verify/health) → T0.6 (case template + first E2E at `endTime 500`) → T0.7 (tag `phase-0`).
+6. If file-watching on the NTFS mount is flaky: work from a `~/wind-comfort-calculator` copy synced by git; keep CFD cases in `~/wind-comfort/cases/`.
 
 ## Session plan (at 5–10 h/week)
 
@@ -114,5 +124,6 @@ Run sequence (one script: `scripts/run_case.sh`, invoked via `scripts/foam.sh ba
 - **Q1 (superseded)** — Python env: was "WSL Python only"; after the WSL→Docker switch, **all Python runs inside the `wcc-foam:14` container** via `scripts/foam.sh` (same container as OpenFOAM — one pinned env, numpy/pytest included in the image).
 - **Q2 (superseded)** — Case location: was "WSL `$HOME`"; now cases live in **repo `data/cases/`** (gitignored), mounted into the container at `/work` — visible in Windows Explorer, single location. Accept the slower cross-OS I/O; final `.npz`/`.json` still land in `data/building_cache/` (+ web copies to `app/public/cache/`).
 - **Q3** — Phase 0 E2E run: **`endTime 500`** (steady simpleFoam, near-converged); Phase 2 pre-bake matrix re-runs at 1500 — idempotent via cache key.
-- **Q4** — **`gh` CLI via `winget install --id GitHub.cli`** + `gh auth login`, then repo creation/push/CI from this session. (In-session binary download was blocked by the permission classifier — user installs manually.)
-- **Runtime (supersedes IMPLEMENTATION_PLAN §0)** — **Docker Desktop**, not WSL. `Dockerfile` (ubuntu:24.04 + openfoam14 apt + python3) at repo root; `scripts/foam.sh` wrapper. Trigger: C: drive 100% full (1.8 GB) — Docker container disk movable to D: (795 GB free).
+- **Q4** — `gh` CLI for GitHub push/CI. On the Ubuntu side: `sudo apt install gh` (GitHub's apt repo) or `snap install gh`, then `gh auth login`. (Windows `winget` route is moot now that dev moved to Ubuntu; the earlier in-session binary download was blocked by the permission classifier anyway.)
+- **Runtime (2026-09-28, final)** — **native Ubuntu (dual boot) is the primary dev environment.** Chain: WSL → Docker → native Ubuntu. Trigger: user develops on the Ubuntu install; native OpenFOAM = simplest + fastest pipeline. `Dockerfile`/`scripts/foam.sh` kept as portable fallback (also documents the apt recipe). Docker Desktop's WSL data was moved to `D:\docker` on 2026-09-28 (C: had 1.8 GB free → now ~110 GB free) but Docker is no longer used by this project.
+- **Machine check adaptation** — PLAN.md's "Win11/win32" check was written for a Windows build host. On the Ubuntu dev host, `build-verify` asserts the dev OS generically (linux + expected distro) instead; the web app builds identically on both. PLAN.md itself (Elliot's spec) is left untouched.

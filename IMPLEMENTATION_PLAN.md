@@ -6,7 +6,7 @@ _Detailed build plan · 2026-09-27 · complements `PLAN.md` (top-level spec) · 
 
 | Decision | Choice |
 |---|---|
-| OpenFOAM runtime | **Docker Desktop** (updated 2026-09-27; WSL rejected — C: drive full, container disk movable to D:). Image `wcc-foam:14` = ubuntu:24.04 + openfoam14 (official apt repo) + python3; wrapper `scripts/foam.sh`. OpenFOAM has no native Windows build. |
+| OpenFOAM runtime | **Native Ubuntu (dual-boot install) — primary dev environment** (final, 2026-09-28; chain was WSL → Docker → native). OpenFOAM v14 via official apt repo (`scripts/setup-native-ubuntu.sh`). OpenFOAM has no native Windows build, which is why the dev host is the Linux side. `Dockerfile` + `scripts/foam.sh` remain as a portable fallback. |
 | Phasing | **Viewer-first**: pre-baked cache + viewer ships before any live OpenFOAM upload path. |
 | Frontend | **three.js + Vite**, plain TypeScript, no framework. |
 | Deployment | **Static, free tier** (GitHub Pages or Cloudflare Pages). Live-CFD stays local-only until first freelance income (money guardrail in `../CLAUDE.md`). |
@@ -34,7 +34,7 @@ Non-goals (explicit, per parent CLAUDE.md "one product, one niche"): no accounts
 │ Node.js backend (Express, local dev only)                 │
 │  · Phase A: not needed (files served statically)          │
 │  · Phase B: upload velocity+mesh → generate OpenFOAM case │
-│    → `docker run wcc-foam:14 simpleFoam` → sample → cache │
+│    → `simpleFoam` (native Ubuntu) → sample → cache        │
 │ scripts/convert_building_cfd.py (ported, open license)    │
 │ scripts/health + build-verify.log pipeline (PLAN.md)      │
 └───────────────────────────────────────────────────────────┘
@@ -94,7 +94,7 @@ wind-comfort-calculator/
 │  ├─ routes/{upload,cases}.ts
 │  └─ pipeline/
 │     ├─ casegen.ts             # template → OpenFOAM case dir (system/0/constant)
-│     ├─ runOpenfoam.ts         # child_process → `bash scripts/foam.sh …simpleFoam…`
+│     ├─ runOpenfoam.ts         # child_process → `simpleFoam -parallel` (native)
 │     └─ convert.ts             # child_process → python3 scripts/convert_building_cfd.py
 │
 ├─ scripts/
@@ -107,7 +107,7 @@ wind-comfort-calculator/
 │  ├─ building_cache/           # full-res <sha256>.npz + .json (source of truth)
 │  ├─ building_meshes/          # *.ply
 │  ├─ case_template/            # OpenFOAM case skeleton (controlDict, fvSchemes, …)
-│  └─ cases/                    # generated cases — gitignored, mounted into container
+│  └─ cases/                    # generated cases — gitignored (or ~/wind-comfort/cases on ext4)
 │
 ├─ tests/
 │  ├─ python/                   # pytest for converter + prebake (golden .npz fixture)
@@ -116,19 +116,19 @@ wind-comfort-calculator/
 └─ public-site/                 # static build output (deploy artifact), gitignored
 ```
 
-Docker note: the repo root is mounted into the container at `/work` (`scripts/foam.sh` handles this), so cases in `data/cases/` are both user-visible in Windows and container-writable. Cross-OS (gRPC-FUSE) I/O is slower than native — acceptable at our case sizes; keep per-run file churn modest.
+Native-Ubuntu note: development happens on the dual-boot Ubuntu install. Repo lives on the shared D: (NTFS) mount — fine at this size; if Vite file-watching misbehaves on NTFS, work from a `~/wind-comfort-calculator` git copy and keep CFD cases in `~/wind-comfort/cases/` (ext4), copying final `.npz`/`.json` back into the repo.
 
 ## 4. Phases
 
 ### Phase 0 — Foundations (≈1 wk, ~8 h)
 1. `git init`, `.gitignore`, npm workspaces scaffold (`app/`, `server/`, `scripts/`), ESLint + Prettier (TS), `ruff` (py).
-2. **OpenFOAM in Docker** (`Dockerfile` at repo root: ubuntu:24.04 + `openfoam14` from `dl.openfoam.org` apt repo + python3-numpy/pytest):
-   - build via `scripts/foam.sh` (auto-builds `wcc-foam:14`), verify `simpleFoam --version`
-   - Docker container disk moved to D: (C: is full) — user step in Docker Desktop settings
+2. **OpenFOAM on native Ubuntu** (`scripts/setup-native-ubuntu.sh`: codename check + `openfoam14` from the `dl.openfoam.org` apt repo + python3-numpy/pytest + bashrc sourcing):
+   - run on the Ubuntu install, verify `simpleFoam --version`
    - record version + confirm **GPL** license (PLAN.md system check) — health module asserts this
+   - (`Dockerfile` at repo root remains as the portable fallback for Windows/cloud use.)
 3. Port `convert_building_cfd.py` → `scripts/` (open license, identical CLI & output format); port `wind_metrics.py` math → `app/src/metrics/windMetrics.ts`.
 4. **Build-verify pipeline** (PLAN.md "Top-Level Checks"):
-   - `npm run build-verify` → (a) machine check: assert `process.platform === 'win32'` + `os.release()` matches `10.0.26*`; (b) system check: `scripts/foam.sh simpleFoam --version` + license-file grep in image; (c) append JSON-lines entry `{ts, stage, ok, detail}` to `build-verify.log`; (d) `scripts/health.mjs` parses the log + checks mesh/cache counts, node deps, converter import → exit code.
+   - `npm run build-verify` → (a) machine check: assert dev OS (linux/Ubuntu on the primary host; win32 also accepted since the app builds on both); (b) system check: `simpleFoam --version` + GPLv3 license-file check; (c) append JSON-lines entry `{ts, stage, ok, detail}` to `build-verify.log`; (d) `scripts/health.mjs` parses the log + checks mesh/cache counts, node deps, converter import → exit code.
 5. **First end-to-end proof**: one `simpleFoam` run in the container on `tower_smooth_isolated_000` (case from template, inlet 10 m/s) → CSV sample on regular grid → converter → new `.npz`+`.json`. This single artifact unblocks the whole viewer phase.
 
 **Exit criteria:** `npm run build-verify` green; one valid cache entry produced by *our* pipeline; unit tests on cache-key + metrics green (golden fixture = RTWT's `6d9abafad49af3d8` pair: key reproducibility, array shapes/dtypes).
@@ -186,7 +186,7 @@ Docker note: the repo root is mounted into the container at `/work` (`scripts/fo
 | `npm run build` | build-verify → static build → `public-site/` |
 | `npm run build-verify` | machine check → system check → log append → health |
 | `npm run health` | `scripts/health.mjs` only |
-| `npm run prebake` | `scripts/foam.sh python3 scripts/prebake.py` (in-container OpenFOAM) |
+| `npm run prebake` | `python3 scripts/prebake.py` (native OpenFOAM, Ubuntu) |
 | `npm test` | vitest (TS) + pytest (python) |
 | `npx vitest run tests/ts/windMetrics.test.ts` | single test file |
 
@@ -194,7 +194,7 @@ Docker note: the repo root is mounted into the container at `/work` (`scripts/fo
 
 | Risk | Mitigation |
 |---|---|
-| Docker Desktop quirks (disk on full C:, gRPC-FUSE I/O, engine not running) | Move container disk to D: before first build (user step); `foam.sh` fails fast with a clear message if the engine is down; keep case file churn modest. |
+| Dual-boot friction (NTFS repo mount, OS switches, divergent envs) | `.gitattributes` enforces LF; all tooling pinned by the repo (lockfiles, setup scripts); cases on ext4 `~/wind-comfort/cases` if the NTFS mount misbehaves; one OS at a time, state handoff recorded in `PHASE-0.md`. |
 | Cloudflare 25 MB/file limit vs cache size | `--web` downsample cap (≤96³ ≈ ≤15 MB). Full-res stays local. |
 | 5M-point RTWT cache is too big for browsers | Web copies downsampled; browser only ever loads ≤~15 MB .npz. |
 | 9p filesystem I/O slow for CFD | Cases run inside WSL `$HOME`; only final `.npz` written to `/mnt/d`. |

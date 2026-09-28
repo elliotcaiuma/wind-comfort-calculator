@@ -8,16 +8,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Business context: this is Phase 2 of Elliot's career plan — the business rules (positioning, scope discipline, honest claims, money guardrails) live in the parent `D:\Project_Archive\bussiness\CLAUDE.md`. This is a *demo product*, not a SaaS: success = one public URL + one LinkedIn post.
 
-## Environment facts (verified 2026-09-27 — re-verify before relying on them)
+## Environment facts (updated 2026-09-28 — re-verify before relying on them)
 
-- Windows 11 Home (10.0.26200), win32 — matches the required build target.
-- **OpenFOAM runs in Docker** (decision 2026-09-27; OpenFOAM has no native Windows build). Image `wcc-foam:14` is built from the repo `Dockerfile` (ubuntu:24.04 + `openfoam14` from the official `dl.openfoam.org` apt repo + python3-numpy/pytest); invoke anything via `bash scripts/foam.sh <cmd>` (auto-builds, mounts repo at `/work`, 8 GB memory cap). No host install of OpenFOAM exists; `D:\Project_Archive\OpenFOAM\` is just an old case working dir. Docker Desktop is installed but its engine may be stopped — start it first. **C: drive is 100% full (≈1.8 GB free)** — the Docker container disk must live on D: (Docker Desktop → Settings → Resources → Advanced).
-- All Python (converter, prebake, pytest) runs **in-container** via `scripts/foam.sh` — the Windows `python3` (3.14.6) is only for ad-hoc use; `python` itself is not on PATH (broken Store alias). Node.js v24.18.0 is available.
-- Not a git repository yet.
+- **Primary dev environment: the machine's native Ubuntu install (dual boot).** The machine is Windows 11 Home (10.0.26200) + Ubuntu. All development — Node, Python, OpenFOAM — happens on the Ubuntu side; Windows is for IDE access. Runtime chain decided 2026-09-27/28: WSL → Docker → **native Ubuntu** (final).
+- **OpenFOAM v14 installs natively on Ubuntu** via `scripts/setup-native-ubuntu.sh` (official `dl.openfoam.org` apt repo; supports jammy/noble/plucky/questing/resolute; installs to `/opt/openfoam14`, sourced from `~/.bashrc`). OpenFOAM has no native Windows build — that's why dev lives on the Linux side. `Dockerfile` + `scripts/foam.sh` exist in-repo as a portable fallback (Windows/cloud) and are not on the critical path.
+- The repo sits on the shared **D: (NTFS)** drive — visible from both OSes; `.gitattributes` enforces LF. If Vite file-watching misbehaves on the NTFS mount on Ubuntu, work from a `~/wind-comfort-calculator` git copy and keep CFD cases in `~/wind-comfort/cases/` (ext4).
+- On the Windows side (if used): Node v24.18.0; `python3` 3.14.6 (broken `python` Store alias); `gh` CLI not installed; Docker Desktop present (its WSL data moved to `D:\docker` on 2026-09-28, C: freed from 1.8 GB → ~110 GB) but **not used by this project**.
+- Git repo: initialized on `main`, local only — **no remote yet**. First push happens on the Ubuntu side (needs `gh auth login` there). See `PHASE-0.md` → "Resume on Linux".
 
 ## Build sequence convention (from PLAN.md)
 
-Before building, run the top-level checks in order: (1) machine check (Win11/win32), (2) system check (OpenFOAM present + GPL), (3) create/append `build-verify.log` and parse it back, (4) confirm the `health` module (tracks build health) exists, then build. Keep these as real, verifiable steps rather than narrative.
+Before building, run the top-level checks in order: (1) machine check (dev host OS — Ubuntu primary, win32 also acceptable since the web app builds on both), (2) system check (OpenFOAM present + GPL), (3) create/append `build-verify.log` and parse it back, (4) confirm the `health` module (tracks build health) exists, then build. Keep these as real, verifiable steps rather than narrative.
 
 ## Inherited code (source of truth lives in the RTWT repo)
 
