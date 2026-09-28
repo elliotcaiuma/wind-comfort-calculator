@@ -1,0 +1,12 @@
+# Repo is touched from both Windows and native Ubuntu (dual boot) —
+# normalize line endings so neither OS sees phantom diffs.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.py text
+*.sh text eol=lf
+*.npz binary
+*.ply binary
+*.stl binary
+*.png binary
+*.ico binary
