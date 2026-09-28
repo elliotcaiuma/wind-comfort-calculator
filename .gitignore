@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Builds
+dist/
+public-site/
+
+# Generated CFD artifacts (full-res cache is local-only; the small web copies
+# under app/public/cache/ ARE committed — they are the deployable payload)
+data/cases/
+data/building_cache/
+
+# Logs
+build-verify.log
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

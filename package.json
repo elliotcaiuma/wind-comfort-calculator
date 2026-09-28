@@ -1,0 +1,26 @@
+{
+  "name": "wind-comfort-calculator",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pedestrian wind comfort in your browser — OpenFOAM + three.js",
+  "workspaces": [
+    "app",
+    "server"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace app",
+    "build": "npm run build --workspace app",
+    "test": "npm run test --workspace app",
+    "test:py": "bash scripts/foam.sh python3 -m pytest tests/python -q",
+    "test:all": "npm run test && npm run test:py",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.11.0",
+    "prettier": "^3.9.9",
+    "typescript-eslint": "^8.70.1"
+  }
+}
