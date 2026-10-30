@@ -451,7 +451,11 @@ def main(argv=None) -> int:
             EXTENT_MAX=np.array([wnx - 1, wny - 1, wnz - 1], dtype="<i4"),
         )
         wside = dict(sidecar)
-        wspacing = [a * d / e for a, d, e in zip(spacing, extent, wext, strict=False)]
+        # downsample keeps the first+last point (np.linspace(0, n-1, new)), so
+        # the resampled grid spans (d-1)*a over (e-1) intervals:
+        wspacing = [
+            a * (d - 1) / (e - 1) for a, d, e in zip(spacing, extent, wext, strict=False)
+        ]
         wside["grid"] = {"origin": origin.tolist(), "spacing": wspacing, "dims": list(wext)}
         wjson.write_text(json.dumps(wside, indent=2))
         print(f"wrote web copy {wnpz} ({wnpz.stat().st_size / 1e6:.2f} MB, grid {wext})")

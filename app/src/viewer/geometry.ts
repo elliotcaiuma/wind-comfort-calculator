@@ -131,13 +131,15 @@ function planeBasis(d: Vec3): { du: Vec3; u: Vec3; v: Vec3 } {
 }
 
 /** n×n seed grid on the plane through `center` perpendicular to `d`.
- *  Point (i,j) = center + (i/(n-1) − 0.5)·rangeU·u + (j/(n-1) − 0.5)·rangeV·v. */
+ *  Point (i,j) = center + (i/(n-1) − 0.5)·rangeU·u + (j/(n-1) − 0.5)·rangeV·v.
+ *  n=1 degenerates to a single seed at `center`; n<1 returns no seeds. */
 export function makeSeedPlane(
   d: Vec3,
   center: Vec3,
   rangeUV: [number, number],
   n: number
 ): Vec3[] {
+  if (n < 2) return n === 1 ? [[center[0], center[1], center[2]]] : [];
   const { du, u, v } = planeBasis(d);
   const pts: Vec3[] = [];
   for (let j = 0; j < n; j++)

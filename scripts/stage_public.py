@@ -21,6 +21,16 @@ REPO = Path(__file__).resolve().parents[1]
 APP_STATE_PREFIX = "omni:rtwt:app_state:"
 
 
+def _wind_component(part: str, prefix: str, default: float = 0.0) -> float:
+    """Parse `<prefix><float>` (e.g. 'az=270'); a missing/empty/malformed
+    value degrades to `default` instead of raising, so one malformed sidecar
+    can't abort staging of every case."""
+    try:
+        return float(part.removeprefix(prefix).strip())
+    except ValueError:
+        return default
+
+
 def entry_from_sidecar(path: Path) -> dict:
     s = json.loads(path.read_text())
     attrs = {
@@ -35,8 +45,8 @@ def entry_from_sidecar(path: Path) -> dict:
         "building": building,
         "facade": facade,
         "speed": float(attrs.get("windSpeed", 0)),
-        "az": float(az_s.removeprefix("az=")),
-        "el": float(el_s.removeprefix("el=")),
+        "az": _wind_component(az_s, "az="),
+        "el": _wind_component(el_s, "el="),
         "grid": s.get("grid"),
         **({"forces": s["forces"]} if "forces" in s else {}),
     }

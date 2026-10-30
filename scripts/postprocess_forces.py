@@ -251,6 +251,18 @@ def main(argv: list[str] | None = None) -> int:
     grid_dir = grid_dirs[-1] if grid_dirs else None
     if grid_dir is not None and (grid_dir / "grid_U.csv").exists():
         u_csv = grid_dir / "grid_U.csv"
+        # Grid geometry: derived from the sampled CSV for EVERY elevation (the
+        # viewer + converter need it for all cases, el included) — independent
+        # of the momentum-balance diagnostic below (el = 0 only).
+        pts = np.loadtxt(u_csv, comments="#", ndmin=2)
+        mn, mx = pts[:, :3].min(axis=0), pts[:, :3].max(axis=0)
+        dims = [int(len(np.unique(pts[:, i]))) for i in range(3)]
+        spacing = (mx - mn) / np.array([n - 1 for n in dims])
+        grid = {
+            "origin": [float(v) for v in mn],
+            "spacing": [float(v) for v in spacing],
+            "dims": dims,
+        }
         if mb["valid"]:
             mb.update(momentum_balance(u_csv, info["pressure_anchor"], d, u_inf, rho))
             if mb["deficit_N"] is not None and Fd:
@@ -272,16 +284,6 @@ def main(argv: list[str] | None = None) -> int:
                 "corner jets, so the ratio is a diagnostic, not a validation; "
                 "the forceCoeffs surface integral (Cd) is the drag authority."
             )
-
-        pts = np.loadtxt(u_csv, comments="#", ndmin=2)
-        mn, mx = pts[:, :3].min(axis=0), pts[:, :3].max(axis=0)
-        dims = [int(len(np.unique(pts[:, i]))) for i in range(3)]
-        spacing = (mx - mn) / np.array([n - 1 for n in dims])
-        grid = {
-            "origin": [float(v) for v in mn],
-            "spacing": [float(v) for v in spacing],
-            "dims": dims,
-        }
     else:
         print("warning: no postProcessing/grid/<time>/grid_U.csv found — "
               "momentum balance and grid info skipped", file=sys.stderr)

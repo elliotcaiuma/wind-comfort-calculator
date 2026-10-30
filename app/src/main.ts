@@ -61,6 +61,9 @@ async function main(): Promise<void> {
   let stream: THREE.LineSegments | null = null;
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
+  // case-load generation: a load is superseded if a newer one started after it,
+  // so a slow earlier fetch can't clobber a newer case's scene
+  let gen = 0;
 
   let man;
   try {
@@ -193,15 +196,21 @@ async function main(): Promise<void> {
   opSlider.addEventListener("input", updateSlice);
 
   const load = async (key: string) => {
+    const myGen = ++gen;
+    const current = () => myGen === gen; // false once a newer load starts
     try {
       setStatus(`loading ${key} …`);
       const { entry, npz } = await loadCase(man, key);
+      if (!current()) return; // superseded by a newer case
       const b = await loadBuildingPly(
         `meshes/${entry.building}_${entry.facade}.ply`
       );
+      if (!current()) return; // superseded by a newer case
       if (building) {
         handles.scene.remove(building.mesh);
         building.mesh.geometry.dispose();
+        const bm = building.mesh.material as THREE.Material | THREE.Material[];
+        (Array.isArray(bm) ? bm : [bm]).forEach((m) => m.dispose());
       }
       building = b;
       handles.scene.add(b.mesh);
@@ -254,12 +263,7 @@ async function main(): Promise<void> {
       ];
       if (windInd) {
         handles.scene.remove(windInd);
-        windInd.traverse((o) => {
-          const obj = o as THREE.Mesh;
-          if (obj.geometry) obj.geometry.dispose();
-          const mat = obj.material as THREE.Material | THREE.Material[] | undefined;
-          if (mat) (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
-        });
+        disposeGroup(windInd);
       }
       windInd = buildWindIndicator(entry.az, entry.el, bc);
       handles.scene.add(windInd);
@@ -295,6 +299,7 @@ async function main(): Promise<void> {
           (f ? ` — Cd ${f.Cd.toFixed(3)}` : "")
       );
     } catch (e) {
+      if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);
     }
   };

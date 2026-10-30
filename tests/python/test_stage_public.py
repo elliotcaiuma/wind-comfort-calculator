@@ -109,3 +109,44 @@ def test_stage_public_empty_cache(cache_dir, tmp_path):
     ]) == 0
     man = json.loads((out / "cache" / "manifest.json").read_text())
     assert man["cases"] == []
+
+
+def test_wind_component_parses_and_degrades():
+    assert sp._wind_component("az=270", "az=") == 270.0
+    assert sp._wind_component("el=-45", "el=") == -45.0
+    assert sp._wind_component("el=12.5", "el=") == 12.5
+    # missing / empty / malformed values degrade to the default instead of
+    # raising, so one bad sidecar can't abort staging of every case
+    assert sp._wind_component("", "az=") == 0.0
+    assert sp._wind_component("az=", "az=") == 0.0
+    assert sp._wind_component("az=abc", "az=") == 0.0
+
+
+def test_stage_public_malformed_wind_direction_degrades_to_zero(
+    cache_dir, _mesh_dir, tmp_path
+):
+    # windDirection with an empty az/el stages as az=0;el=0 rather than
+    # throwing (float('') would previously abort the whole staging run)
+    attrs = {
+        "mirrors": "On", "rims": "Standard", "spoiler": "On", "velocity": "10",
+        "windDirection": "az=;el=", "windSpeed": "10",
+        "terrainType": "Open", "buildingConfig": "tower_smooth",
+    }
+    key = conv.cache_key(attrs)
+    (cache_dir / f"{key}.npz").write_bytes(np.zeros(3, dtype="<f4").tobytes())
+    (cache_dir / f"{key}.json").write_text(json.dumps({
+        "prim_path": conv.PRIM_PATH,
+        "requested_outputs": conv.OUTPUTS,
+        "app_state": {f"omni:rtwt:app_state:{k}": v for k, v in attrs.items()},
+        "created": "2026-10-31T00:00:00+00:00",
+    }))
+    out = tmp_path / "public"
+    assert sp.main([
+        "--cache-dir", str(cache_dir),
+        "--mesh-dir", str(_mesh_dir),
+        "--out", str(out),
+    ]) == 0
+    man = json.loads((out / "cache" / "manifest.json").read_text())
+    c = next(c for c in man["cases"] if c["key"] == key)
+    assert c["az"] == 0.0
+    assert c["el"] == 0.0

@@ -204,7 +204,8 @@ tower sidecar to 3 decimals (Fd 134.440 / Fl 21.585 / Fs −0.163 / Ftotal
 136.161 kN; Cd 1.463 / Cl 0.235 / Cs −0.002; momentum −1.494 flagged
 "(diagnostic)"). `factcheck-s7.test.ts` runs the ACTUAL staged NPZ through the
 pipeline and confirms the panel == sidecar to 3 decimals, **Lawson standing
-(p10 3.77 m/s)**, Cp max +1.041 / min −1.313 (windward +, leeward −).
+(p10 3.70 m/s)**, Cp max +1.041 / min −0.963 (windward +, leeward −) — values
+recomputed under the S9 first-center grid convention (see S9 below).
 `tsc` clean, `vite build` compiles; full suite 91 TS + 50 Python green.
 In-browser visual confirm (arrows + panel layout on screen) pending :5174.
 
@@ -227,13 +228,14 @@ through) are wired into `main.ts` (axis x/y/z select, position slider scaled
 to the axis domain and centered on the building, `|U|`/Cp mode select,
 opacity slider; the mesh is rebuilt on each change). 5 slice unit tests pass
 (exact node, midpoint, in-plane x-fastest layout, out-of-domain null, node
-coord). `factcheck-s8.test.ts` runs the ACTUAL staged NPZ through the slice:
-upstream `y=+80` is uniform freestream (|U| 9.66–10.07, within 0.6 of
-U∞=10.0), downstream `y=−30` shows the wake deficit (|U| 0.77–14.13 — core
+coord). `factcheck-s8.test.ts` runs the ACTUAL staged NPZ through the slice
+(values recomputed under the S9 first-center grid convention — see S9 below):
+upstream `y=+80` is uniform freestream (|U| 9.69–10.06, within 0.6 of
+U∞=10.0), downstream `y=−30` shows the wake deficit (|U| 0.62–14.06 — core
 well below freestream, corner jets above it, consistent with the
 momentum-balance finding), a plane through the building `x=0` shows Cp
-+1.632 / −0.786 (windward +, leeward −), and a full 96×96 horizontal slice
-computes in ~1.7 ms (< 16 ms slider budget). `tsc` clean, `vite build`
++1.908 / −0.787 (windward +, leeward −), and a full 96×96 horizontal slice
+computes in ~2.0 ms (< 16 ms slider budget). `tsc` clean, `vite build`
 compiles (25 modules); full suite 101 TS + 50 Python green. In-browser visual
 confirm (slice on screen, slider round-trip, ParaView cross-check) pending
 :5174.
@@ -242,6 +244,55 @@ confirm (slice on screen, slider round-trip, ParaView cross-check) pending
 `npm run test:all` (TS + Python), `npm run build` → `public-site/` smoke via
 `vite preview`, visual checklist (everything above in one case), then
 **/code-review** and final commit.
+
+**S9 status: build + full pass + code review done; committed in two parts.**
+`npm run test:all` green (104 TS across 14 files, 52 Python). `npm run build`
+→ `public-site/` (index.html + a ~607 kB JS bundle, plus the staged cache and
+9 meshes); a static smoke test (an in-process HTTP server over the built dir —
+`vite preview` backgrounds get killed in the sandbox) confirms every endpoint
+200 — `/`, the JS bundle, `cache/manifest.json`, the tower `.npz` (10.3 MB) +
+sidecar, and a mesh — the manifest resolves the tower case, and the sidecar's
+forces block is intact (Cd 1.463, Fd 134 439 N, U∞ 10.0).
+
+**Code review (Phase 1 viewer, `d943f9a..5892ba5`) found 8 issues; all fixed.**
+The most important — **#1, the grid-origin convention** — the viewer sampled the
+uniform grid on the *corner* convention (`center[i] = origin + (i+0.5)·spacing`),
+but the pipeline writes `origin` as the **first voxel center**
+(`center[i] = origin + i·spacing`; proven in `sample_grid.py grid_points` and
+`postprocess_forces.py mn`). Every sample / metric coordinate was off by half a
+spacing (~1.2 m on the tower) — hidden because the fact-check tolerances are
+~1 % of the 115 m domain and the synthetic unit tests built fields at the same
+wrong offset. Fixed in `geometry.ts sampleField`, `metrics.ts gridCoordArrays`,
+and `slice.ts` (removed the stray `+0.5`), with unit tests pinning first-center
+and the real-data fact-checks re-passing at the corrected values (quoted in the
+S7/S8 notes above). Committed on its own as `5ded7c8`.
+
+The other 7 (committed together with this note):
+- **#2** `postprocess_forces.py`: grid geometry (origin/spacing/dims) was only
+  derived inside the el=0 momentum-balance branch, so 16 of 24 pre-bake
+  directions would get no `grid.json` → `run_case.sh` crash. Grid derivation now
+  runs for every elevation; the momentum balance stays el=0-only.
+- **#3** `convert_building_cfd.py`: the `--web` downsample resamples with
+  `linspace(0, n−1, e−1)` (keeps first+last), so the resampled spacing is
+  `a·(d−1)/(e−1)`, not `a·d/e`.
+- **#4** `main.ts`: a slow earlier case fetch could clobber a newer case's scene
+  after both `await`s. A load-generation counter (`myGen`/`current()`) now bails
+  after each await and on a stale failure.
+- **#5** `main.ts`: switching building disposed the geometry but not the per-mesh
+  material; now disposed too.
+- **#6** `stage_public.py`: one sidecar with a malformed `windDirection` (empty
+  `az=`) raised in `float()` and aborted staging of *every* case.
+  `_wind_component` now degrades to 0.0 (unit + end-to-end tested).
+- **#7** `geometry.ts makeSeedPlane`: `(i/(n−1))` yielded NaN seeds for n=1. Now
+  n=1 → the single center seed, n<1 → none (tested).
+- **#8** `main.ts`: the wind-indicator teardown hand-rolled a `traverse` dispose
+  that duplicated the shared `disposeGroup` helper; now uses it.
+
+**Open (manual, headless-invisible):** in-browser visual confirm on :5174 —
+wind indicator (S6), force arrows + metrics-panel layout (S7), slice planes +
+slider round-trip (S8) — and the ParaView cross-check. All headless-verified
+logic (tsc, 104 TS + 52 Python, the real-data fact-checks, the static smoke) is
+green; this is the on-screen / visual layer only.
 
 ## Verification (end-to-end, per user rule: fact-check every stage)
 

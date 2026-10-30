@@ -106,6 +106,11 @@ describe("makeSeedPlane: n×n grid on the plane ⊥ d", () => {
     eq(pts[99]!, [20, 0, 25]);
     eq(pts[90]!, [-20, 0, 25]);
   });
+
+  it("n=1 degenerates to the single center seed; n<1 yields none (no NaN from i/(n-1))", () => {
+    eq(makeSeedPlane(d, [2, 3, 4], [40, 50], 1)[0]!, [2, 3, 4]);
+    expect(makeSeedPlane(d, [0, 0, 0], [40, 50], 0)).toHaveLength(0);
+  });
 });
 
 describe("integrateStreamline (RK2 midpoint, arc-length steps)", () => {
