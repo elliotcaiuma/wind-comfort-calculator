@@ -107,6 +107,58 @@ wake). **Fact-check:** freestream lines uniform upstream, bend around the
 tower, wake region slow (red→blue transition), no lines inside the building;
 **cross-check paths against ParaView** (foamToVTK → stream tracer on the same case).
 
+**S5 fact-check findings (2026-10-31, tower smooth 10 m/s az=270 el=0):**
+Two real defects surfaced on production-shaped data and were fixed:
+1. **Streamlines dipped through the mesh.** The grid zeroes the building
+   interior, but trilinear sampling within one cell of a wall still reads
+   fluid values, so 55 path points landed strictly inside the bbox.
+   Fix: `integrateStreamline` now takes `solid?: BBox` and stops a path
+   before it would append a point strictly inside the solid. `main.ts` and
+   the fact-check pass the building bbox. Regression test in `flow.test.ts`
+   (path ends AT the face, never past it; unguarded control keeps going).
+   `factcheck-real-case.test.ts` now asserts **0** inside points.
+2. **Grid sampler phantom/missing voxels.** The native polyMesh containment
+   test used the 3-vertex cross-product plane fit; snappy mid-edge
+   refinement makes (v0,v1,v2) near-collinear, so the tiny cross product's
+   direction is set by sub-mm vertex jitter (an x=const face normal came out
+   18° off, plane deviating up to 1.1 m from its own vertices). Fix:
+   `scripts/sample_grid.py::face_planes` now fits the least-squares plane
+   through ALL face vertices (SVD of the per-face vertex covariance,
+   centered on the face mean first; degenerate ⟺ smallest-area singular
+   value ≈ 0). Verified on the 4.66 M-face tower mesh: 0 fluid holes >3 m
+   from the building, 0/2016 interior voxels nonzero, 128 west-corner-column
+   voxels populated with sane recirculation/jet/far-field values.
+
+**S5 status: DONE, fact-check passed on the 3000-iter data.** The in-flight
+3000-iter run (task bm3szmtzg) superseded the staged 500-iter cache
+`dc799526c5707992` in place (same key — the key does not depend on iteration
+count). Re-staged via `scripts/stage_public.py`; `factcheck-real-case.test.ts`
+passes clean: 0 inside points, seed |U| 6.46–14.91 m/s, **wake |U| max at
+y=−30 = 6.03 m/s (< 7, threshold NOT loosened)**, far-field 11.43 m/s (> 9.5).
+Full suite green: 58 TS + 50 Python tests.
+
+**Validation gates judged on this case (tower smooth, 10 m/s, az=270, el=0,
+3000 iters, time-averaged over the last 500):**
+- **T0A.4 Cd gate [0.9, 1.5]: PASS** — Cd = 1.4633 (forceCoeffs surface
+  integral; relaxed from ~1.60 at 1500 iters as the wake settled). Within
+  gate and near the RTWT-cube anchor (1.54). Fd = 134.4 kN, Ftotal =
+  136.2 kN = √(Fd²+Fl²+Fs²) to 0.01%; Aref = 1500 m² (Lx·Lz for y-flow).
+- **T0A.5b momentum-balance ratio ∈ [0.75, 1.3]: NOT a passing validation
+  on this domain — documented, not waived.** The single-face momentum-flux
+  deficit on the outflow plane (y=−110, ~2 body-heights downstream) reads
+  ratio = −1.49: the wake is not fully recovered there, so corner jets make
+  ∫(u·d)² exceed ∫U∞² and the velocity-flux term goes negative (a full
+  CV balance incl. the pressure term is still −0.88). This is a domain
+  limitation, not a solver or code error — the authoritative drag is the
+  forceCoeffs surface integral above. `postprocess_forces.py` now writes
+  `momentum_balance.passed` + a `note` so the sidecar states this instead of
+  `valid: true` (which only means "el=0, applicable") reading as a pass. A
+  clean T0A.5b cross-check would need a longer downstream domain (Phase 2+).
+
+**S5 remaining (carried to S9):** ParaView streamline cross-check (foamToVTK
+→ stream tracer on the same case — manual GUI, no headless export in this
+build). Next stage: **S6 — wind direction indicator**.
+
 ### S6 — wind direction indicator
 `viewer/windIndicator.ts`: freestream arrow ~30 m upstream along d +
 ground compass ring with 45° ticks and the current-θ marker; repositions

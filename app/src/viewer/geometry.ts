@@ -1,13 +1,300 @@
-// Coordinate mapping FOAM -> three.js. Both are right-handed; three is
-// y-up. Single source of truth for every geometry builder (PHASE-1-VIEWER.md).
+// Flow geometry: the FOAM -> three coordinate map (single source of truth for
+// every geometry builder), trilinear sampling on the uniform cache grid, the
+// flow-direction convention, seed planes, and the RK2 streamline integrator.
+// All functions here are pure (no three.js) and work in FOAM coordinates.
+
+export type Vec3 = [number, number, number];
+
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!];
+const dot = (a: Vec3, b: Vec3): number => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+const cross = (a: Vec3, b: Vec3): Vec3 => [
+  a[1]! * b[2]! - a[2]! * b[1]!,
+  a[2]! * b[0]! - a[0]! * b[2]!,
+  a[0]! * b[1]! - a[1]! * b[0]!,
+];
+
+function normalize(v: readonly number[]): Vec3 | null {
+  const m = Math.hypot(v[0]!, v[1]!, v[2]!);
+  if (m < 1e-12) return null;
+  return [v[0]! / m, v[1]! / m, v[2]! / m];
+}
 
 /** (x, y, z)_foam -> (x, z, -y)_three. Foam +z (up) -> three +y (up);
  *  a proper rotation (det +1), so lengths, angles and handedness are
  *  preserved. */
-export function foamToThree(v: [number, number, number]): [
-  number,
-  number,
-  number
-] {
+export function foamToThree(v: Vec3): Vec3 {
   return [v[0], v[2], -v[1]];
+}
+
+/** A field on a uniform grid. Voxel centers are `origin + (i+0.5)*spacing`;
+ *  `values` is flat, x-fastest: flat = (k*ny + j)*nx + i, followed by
+ *  `channels` values (1 = scalar, 3 = vector). Layout matches the cache
+ *  .npz (`velocity (N,3)` f32) and the sidecar `grid` block. */
+export interface UniformField {
+  origin: Vec3;
+  spacing: Vec3;
+  dims: [number, number, number];
+  values: Float32Array;
+  channels: number;
+}
+
+/** The box where sampling is defined: the convex hull of voxel centers,
+ *  `origin <= p <= origin + (dims-1)*spacing` per axis. */
+export function sampleBounds(origin: Vec3, spacing: Vec3, dims: [number, number, number]): {
+  min: Vec3;
+  max: Vec3;
+} {
+  const max: Vec3 = [
+    origin[0]! + (dims[0]! - 1) * spacing[0]!,
+    origin[1]! + (dims[1]! - 1) * spacing[1]!,
+    origin[2]! + (dims[2]! - 1) * spacing[2]!,
+  ];
+  return { min: [origin[0]!, origin[1]!, origin[2]!], max };
+}
+
+/** Trilinear sample of all channels at `p`. Returns null outside the
+ *  sampleable box (the half-voxel band around the center grid is clamped to
+ *  the nearest center). Exact for plane (multilinear) fields. */
+export function sampleField(f: UniformField, p: Vec3): number[] | null {
+  const [nx, ny, nz] = f.dims;
+  const i0: number[] = [];
+  const i1: number[] = [];
+  const w: number[] = [];
+  for (let a = 0; a < 3; a++) {
+    const n = f.dims[a]!;
+    const u = (p[a]! - f.origin[a]!) / f.spacing[a]! - 0.5;
+    if (u < -0.5 - 1e-9 || u > n - 0.5 + 1e-9) return null;
+    let lo = Math.floor(u);
+    if (lo < 0) lo = 0;
+    if (lo > n - 1) lo = n - 1;
+    i0[a] = lo;
+    i1[a] = Math.min(lo + 1, n - 1); // neighbor (same cell in the edge band)
+    w[a] = Math.min(Math.max(u - lo, 0), 1);
+  }
+  const i0x = i0[0]!,
+    i1x = i1[0]!,
+    i0y = i0[1]!,
+    i1y = i1[1]!,
+    i0z = i0[2]!,
+    i1z = i1[2]!;
+  const wi = w[0]!,
+    wj = w[1]!,
+    wk = w[2]!;
+  const out: number[] = new Array(f.channels).fill(0);
+  for (let c = 0; c < f.channels; c++) {
+    // flat x-fastest strides: x -> 1, y -> nx, z -> nx*ny; dx/dy/dz are 0 in
+    // the edge band (neighbor clamped to the same cell)
+    const dx = i1x - i0x,
+      dy = i1y - i0y,
+      dz = i1z - i0z;
+    const base = (i0z * ny + i0y) * nx + i0x;
+    const s = f.channels;
+    const v000 = f.values[base * s + c]!;
+    const v100 = f.values[(base + dx) * s + c]!;
+    const v010 = f.values[(base + nx * dy) * s + c]!;
+    const v110 = f.values[(base + dx + nx * dy) * s + c]!;
+    const v001 = f.values[(base + nx * ny * dz) * s + c]!;
+    const v101 = f.values[(base + dx + nx * ny * dz) * s + c]!;
+    const v011 = f.values[(base + nx * dy + nx * ny * dz) * s + c]!;
+    const v111 = f.values[(base + dx + nx * dy + nx * ny * dz) * s + c]!;
+    const l = (a: number, b: number, t: number) => a + t * (b - a);
+    out[c] = l(l(l(v000, v100, wi), l(v010, v110, wi), wj), l(l(v001, v101, wi), l(v011, v111, wi), wj), wk);
+  }
+  return out;
+}
+
+/** Flow direction in FOAM coordinates: azimuth θ is the direction the wind
+ *  blows TOWARD (0° = +x), elevation φ positive up.
+ *  d = (cosφ·cosθ, cosφ·sinθ, sinφ). Matches scripts/make_case.py. */
+export function flowDirection(azDeg: number, elDeg: number): Vec3 {
+  const az = (azDeg * Math.PI) / 180;
+  const el = (elDeg * Math.PI) / 180;
+  return [Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)];
+}
+
+/** Orthonormal basis (u, v) of the plane through the origin perpendicular
+ *  to unit `d`: u = normalize(z × d), v = d × u. Requires |d·z| < 1
+ *  (satisfied for all elevations up to ±84°; the pre-bake grid tops out at
+ *  ±45°). For horizontal flow v is exactly z-up. */
+function planeBasis(d: Vec3): { du: Vec3; u: Vec3; v: Vec3 } {
+  const du = normalize(d);
+  if (!du) throw new Error("planeBasis: d must be non-zero");
+  const u = normalize([-du[1]!, du[0]!, 0]); // z × d
+  if (!u) throw new Error("planeBasis: d parallel to z");
+  const v = cross(du, u);
+  return { du, u, v };
+}
+
+/** n×n seed grid on the plane through `center` perpendicular to `d`.
+ *  Point (i,j) = center + (i/(n-1) − 0.5)·rangeU·u + (j/(n-1) − 0.5)·rangeV·v. */
+export function makeSeedPlane(
+  d: Vec3,
+  center: Vec3,
+  rangeUV: [number, number],
+  n: number
+): Vec3[] {
+  const { du, u, v } = planeBasis(d);
+  const pts: Vec3[] = [];
+  for (let j = 0; j < n; j++)
+    for (let i = 0; i < n; i++) {
+      const su = (i / (n - 1) - 0.5) * rangeUV[0]!;
+      const sv = (j / (n - 1) - 0.5) * rangeUV[1]!;
+      pts.push([
+        center[0]! + su * u[0]! + sv * v[0]!,
+        center[1]! + su * u[1]! + sv * v[1]!,
+        center[2]! + su * u[2]! + sv * v[2]!,
+      ]);
+    }
+  return pts;
+}
+
+export interface BBox {
+  min: Vec3;
+  max: Vec3;
+}
+
+interface GridBox {
+  origin: Vec3;
+  spacing: Vec3;
+  dims: [number, number, number];
+}
+
+/** Seed plane for a building case: 30 m upstream of the bbox center, sized
+ *  to `factor`× the building's projected extent on the plane (+`marginM` per
+ *  axis), then clipped against the domain's z range so no seed lands below
+ *  ground or above the domain top (v is z-up for horizontal flow and close
+ *  to it for |φ| ≤ 45°). */
+export function seedPlaneForBuilding(
+  d: Vec3,
+  bbox: BBox,
+  grid: GridBox,
+  n: number,
+  upstreamM = 30,
+  marginM = 10,
+  factor = 1.5
+): Vec3[] {
+  const { du, u, v } = planeBasis(d);
+  const center: Vec3 = [
+    0.5 * (bbox.min[0]! + bbox.max[0]!),
+    0.5 * (bbox.min[1]! + bbox.max[1]!),
+    0.5 * (bbox.min[2]! + bbox.max[2]!),
+  ];
+  const planeCenter: Vec3 = sub(center, [du[0]! * upstreamM, du[1]! * upstreamM, du[2]! * upstreamM]);
+  // building extent projected onto the plane (8 bbox corners)
+  let uMin = Infinity,
+    uMax = -Infinity,
+    vMin = Infinity,
+    vMax = -Infinity;
+  for (const cx of [bbox.min[0]!, bbox.max[0]!])
+    for (const cy of [bbox.min[1]!, bbox.max[1]!])
+      for (const cz of [bbox.min[2]!, bbox.max[2]!]) {
+        const pu = dot([cx, cy, cz], u) - dot(center, u);
+        const pv = dot([cx, cy, cz], v) - dot(center, v);
+        uMin = Math.min(uMin, pu);
+        uMax = Math.max(uMax, pu);
+        vMin = Math.min(vMin, pv);
+        vMax = Math.max(vMax, pv);
+      }
+  const uRange = Math.max(2, (uMax - uMin) * factor + marginM);
+  const vRange = Math.max(2, (vMax - vMin) * factor + marginM);
+  // clip the v extent to the domain's z range (z(v) = planeCenter.z + sv·v.z)
+  const zMin = grid.origin[2]!;
+  const zMax = grid.origin[2]! + (grid.dims[2]! - 1) * grid.spacing[2]!;
+  let svLo = -vRange / 2;
+  let svHi = vRange / 2;
+  if (v[2]! > 1e-6) {
+    svLo = Math.max(svLo, (zMin - planeCenter[2]!) / v[2]!);
+    svHi = Math.min(svHi, (zMax - planeCenter[2]!) / v[2]!);
+  }
+  if (svHi - svLo < 2) {
+    // degenerate after clipping (very short domain / building): keep a 2 m
+    // span centered where the plane intersects the domain
+    const mid = 0.5 * (svLo + svHi);
+    svLo = mid - 1;
+    svHi = mid + 1;
+  }
+  const centerShift = 0.5 * (svLo + svHi); // shift along v so the clipped span is centered
+  const shiftedCenter: Vec3 = [
+    planeCenter[0]! + centerShift * v[0]!,
+    planeCenter[1]! + centerShift * v[1]!,
+    planeCenter[2]! + centerShift * v[2]!,
+  ];
+  return makeSeedPlane(du, shiftedCenter, [uRange, svHi - svLo], n);
+}
+
+export interface StreamlineOpts {
+  /** arc-length step in meters (default 0.5, per PHASE-1-VIEWER.md) */
+  step?: number;
+  /** stop when |U| falls below this (m/s, default 0.1) */
+  minSpeed?: number;
+  /** max RK2 steps (default 2000) */
+  maxSteps?: number;
+  /** building bbox (FOAM space): a path point that would land strictly
+   *  inside it is not appended and integration stops. The grid zeroes the
+   *  building interior, but trilinear sampling within one cell of a wall
+   *  still sees fluid values, so an unguarded path can dip a few cm
+   *  through the mesh (the factcheck's 55 "inside" points). */
+  solid?: BBox;
+}
+
+export interface Streamline {
+  /** path points in FOAM coordinates, seed first */
+  points: Vec3[];
+  /** |U| (m/s) at each point */
+  speeds: number[];
+}
+
+/** Integrate one streamline: p' = U(p)/|U(p)| (arc-length parameterization),
+ *  RK2 midpoint method, dt = `step` meters. Stops when |U| < minSpeed (the
+ *  final point is recorded), when a path point would enter `solid`, when
+ *  the path leaves the sampleable box, or at maxSteps. */
+export function integrateStreamline(
+  f: UniformField,
+  seed: Vec3,
+  opts: StreamlineOpts = {}
+): Streamline {
+  const step = opts.step ?? 0.5;
+  const minSpeed = opts.minSpeed ?? 0.1;
+  const maxSteps = opts.maxSteps ?? 2000;
+  const solid = opts.solid;
+  const inSolid = (q: Vec3): boolean =>
+    solid !== undefined &&
+    q[0]! > solid.min[0]! && q[0]! < solid.max[0]! &&
+    q[1]! > solid.min[1]! && q[1]! < solid.max[1]! &&
+    q[2]! > solid.min[2]! && q[2]! < solid.max[2]!;
+  const points: Vec3[] = [[seed[0], seed[1], seed[2]]];
+  const speeds: number[] = [];
+  let v = sampleField(f, seed);
+  if (!v) return { points, speeds: [0] };
+  const sp = (a: number[]) => Math.hypot(a[0]!, a[1]!, a[2]!);
+  speeds.push(sp(v));
+  if (speeds[0]! < minSpeed) return { points, speeds };
+  let p: Vec3 = [seed[0], seed[1], seed[2]];
+  for (let s = 0; s < maxSteps; s++) {
+    const v1 = normalize(v);
+    if (!v1) break;
+    const mid = sampleField(f, [
+      p[0]! + (step / 2) * v1[0]!,
+      p[1]! + (step / 2) * v1[1]!,
+      p[2]! + (step / 2) * v1[2]!,
+    ]);
+    if (!mid) break;
+    const v2 = normalize(mid);
+    if (!v2) break;
+    const p2: Vec3 = [
+      p[0]! + step * v2[0]!,
+      p[1]! + step * v2[1]!,
+      p[2]! + step * v2[2]!,
+    ];
+    if (inSolid(p2)) break; // no path point inside the building
+    const v2s = sampleField(f, p2);
+    if (!v2s) break;
+    const sp2 = sp(v2s);
+    points.push(p2);
+    speeds.push(sp2);
+    if (sp2 < minSpeed) break;
+    p = p2;
+    v = v2s;
+  }
+  return { points, speeds };
 }

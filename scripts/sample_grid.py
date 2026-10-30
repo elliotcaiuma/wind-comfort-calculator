@@ -198,30 +198,70 @@ def face_planes(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per face: (plane point a (F,3), unit normal n (F,3)).
 
-    n is zero for degenerate (collinear) faces. The normal is
-    (v1-v0) x (v2-v0) of the stored winding — its direction is
-    owner-relative, so callers must not assume a global orientation.
+    The plane is the least-squares fit through ALL of the face's
+    vertices (SVD of the per-face vertex covariance, centered on the
+    face mean first — in absolute coordinates the 1-mm vertex jitter is
+    swamped by roundoff of the ~1200-magnitude terms). n is zero for
+    degenerate (collinear) faces. The direction is owner-relative, so
+    callers must not assume a global orientation.
+
+    Why not the textbook (v1-v0) x (v2-v0): snappy mid-edge refinement
+    vertices make (v0,v1,v2) near-collinear, and the tiny cross
+    product's direction is then set by sub-mm vertex jitter — on the
+    tower case an x=const face normal came out 18° off, the fitted
+    plane deviated up to 1.1 m from the face's own vertices, and the
+    containment sign test flipped for fluid points within a few cm of
+    the face (zero holes in the wake, phantom claims inside the solid).
+    A threshold on the triple's slenderness cannot fix this in general
+    (the jitter tilt scales as 1/sin(theta) for ANY skinny triple); the
+    LSQ plane has no such amplification and is the best single plane
+    even for genuinely non-planar snappy faces.
     """
-    f0 = face_off[:-1]
-    a = points[face_flat[f0]]
-    nrm = np.cross(
-        points[face_flat[f0 + 1]] - a, points[face_flat[f0 + 2]] - a
-    )
-    bad = np.linalg.norm(nrm, axis=1) <= 1e-12
-    for f in np.flatnonzero(bad):  # collinear (v0,v1,v2): try other vertex pairs
-        vs = points[face_flat[face_off[f] : face_off[f + 1]]]
-        for i in range(1, len(vs)):
-            for j in range(i + 1, len(vs)):
-                cr = np.cross(vs[i] - vs[0], vs[j] - vs[0])
-                if np.linalg.norm(cr) > 1e-12:
-                    nrm[f] = cr
-                    break
-            if nrm[f].any():
-                break
+    F = face_off.size - 1
+    fv = points[face_flat]
+    k = face_off[1:] - face_off[:-1]
+    fsum = np.zeros((F, 3))
+    for ax in range(3):
+        fsum[:, ax] = np.add.reduceat(fv[:, ax], face_off[:-1])
+    a = fsum / k[:, None]  # per-face vertex mean = plane point
+    # per-vertex FACE ID (a position-within-face index would index a
+    # near the wrong face — the w below must be centered per face)
+    face_id = np.repeat(np.arange(F), k)
+    w = fv - a[face_id]  # |w| <= face size -> no cancellation in S
+    S = np.zeros((F, 3, 3))
+    for i in range(3):
+        for j in range(3):
+            S[:, i, j] = np.add.reduceat(w[:, i] * w[:, j], face_off[:-1])
+    _, s, Vt = np.linalg.svd(S, full_matrices=False)
+    nrm = Vt[:, 2, :]  # smallest-singular-vector = min-variance normal
+    # collinear/point faces have ~zero AREA (s1). Planarity (s2 ~ 0)
+    # does NOT qualify — a perfectly flat face has a well-defined
+    # normal (its exact null vector, stable to ~1e-14 rad).
+    nrm[s[:, 1] <= 1e-9 * np.maximum(s[:, 0], 1e-300)] = 0.0
     nn = np.linalg.norm(nrm, axis=1, keepdims=True)
     good = nn[:, 0] > 1e-12
     nrm[good] /= nn[good]
     return a, nrm
+
+
+def stl_bbox(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Axis-aligned bbox of a BINARY STL's vertices (the building solid).
+
+    Layout: 80-byte header, uint32LE triangle count at byte 80, then one
+    50-byte record per triangle (12 float32: normal + 9 vertex coords,
+    + uint16 attr). Voxels strictly inside this box are the building
+    interior and are zero-filled unconditionally (the mesh sign test is
+    exact only for planar faces, and snappy corner cells can leak).
+    """
+    data = path.read_bytes()
+    n = int.from_bytes(data[80:84], "little")
+    recs = np.frombuffer(data[84 : 84 + 50 * n], dtype=np.uint8).reshape(n, 50)
+    # bytes 12:48 of each record = 9 float32 = 3 vertices x (x, y, z)
+    vs = np.frombuffer(recs[:, 12:48].tobytes(), dtype=np.float32).reshape(n, 3, 3)
+    return (
+        vs.astype(np.float64).min(axis=(0, 1)),
+        vs.astype(np.float64).max(axis=(0, 1)),
+    )
 
 
 def _cell_vertex_pairs(
@@ -336,6 +376,32 @@ def grid_points(
     )
 
 
+def bbox_voxel_range(
+    cmin: np.ndarray,
+    cmax: np.ndarray,
+    origin: np.ndarray,
+    h: np.ndarray,
+    n: tuple[int, int, int],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per cell, per axis: the inclusive voxel-index range whose voxel CENTERS
+    (origin + i*h) lie inside the cell bbox [cmin, cmax].
+
+    i >= (cmin-o)/h and i <= (cmax-o)/h  ->  i in [ceil((cmin-o)/h),
+    floor((cmax-o)/h)]. (The historical `floor((cmin-o)/h)` claimed one
+    phantom voxel layer per axis beyond the cell — harmless in open fluid,
+    but it let a cell 2 m outside the building corner claim a voxel inside
+    the solid; the face sign test alone cannot always reject it because
+    snappy corner faces are non-planar and their plane fit is 3-vertex
+    approximate.)
+    """
+    lo = np.ceil((cmin - origin) / h - 1e-9).astype(np.int64)
+    hi = np.floor((cmax - origin) / h + 1e-9).astype(np.int64)
+    for a in range(3):
+        lo[:, a] = np.clip(lo[:, a], 0, n[a] - 1)
+        hi[:, a] = np.clip(hi[:, a], 0, n[a] - 1)
+    return lo, hi
+
+
 def assign_cells(
     qpts: np.ndarray,
     cmin: np.ndarray,
@@ -359,11 +425,7 @@ def assign_cells(
     """
     m = cmin.shape[0]
     assigned = np.full(qpts.shape[0], -1, dtype=np.int64)
-    blo = np.floor((cmin - origin) / h).astype(np.int64)
-    bhi = np.floor((cmax - origin - 1e-9) / h).astype(np.int64)
-    for a in range(3):
-        blo[:, a] = np.clip(blo[:, a], 0, n[a] - 1)
-        bhi[:, a] = np.clip(bhi[:, a], 0, n[a] - 1)
+    blo, bhi = bbox_voxel_range(cmin, cmax, origin, h, n)
     nx, ny, nz = n
     for c in range(m):
         # x-fastest flat index (matches grid_points): (k*nx*ny + j)*nx + i
@@ -491,6 +553,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="viewer grid resolution (default 96 96 64)")
     ap.add_argument("--out", type=Path, default=None,
                     help="output dir (default <case>/postProcessing/grid/<time>)")
+    ap.add_argument("--solid-stl", type=Path, default=None,
+                    help="binary STL of the building; voxels strictly inside its "
+                         "bbox are zero-filled (defense against snappy corner leaks)")
     args = ap.parse_args(argv)
 
     case: Path = args.case
@@ -556,6 +621,14 @@ def main(argv: list[str] | None = None) -> int:
     n_missing = int((assigned < 0).sum())
     print(f"zero-filled {n_missing}/{pts.shape[0]} voxels "
           f"(no containing cell / building interior)")
+
+    if args.solid_stl is not None:
+        smin, smax = stl_bbox(args.solid_stl)
+        solid = ((pts > smin) & (pts < smax)).all(axis=1)
+        u[solid] = 0.0
+        pv_[solid] = 0.0
+        print(f"solid mask: zeroed {int(solid.sum())}/{pts.shape[0]} voxels "
+              f"inside building bbox {np.round(smin, 3)} .. {np.round(smax, 3)}")
 
     np.savetxt(out / "grid_U.csv",
                np.column_stack([pts, u]),

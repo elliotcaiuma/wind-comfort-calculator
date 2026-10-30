@@ -2,8 +2,11 @@
 """Post-process a finished case into the `forces` sidecar block.
 
 Reads:
-  case/postProcessing/forces/0/coefficient.dat            (forceCoeffs output —
-                                                           v2412 writes no force.dat)
+  case/postProcessing/forces/<t>/coefficient.dat          (forceCoeffs output —
+                                                           v2412 writes no force.dat;
+                                                           the dir holding the
+                   NEWEST last-row Time is picked, since forceCoeffs appends
+                   each run's rows under the time the run STARTED from)
   case/log.simpleFoam                                     (solver residuals)
   case/postProcessing/grid/<latest>/grid_U.csv            (momentum balance;
                                                            written by
@@ -62,6 +65,26 @@ def _dat_rows(path: Path, n: int) -> list[list[float]]:
             continue
         rows.append([float(x) for x in line.split()])
     return rows[-n:]
+
+
+def pick_coeff_file(case: Path) -> Path:
+    """coefficient.dat with the newest last-row Time.
+
+    forceCoeffs appends a run's rows to postProcessing/forces/<time the run
+    STARTED from>/coefficient.dat — a restarted case (500 -> 1500) writes its
+    tail into the `500/` dir while `0/` still holds the first run's stale
+    rows. Reading `0/` (the old hardcode) silently reports the previous
+    run's Cd for the new field.
+    """
+    root = case / "postProcessing" / "forces"
+    best_path, best_last = None, -1.0
+    for f in sorted(root.glob("*/coefficient.dat")):
+        last = _dat_rows(f, 1)
+        if last and last[0][0] > best_last:
+            best_path, best_last = f, last[0][0]
+    if best_path is None:
+        sys.exit(f"no {root}/*/coefficient.dat — did simpleFoam finish?")
+    return best_path
 
 
 def parse_residuals(log: Path, window: int) -> tuple[dict, int]:
@@ -153,12 +176,25 @@ def main(argv: list[str] | None = None) -> int:
     aref = info["Aref_m2"]
     q = 0.5 * rho * u_inf * u_inf
 
-    coeff_path = case / "postProcessing" / "forces" / "0" / "coefficient.dat"
-    if not coeff_path.exists():
-        sys.exit(f"missing {coeff_path} — did simpleFoam finish?")
-    crows = _dat_rows(coeff_path, args.avg_rows)
-    if not crows:
+    coeff_path = pick_coeff_file(case)
+    all_rows = _dat_rows(coeff_path, 10**9)
+    if not all_rows:
         sys.exit(f"no data rows in {coeff_path}")
+    crows = all_rows[-args.avg_rows:]
+    # stale-data guard: the newest coefficient rows must reach the solved
+    # time (writeInterval 50 -> the last write is within 50 of endTime;
+    # allow 100). Without this, a wrong file selection fails SILENTLY.
+    latest = max(
+        (int(p.name) for p in case.iterdir() if p.is_dir() and p.name.isdigit()),
+        default=0,
+    )
+    if latest and all_rows[-1][0] < latest - 100:
+        sys.exit(
+            f"stale forces: {coeff_path} ends at Time={all_rows[-1][0]:.0f} "
+            f"but the case solved to {latest} — forceCoeffs wrote to an "
+            f"unexpected time dir; inspect postProcessing/forces/"
+        )
+    print(f"forces: {coeff_path} ({len(all_rows)} rows, last Time={all_rows[-1][0]:.0f})")
 
     # Independence check: the coefficient.dat header records the solver's own
     # dragDir/sideDir/liftDir. NOTE: the solver's sideDir follows forceCoeffs'
@@ -219,6 +255,23 @@ def main(argv: list[str] | None = None) -> int:
             mb.update(momentum_balance(u_csv, info["pressure_anchor"], d, u_inf, rho))
             if mb["deficit_N"] is not None and Fd:
                 mb["ratio"] = mb["deficit_N"] / Fd
+    # The single-face momentum-flux deficit is a DIAGNOSTIC, not the drag
+    # authority (that is the forceCoeffs surface integral, Cd above). It only
+    # cross-checks drag when the wake is fully recovered at the outflow plane;
+    # at ~2 body-heights downstream a bluff body still has corner jets, so
+    # int(u.d^2) can exceed int(Uinf^2) and the ratio leaves [0.75, 1.3].
+    # Flag that explicitly instead of letting `valid: true` (which only means
+    # "el=0, applicable") read as a passing validation.
+    if mb["ratio"] is not None:
+        mb["passed"] = 0.75 <= mb["ratio"] <= 1.3
+        if not mb["passed"]:
+            mb["note"] = (
+                "single-face momentum-flux deficit on the outflow plane; a "
+                "passing drag cross-check requires a fully recovered wake. "
+                "This outflow plane (~2 body-heights downstream) still carries "
+                "corner jets, so the ratio is a diagnostic, not a validation; "
+                "the forceCoeffs surface integral (Cd) is the drag authority."
+            )
 
         pts = np.loadtxt(u_csv, comments="#", ndmin=2)
         mn, mx = pts[:, :3].min(axis=0), pts[:, :3].max(axis=0)

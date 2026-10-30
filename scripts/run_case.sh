@@ -158,7 +158,11 @@ TS="$(ls -d [0-9]* 2>/dev/null | sort -n | tail -1)"
 step "foamToVTK -latestTime (ParaView fact-check only)"
 bash "$FOAM_ENV" foamToVTK -latestTime
 step "sample_grid.py (time $TS)"
-"$PY" "$REPO/scripts/sample_grid.py" --case "$CASE" --time "$TS"
+SOLID_ARGS=()
+# zero-fill voxels inside the building solid (snappy corner cells can leak
+# non-zero values into the interior — see sample_grid.py stl_bbox)
+[ -f constant/triSurface/bldg.stl ] && SOLID_ARGS=(--solid-stl constant/triSurface/bldg.stl)
+"$PY" "$REPO/scripts/sample_grid.py" --case "$CASE" --time "$TS" "${SOLID_ARGS[@]}"
 step "postprocess_forces.py"
 "$PY" "$REPO/scripts/postprocess_forces.py" --case "$CASE"
 

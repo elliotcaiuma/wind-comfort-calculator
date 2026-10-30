@@ -269,6 +269,139 @@ def test_sample_grid_cli_missing_field(tmp_path):
         sg.main(["--case", str(case), "--time", "500"])
 
 
+def test_bbox_voxel_range_exact_overlap(tmp_path):
+    """Regression for the off-by-one prefilter: a cell bbox [4.9, 5.5] on a
+    unit grid overlaps ONLY voxel 5 (center 5.0). The historical
+    floor((cmin-origin)/h) claimed voxel 4 as well — one phantom layer per
+    axis, which let a building-corner cell claim a voxel 2 m inside the
+    solid (the dc799526 phantom at (13.18, 8.02, 48.05))."""
+    o = np.array([0.0, 0.0, 0.0])
+    h = np.array([1.0, 1.0, 1.0])
+    n = (20, 20, 20)
+    cmin = np.array([[4.9, 4.9, 4.9], [5.0, 5.0, 5.0], [4.5, 4.5, 4.5],
+                     [-1.0, 0.0, 0.0], [18.6, 0.0, 0.0]])
+    cmax = np.array([[5.5, 5.5, 5.5], [5.5, 5.5, 5.5], [5.0, 5.0, 5.0],
+                     [1.0, 1.0, 1.0], [19.5, 1.0, 1.0]])
+    lo, hi = sg.bbox_voxel_range(cmin, cmax, o, h, n)
+    assert lo.tolist() == [[5, 5, 5], [5, 5, 5], [5, 5, 5], [0, 0, 0], [19, 0, 0]]
+    assert hi.tolist() == [[5, 5, 5], [5, 5, 5], [5, 5, 5], [1, 1, 1], [19, 1, 1]]
+    # boundary centers are INCLUDED (voxel center on the face belongs to the
+    # cell; the sign test keeps it there)
+    cmin1 = np.array([[5.0, 5.0, 5.0]])
+    cmax1 = np.array([[5.0, 5.0, 5.0]])
+    lo1, hi1 = sg.bbox_voxel_range(cmin1, cmax1, o, h, n)
+    assert lo1.tolist() == [[5, 5, 5]] and hi1.tolist() == [[5, 5, 5]]
+
+
+def test_face_planes_lsq_ignores_jittered_collinear_triple():
+    """Regression: a mid-edge refinement vertex makes (v0,v1,v2) nearly
+    collinear. The 3-vertex cross product is then sub-mm jitter in
+    magnitude, so its DIRECTION is garbage — on the tower case an x=const
+    face normal came out (0.949, 0.316, 0), 18° off, its plane deviated
+    9 cm from the face's own vertices, and the containment sign test
+    flipped for fluid points within a few cm of the face (zero holes in
+    the wake, phantom claims in the solid). face_planes now fits the
+    least-squares plane over ALL vertices (SVD), which has no
+    1/sin(theta) jitter amplification. Sign is LAPACK-determined —
+    callers use the winding-agnostic centroid ref, so only |components|
+    are asserted."""
+    # pentagon at z≈2 whose first three verts lie along the y=0 edge with
+    # sub-mm jitter (the tower corner-face shape)
+    pts = np.array([
+        [0.0, 0.0, 2.0],
+        [1.0, -1e-4, 2.0],
+        [2.0, -3e-4, 2.0001],
+        [2.0, 2.0, 2.0],
+        [0.0, 2.0, 2.0],
+    ])
+    face_off = np.array([0, 5])
+    face_flat = np.array([0, 1, 2, 3, 4])
+    a, n = sg.face_planes(pts, face_off, face_flat)
+    assert abs(n[0, 2]) > 0.99  # face lies in the z≈2 plane
+    # the fitted plane must actually pass through the face (residual at
+    # the jitter floor, not the 1/sin tilt)
+    dev = np.abs((pts - a[0]) @ n[0])
+    assert dev.max() < 1e-3
+    # exactly-collinear first triple (an exactly flat face keeps a
+    # well-defined normal — only s1 ~ 0 is degenerate, not s2 ~ 0)
+    pts2 = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+    ])
+    a2, n2 = sg.face_planes(pts2, np.array([0, 5]), np.array([0, 1, 2, 3, 4]))
+    assert abs(n2[0, 2]) > 0.99
+    # genuinely collinear (zero-area) face -> zero normal (dropped
+    # downstream by the sel = any(face_n) guard)
+    _, n4 = sg.face_planes(
+        np.array([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]]),
+        np.array([0, 3]), np.array([0, 1, 2]),
+    )
+    assert not n4[0].any()
+    # healthy face
+    _, n3 = sg.face_planes(
+        np.array([[0., 0., 0.], [2., 0., 0.], [2., 2., 0.], [0., 2., 0.]]),
+        np.array([0, 4]), np.array([0, 1, 2, 3]),
+    )
+    assert abs(n3[0, 2]) > 0.99
+
+
+def _write_stl(path: Path, tris: list[tuple]) -> None:
+    """Binary STL writer: `tris` = list of (n1,n2,n3, x1..z3 x3)."""
+    import struct
+    with open(path, "wb") as f:
+        f.write(b"\0" * 80)
+        f.write(struct.pack("<I", len(tris)))
+        for t in tris:
+            f.write(struct.pack("<12fH", *t, 0))
+
+
+def test_stl_bbox_parser():
+    import struct
+    import tempfile
+    p = Path(tempfile.mktemp(suffix=".stl"))
+    # two triangles spanning [0,1]x[0,2]x[0,3]
+    _write_stl(p, [
+        (0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0),
+        (0, 0, 1, 0, 0, 0, 1, 2, 0, 0, 0, 3),
+    ])
+    mn, mx = sg.stl_bbox(p)
+    assert mn.tolist() == [0.0, 0.0, 0.0]
+    assert mx.tolist() == [1.0, 2.0, 3.0]
+    p.unlink()
+
+
+def test_solid_stl_mask_zeros_building_interior(tmp_path):
+    """Voxels strictly inside the building's STL bbox are zero-filled even
+    when a CFD cell is assigned there (snappy corner-leak defense). The
+    single 2 m cell covers [0,2]^3; the mask box [0.1,1.9]^2 x [0.1,1.2]
+    catches every cell-interior voxel with z-center 0.5 but not z=1.5."""
+    case = _hex_block(
+        tmp_path,
+        domain={"x": (0.0, 4.0), "y": (0.0, 4.0), "z": (0.0, 4.0)},
+        nx=1, ny=1, nz=1, size=2.0, cell0=(0.0, 0.0, 0.0),
+        u_of_center=lambda x, y, z: (1.0, 1.0, 1.0),
+        p_of_center=lambda x, y, z: 101.0,
+    )
+    stl = tmp_path / "bldg.stl"
+    _write_stl(stl, [
+        (0, 0, 1, 0.1, 0.1, 0.1, 1.9, 0.1, 0.1, 0.1, 1.9, 0.1),
+        (0, 0, 1, 0.1, 0.1, 1.2, 1.9, 0.1, 1.2, 0.1, 1.9, 1.2),
+        (0, 0, 1, 0.1, 0.1, 0.1, 0.1, 1.9, 0.1, 1.9, 1.9, 1.2),
+    ])
+    assert sg.main([
+        "--case", str(case), "--time", "500", "--dims", "4", "4", "4",
+        "--solid-stl", str(stl),
+    ]) == 0
+    u = np.loadtxt(case / "postProcessing/grid/500/grid_U.csv", comments="#", ndmin=2)
+    p = np.loadtxt(case / "postProcessing/grid/500/grid_p.csv", comments="#", ndmin=2)
+    # inside the cell AND inside the mask box -> forced 0
+    assert _row(u, 0.5, 0.5, 0.5)[3:].sum() == 0.0
+    assert _row(p, 0.5, 1.5, 0.5)[3] == 0.0
+    # inside the cell but OUTSIDE the mask box (z=1.5 > 1.2) -> cell value
+    assert np.allclose(_row(u, 0.5, 0.5, 1.5)[3:], (1.0, 1.0, 1.0))
+    assert _row(p, 1.5, 1.5, 1.5)[3] == pytest.approx(101.0)
+
+
 def test_read_field_binary(tmp_path):
     vals = np.array([[0.0, -10.0, 0.0], [1.0, 2.0, 3.0]], dtype=">f8")
     path = tmp_path / "U"

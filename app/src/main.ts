@@ -1,9 +1,16 @@
-// Entry point: scene + building + case picker (Phase 1 S4). Streamlines,
-// indicators, force arrows and slices land in S5-S8.
+// Entry point: scene + building + case picker (Phase 1 S4). Streamlines
+// (S5), indicators, force arrows and slices land in S6-S8.
 import * as THREE from "three";
 import { caseLabel, loadCase, loadManifest } from "./ui/casePicker";
-import { loadBuildingPly } from "./viewer/building";
+import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
+import {
+  flowDirection,
+  integrateStreamline,
+  seedPlaneForBuilding,
+  type UniformField,
+} from "./viewer/geometry";
 import { createScene } from "./viewer/scene";
+import { buildStreamlines } from "./viewer/streamlines";
 
 const app = document.getElementById("app");
 const viewportEl = document.getElementById("viewport");
@@ -18,7 +25,8 @@ function setStatus(t: string): void {
 
 async function main(): Promise<void> {
   const handles = createScene(viewport);
-  let building: THREE.Mesh | null = null;
+  let building: BuildingMesh | null = null;
+  let stream: THREE.LineSegments | null = null;
 
   let man;
   try {
@@ -46,14 +54,35 @@ async function main(): Promise<void> {
     try {
       setStatus(`loading ${key} …`);
       const { entry, npz } = await loadCase(man, key);
-      if (building) {
-        handles.scene.remove(building);
-        building.geometry.dispose();
-      }
-      building = await loadBuildingPly(
+      const b = await loadBuildingPly(
         `meshes/${entry.building}_${entry.facade}.ply`
       );
-      handles.scene.add(building);
+      if (building) {
+        handles.scene.remove(building.mesh);
+        building.mesh.geometry.dispose();
+      }
+      building = b;
+      handles.scene.add(b.mesh);
+
+      // streamlines: seed plane 30 m upstream, RK2 through the velocity field
+      const field: UniformField = {
+        origin: entry.grid.origin,
+        spacing: entry.grid.spacing,
+        dims: entry.grid.dims,
+        values: npz.velocity,
+        channels: 3,
+      };
+      const d = flowDirection(entry.az, entry.el);
+      const seeds = seedPlaneForBuilding(d, b.bbox, entry.grid, 10);
+      // solid=b.bbox stops each path before it can dip through the mesh
+      const lines = seeds.map((s) => integrateStreamline(field, s, { solid: b.bbox }));
+      if (stream) {
+        handles.scene.remove(stream);
+        stream.geometry.dispose();
+      }
+      stream = buildStreamlines(lines, entry.speed);
+      handles.scene.add(stream);
+
       const f = entry.forces;
       setStatus(
         `${caseLabel(entry)} — ${npz.velocity.length / 3} voxels` +
