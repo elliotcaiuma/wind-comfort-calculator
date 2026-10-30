@@ -154,6 +154,31 @@ def test_rdbu_endpoints():
     assert np.allclose(c[4], np.array((103, 0, 31)) / 255.0, atol=1e-6)   # clamped at +1
 
 
+def test_cp_ply_shuffled_order(tmp_path):
+    """write_cp_ply must match p to vertices by coordinate, not row order."""
+    mesh_dir = REPO / "data" / "building_meshes"
+    src = mesh_dir / "tower_smooth.ply"
+    if not src.exists():
+        subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "generate_building_ply.py")], check=True
+        )
+    verts, _ = conv._read_ply_simple(src)
+    q = 0.5 * 1.225 * 10.0 * 10.0
+    pval = np.where(verts[:, 0] < 0, q, -q)
+    lines = [f"{v[0]} {v[1]} {v[2]} {p}" for v, p in zip(verts, pval, strict=True)]
+    rng = np.random.default_rng(0)
+    rng.shuffle(lines)  # scramble the sampled row order
+    (tmp_path / "surf_p.csv").write_text("\n".join(lines))
+    out_ply = tmp_path / "out_cp.ply"
+    conv.write_cp_ply(src, out_ply, tmp_path / "surf_p.csv", 1.225, 10.0)
+    cv, _ = conv._read_ply_simple(out_ply)
+    assert cv.shape == (len(verts), 6)
+    wind = cv[verts[:, 0] < 0]
+    lee = cv[verts[:, 0] >= 0]
+    assert np.allclose(wind[:, 3:6], np.array((103, 0, 31)) / 255.0, atol=1e-5)
+    assert np.allclose(lee[:, 3:6], np.array((5, 48, 97)) / 255.0, atol=1e-5)
+
+
 def test_cp_ply_written(tmp_path):
     make_grid(tmp_path)
     mesh_dir = REPO / "data" / "building_meshes"

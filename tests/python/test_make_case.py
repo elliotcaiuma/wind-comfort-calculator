@@ -74,14 +74,34 @@ def test_turbulence_reference_values():
     assert np.isclose(nut, 0.09375 / 63.8)
 
 
+# ------------------------------------------------------------------- domain
+
+def test_domain_box_default_factor_2():
+    # 2x body size (building height) margin in all directions, ground at 0.
+    dom = mk.domain_box(30.0, 20.0, 50.0, 2.0)
+    assert dom == {"x": (-115.0, 115.0), "y": (-110.0, 110.0), "z": (0.0, 150.0)}
+
+
+def test_domain_box_other_buildings_and_factors():
+    # lowrise (40 x 24 x 12), factor 2: margin = 24 m
+    assert mk.domain_box(40.0, 24.0, 12.0, 2.0) == {
+        "x": (-44.0, 44.0), "y": (-36.0, 36.0), "z": (0.0, 36.0),
+    }
+    # tower, factor 3: margin = 150 m
+    assert mk.domain_box(30.0, 20.0, 50.0, 3.0) == {
+        "x": (-165.0, 165.0), "y": (-160.0, 160.0), "z": (0.0, 200.0),
+    }
+
+
 def test_wake_box_inside_domain_all_24_directions():
-    dom = [(-60.0, 120.0), (-60.0, 60.0), (0.0, 100.0)]
+    dom = mk.domain_box(30.0, 20.0, 50.0, 2.0)
+    bounds = [dom["x"], dom["y"], dom["z"]]
     for th, ph in _dirs24():
         d, _, _ = mk.reference_frame(th, ph)
-        lo, hi = mk.wake_box(d, **TOWER)
+        lo, hi = mk.wake_box(d, dom, **TOWER)
         for i in range(3):
-            assert lo[i] >= dom[i][0] - 1e-9, (th, ph)
-            assert hi[i] <= dom[i][1] + 1e-9, (th, ph)
+            assert lo[i] >= bounds[i][0] - 1e-9, (th, ph)
+            assert hi[i] <= bounds[i][1] + 1e-9, (th, ph)
             assert hi[i] > lo[i], (th, ph)
         # the building face perpendicular to the dominant flow axis bounds it
         if th == 0:
@@ -91,12 +111,12 @@ def test_wake_box_inside_domain_all_24_directions():
 
 
 def test_location_in_mesh_fluid_all_24_directions():
+    dom = mk.domain_box(30.0, 20.0, 50.0, 2.0)
+    bounds = [dom["x"], dom["y"], dom["z"]]
     for th, ph in _dirs24():
         d, _, _ = mk.reference_frame(th, ph)
-        loc = mk.location_in_mesh(d)
-        for i, (dlo, dhi) in enumerate(
-            [(-60.0, 120.0), (-60.0, 60.0), (0.0, 100.0)]
-        ):
+        loc = mk.location_in_mesh(d, dom, TOWER["Lz"])
+        for i, (dlo, dhi) in enumerate(bounds):
             assert dlo + 2.0 - 1e-9 <= loc[i] <= dhi - 2.0 + 1e-9, (th, ph, i)
         # strictly outside the building box (with 1 m margin)
         bx, by = TOWER["Lx"] / 2 + 1.0, TOWER["Ly"] / 2 + 1.0
@@ -129,6 +149,8 @@ def _prepare(tmp_path: Path, **kw) -> Path:
         iters=500,
         procs=16,
         build_level=3,
+        domain_factor=2.0,
+        base_cell=2.0,
     )
     args.update(kw)
     return mk.prepare(argparse.Namespace(**args))
@@ -161,7 +183,14 @@ def test_prepare_substitutes_all_direction_tokens(tmp_path):
     assert re.search(r"side1\n    \{\n        type        fixedValue", p)
 
     sn = (case / "system" / "snappyHexMeshDict").read_text()
-    assert "locationInMesh (30 58 50)" in sn  # 70 m upstream of center
+    assert "locationInMesh (0 70 75)" in sn  # 0.7 * margin upstream of center
+
+    # default domain: factor 2 (100 m margin) tower -> 230 x 220 x 150 m,
+    # base cell 2 m -> (115 110 75) background cells
+    bm = (case / "system" / "blockMeshDict").read_text()
+    assert "(-115 -110 0)" in bm      # vertex 0 (XMIN YMIN 0)
+    assert "(115 110 150)" in bm      # vertex 6 (XMAX YMAX ZMAX)
+    assert "hex (0 1 2 3 4 5 6 7) (115 110 75)" in bm
 
     stl = case / "constant" / "triSurface" / "bldg.stl"
     assert stl.exists()
@@ -173,6 +202,21 @@ def test_prepare_substitutes_all_direction_tokens(tmp_path):
     assert info["Aref_m2"] == 1500.0
     assert info["pressure_anchor"] == "side1"
     assert info["lRef_m"] == 50.0
+    assert info["domain"] == {"x": [-115.0, 115.0], "y": [-110.0, 110.0],
+                              "z": [0.0, 150.0]}
+    assert info["domain_factor"] == 2.0
+    assert info["base_cell"] == 2.0
+
+
+def test_prepare_domain_factor_selectable(tmp_path):
+    case = _prepare(tmp_path, domain_factor=3.0, base_cell=5.0)
+    bm = (case / "system" / "blockMeshDict").read_text()
+    # margin 150 m: 330 x 320 x 200 m, base cell 5 m -> (66 64 40)
+    assert "(-165 -160 0)" in bm
+    assert "hex (0 1 2 3 4 5 6 7) (66 64 40)" in bm
+    info = json.loads((case / "case_info.json").read_text())
+    assert info["domain_factor"] == 3.0
+    assert info["domain"]["z"] == [0.0, 200.0]
 
 
 def test_prepare_rejects_unknown_building(tmp_path):
@@ -220,7 +264,57 @@ def test_finalise_fills_walls_and_leaves_no_tokens(tmp_path):
     assert "omegaWallFunction" in w
 
 
+_BOUNDARY = (
+    "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
+    "    class       polyBoundaryMesh;\n    object      boundary;\n}\n"
+    "7\n{\n"
+    "inlet\n{\n    type            patch;\n}\n"
+    "outlet\n{\n    type            patch;\n}\n"
+    "side1\n{\n    type            patch;\n}\n"
+    "side2\n{\n    type            patch;\n}\n"
+    "top\n{\n    type            patch;\n}\n"
+    "ground\n{\n    type            wall;\n}\n"
+    "bldg\n{\n    type            wall;\n}\n"
+    "}\n"
+)
+_BASE_BOUNDARY = _BOUNDARY.replace("bldg\n{\n    type            wall;\n}\n", "")
+
+
 def test_read_wall_patches(tmp_path):
+    bdir = tmp_path / "constant" / "polyMesh"
+    bdir.mkdir(parents=True)
+    (bdir / "boundary").write_text(_BASE_BOUNDARY)
+    assert mk.read_wall_patches(tmp_path) == []  # base mesh: no bldg wall
+
+
+def test_read_wall_patches_prefers_latest_time_dir(tmp_path):
+    """snappy writes the snapped mesh (with the bldg patch) to a NEW time dir;
+    constant/polyMesh keeps the base mesh. The wall patch must come from the
+    newest numeric time dir."""
+    (tmp_path / "constant" / "polyMesh").mkdir(parents=True)
+    (tmp_path / "constant" / "polyMesh" / "boundary").write_text(_BASE_BOUNDARY)
+    for t in ("1", "2"):
+        (tmp_path / t / "polyMesh").mkdir(parents=True)
+        (tmp_path / t / "polyMesh" / "boundary").write_text(_BOUNDARY)
+    # a non-numeric dir must be ignored
+    (tmp_path / "postProcessing" / "grid").mkdir(parents=True)
+    assert mk.read_wall_patches(tmp_path) == ["bldg"]
+
+
+def test_read_wall_patches_post_promotion_layout(tmp_path):
+    """After run_case.sh promotes the snapped mesh into constant/polyMesh, the
+    old time dirs contain no polyMesh (a stale EMPTY one may linger). Must fall
+    back to constant/polyMesh without crashing (the reproduced E2E bug)."""
+    bdir = tmp_path / "constant" / "polyMesh"
+    bdir.mkdir(parents=True)
+    (bdir / "boundary").write_text(_BOUNDARY)
+    (tmp_path / "0").mkdir()  # solved time dir: fields only
+    (tmp_path / "0" / "U").write_text("field")
+    (tmp_path / "2").mkdir()  # stale empty dir left by a buggy promotion
+    assert mk.read_wall_patches(tmp_path) == ["bldg"]
+
+
+def test_read_wall_patches_dedup_and_ground(tmp_path):
     bdir = tmp_path / "constant" / "polyMesh"
     bdir.mkdir(parents=True)
     (bdir / "boundary").write_text(

@@ -1,5 +1,21 @@
 # Plan — Aerodynamic forces + 3D flow direction + 3D viewer scope
 
+## Stage status (updated per commit)
+
+| Stage | Task | Status | Commit |
+|---|---|---|---|
+| 0A.1 | Mesh generator + 9 PLYs (`generate_building_ply.py`) | ✅ done | `8eb876f` |
+| 0 (T0.2) | v2412 env wrapper (`foam_env.sh`) | ✅ done | `1e908d7` |
+| 0 (T0.3) | Cache converter (forces + Cp PLY flags) | ✅ done | `23e4401` |
+| 0A.3 | Case template + `make_case.py` | ✅ done | `d943f9a` |
+| 0A.4 | **First forced E2E** (tower 10 m/s az 270 el 0, 500 iters; gate: Cd ∈ [0.9, 1.5]) | 🔄 in progress | — |
+| 0A.5 | Validation anchors (θ=90 equivalence, momentum balance, φ=±45) | ⬜ | — |
+| 0A.6 | Docs: CLAUDE.md rewrite + decision log + `phase-0a` tag | ⬜ | — |
+| 1 | Viewer (T1.1–T1.10: parser, streamlines, Cp surface, arrows, slices, direction controls) | ⬜ | — |
+| 2 | Pre-bake (`prebake.py`, pilot, 72-run tower batch) | ⬜ | — |
+| 3 | Live local server | ⬜ | — |
+| 4 | Deploy + launch post | ⬜ | — |
+
 ## Context
 
 The user wants the wind-comfort demo to go beyond comfort metrics: **compute total drag force, lift force, and drag coefficient** per simulation, let the user **specify the flow direction in 3D** (spherical: azimuth θ + elevation φ), and **visualize the results in 3D** (force vectors, Cp-colored building, slices, wind-direction indicator).

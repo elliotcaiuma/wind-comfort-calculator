@@ -124,13 +124,20 @@ def load_fields_openfoam(
     u_csv: Path, p_csv: Path, origin, spacing, extent
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fit sampled (x,y,z,Ux,Uy,Uz) and (x,y,z,p) CSVs onto the regular grid.
+
+    The `array` sample set drops points whose findCell() == -1 (inside the
+    building), so fewer than nx*ny*nz rows are expected; missing voxels stay 0
+    (zero velocity and gauge pressure in the solid — the physically sensible
+    fill for streamlines/slices, which mask the building bbox anyway).
     Returns (velocity (N,3) f64, pressure (N,) f64) in x-fastest order."""
     nx, ny, nz = extent
     n = nx * ny * nz
     u = _read_grid_csv(u_csv, 6)
     p = _read_grid_csv(p_csv, 4)
-    if len(u) != n or len(p) != n:
-        raise ValueError(f"grid has {nx}x{ny}x{nz}={n} voxels, got {len(u)} U / {len(p)} p rows")
+    if len(u) != len(p):
+        raise ValueError(f"U rows {len(u)} != p rows {len(p)} (same grid expected)")
+    if len(u) > n:
+        raise ValueError(f"grid has {nx}x{ny}x{nz}={n} voxels, got {len(u)} rows")
     iu = _grid_indices(u[:, :3], origin, spacing)
     ip = _grid_indices(p[:, :3], origin, spacing)
     for tag, i in (("U", iu), ("p", ip)):
@@ -139,8 +146,8 @@ def load_fields_openfoam(
             raise ValueError(f"{tag}: {bad} sample points fall outside the grid bounds")
     key_u = iu[:, 0] + iu[:, 1] * nx + iu[:, 2] * nx * ny
     key_p = ip[:, 0] + ip[:, 1] * nx + ip[:, 2] * nx * ny
-    if len(np.unique(key_u)) != n or len(np.unique(key_p)) != n:
-        raise ValueError("sample points are not unique grid voxels (duplicates or gaps)")
+    if len(np.unique(key_u)) != len(key_u) or len(np.unique(key_p)) != len(key_p):
+        raise ValueError("duplicate sample points (non-unique grid voxels)")
     vel = np.zeros((n, 3))
     pres = np.zeros(n)
     vel[key_u] = u[:, 3:]
@@ -253,14 +260,20 @@ def rdbu_color(cp: np.ndarray) -> np.ndarray:
 
 def write_cp_ply(src_ply: Path, out_ply: Path, p_csv: Path, rho: float, u_inf: float) -> int:
     """Write the surface PLY's geometry with vertex colors from p at the
-    same points. p_csv is whitespace/comma `x y z p` in the same vertex
-    order as the PLY (OpenFOAM `surface` sample set)."""
+    same points. p_csv is whitespace/comma `x y z p`; rows are matched to PLY
+    vertices by rounded (x, y, z) coordinate, NOT row order — the sampled
+    surface point order (triSurface deduplicated) does not match the PLY
+    vertex order."""
     verts, faces = _read_ply_simple(src_ply)
     p = _read_grid_csv(p_csv, 4)
-    if len(p) != len(verts):
-        raise ValueError(f"p csv rows {len(p)} != surface vertices {len(verts)}")
+    p_lookup = {tuple(round(float(c), 5) for c in row[:3]): row[3] for row in p}
     q = 0.5 * rho * u_inf * u_inf
-    cp = p[:, 3] / q  # p is gauge: freestream static p = 0
+    cp = np.zeros(len(verts))
+    for i, v in enumerate(verts):
+        key = tuple(round(float(c), 5) for c in v[:3])
+        if key not in p_lookup:
+            raise ValueError(f"no sampled p for vertex {i} at {tuple(v[:3])}")
+        cp[i] = p_lookup[key] / q  # p is gauge: freestream static p = 0
     rgb = rdbu_color(cp)
     header = (
         "ply\n"

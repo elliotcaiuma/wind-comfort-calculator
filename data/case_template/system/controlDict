@@ -28,8 +28,8 @@ endTime         @END_TIME@;
 writeControl    runTime;
 writeInterval   @WRITE_INTERVAL@;
 // purgeWrite keeps the last N written times (fields + postProcessing).
-// forceCoeffs writes every 50 iterations, so after purging, force.dat keeps
-// one row per 50 iters for the last ~500 iterations (all 10 rows at
+// forceCoeffs writes coefficient.dat every 50 iterations, so after purging it
+// keeps one row per 50 iters for the last ~500 iterations (all 10 rows at
 // endTime 500; rows 1050..1500 at endTime 1500) — exactly the window
 // postprocess_forces.py averages.
 purgeWrite      @PURGE_WRITE@;
@@ -55,6 +55,10 @@ functions
         // on how many disconnected surface regions the building has.
         patches         (@WALL_PATCHES@);
 
+        // Incompressible solver: forces.H — "set rho to rhoInf" and provide
+        // the value; without this the object looks for a `rho` FIELD (none
+        // exists in simpleFoam) and dies in initialise().
+        rho             rhoInf;
         rhoInf          1.225;
         magUInf         @U@;
         lRef            @LREF@;
@@ -71,42 +75,15 @@ functions
         }
     }
 
-    // Grid + surface sampling for the cache converter:
-    //   grid      -> 96 x 96 x 64 regular grid (streamlines, slice planes)
-    //   bldg_surf -> p/U at the building STL vertices (Cp-colored PLY)
-    // CSV output: postProcessing/fieldSample/<time>/{grid,bldg_surf}_{U,p}.csv
-    fieldSample
-    {
-        type                sample;
-        libs                (sampling);
-        writeControl        timeStep;
-        writeInterval       100;
-        interpolationScheme cellPoint;
-        setFormat           csv;
-
-        sets
-        (
-            grid
-            (
-                box
-                (
-                    ((-60 -60 0) (120 60 100))
-                    (96 96 64)
-                )
-            )
-
-            bldg_surf
-            (
-                surface
-                {
-                    format stl;
-                    name   bldg;
-                }
-            )
-        );
-
-        fields ( (U) (p) );
-    }
+    // NOTE: no grid-sampling function object here on purpose — v2412 has NO
+    // `sample` function object (src/sampling: only probes/patchProbes). The
+    // viewer grid is sampled AFTER the solve: foamToVTK -latestTime
+    // -> scripts/sample_grid.py (resample onto a regular grid in Python)
+    // -> postProcessing/grid/<time>/{grid_U,grid_p}.csv.
+    //
+    // (Surface sampling for the Cp-colored PLY is likewise deferred: the
+    // robust path is the same foamToVTK output, resampled at vertex
+    // positions in Python.)
 }
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

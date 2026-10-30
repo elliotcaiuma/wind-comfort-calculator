@@ -6,14 +6,17 @@ Two stages, mirroring run_case.sh's execution order:
   prepare (before snappy):
       python3 scripts/make_case.py --case-dir DIR --building tower \
           --facade smooth --speed 10 --az 270 --el 0 \
-          [--iters 500] [--procs 16] [--build-level 3]
+          [--iters 500] [--procs 16] [--build-level 3] \
+          [--domain-factor 2] [--base-cell 2]
       Copies the template into DIR and fills every direction/speed token:
       inlet vector, turbulence (I = 1%, scaled from the RTWT cube case),
-      Aref/lRef/CofR, forceCoeffs axes, wake refinement box, locationInMesh,
-      and the pressure anchor face (main outflow face). Converts the
-      building PLY to constant/triSurface/bldg.stl and writes
-      case_info.json. The wall-patch tokens (@WALL_PATCHES@, @WALLS_*) are
-      left — the patch names only exist after snappyHexMesh.
+      Aref/lRef/CofR, forceCoeffs axes, the domain box (domain_factor x
+      building-height margin in all directions, ground at z=0), the wake
+      refinement box, locationInMesh, and the pressure anchor face (main
+      outflow face). Converts the building PLY to constant/triSurface/
+      bldg.stl and writes case_info.json. The wall-patch tokens
+      (@WALL_PATCHES@, @WALLS_*) are left — the patch names only exist
+      after snappyHexMesh.
 
   finalise (after snappyHexMesh, before decomposePar):
       python3 scripts/make_case.py --case-dir DIR --finalise \
@@ -50,9 +53,24 @@ TEMPLATE = REPO / "data" / "case_template"
 REGISTRY = REPO / "data" / "buildings.json"
 MESH_DIR = REPO / "data" / "building_meshes"
 
-# Domain, must match system/blockMeshDict.
-DOMAIN = {"x": (-60.0, 120.0), "y": (-60.0, 60.0), "z": (0.0, 100.0)}
-DOMAIN_CENTER = (30.0, 0.0, 50.0)
+# Domain sizing: `domain_factor` x building-HEIGHT margin in all six
+# directions (the ground stays at z=0, so the margin applies to the top
+# only). Default 2 = "2x body size in all directions" (user requirement
+# 2026-11-01, selectable via --domain-factor). The original hardcoded
+# 60 m margin was sized for the RTWT 1 m cube and truncated the tower's
+# wake: probes at time 500 showed reverse flow 30 m downstream and a
+# near-stagnant point above the roof, and the drag coefficient came out
+# 2.19 vs the [0.9, 1.5] acceptance gate.
+def domain_box(
+    Lx: float, Ly: float, Lz: float, factor: float
+) -> dict[str, tuple[float, float]]:
+    """Axis-aligned domain: building bbox extended by `factor * Lz` per side."""
+    m = factor * Lz
+    return {
+        "x": (-(Lx / 2.0 + m), Lx / 2.0 + m),
+        "y": (-(Ly / 2.0 + m), Ly / 2.0 + m),
+        "z": (0.0, Lz + m),
+    }
 
 # Open faces (everything except the ground wall) and their outward normals.
 # Dict order is the tie-break priority for the pressure anchor.
@@ -146,7 +164,9 @@ def turbulence(u_inf: float) -> tuple[float, float, float]:
 
 
 def wake_box(
-    d: tuple, Lx: float, Ly: float, Lz: float
+    d: tuple,
+    dom: dict[str, tuple[float, float]],
+    Lx: float, Ly: float, Lz: float,
 ) -> tuple[tuple, tuple]:
     """Downstream refinement box: building bbox -> domain boundary along d.
 
@@ -157,7 +177,7 @@ def wake_box(
     lo: dict[str, float] = {}
     hi: dict[str, float] = {}
     for ax, da in zip("xyz", d, strict=True):
-        dlo, dhi = DOMAIN[ax]
+        dlo, dhi = dom[ax]
         blo, bhi = bld[ax]
         if da > 0:
             lo[ax], hi[ax] = bhi, dhi
@@ -177,19 +197,24 @@ def wake_box(
     return (lo["x"], lo["y"], lo["z"]), (hi["x"], hi["y"], hi["z"])
 
 
-def location_in_mesh(d: tuple) -> tuple[float, float, float]:
-    """A point ~70 m upstream of the domain center, clamped into the domain.
+def location_in_mesh(
+    d: tuple, dom: dict[str, tuple[float, float]], Lz: float
+) -> tuple[float, float, float]:
+    """A point ~0.7 x the domain margin upstream of the domain center,
+    clamped 2 m inside the domain.
 
-    Always fluid: for every (az, el) in the pre-bake grid this point is
-    farther than 49.5 m from (30, 0, 50), while the building's farthest
-    corner is 46.1 m away from it.
+    Always fluid: the displacement from the domain center is 0.7*margin
+    while the building's farthest corner is at most ~0.9*margin from it
+    (for factor >= 2), and the point is at least ~0.6*Lz from any building
+    face along the dominant axis.
     """
-    raw = tuple(
-        DOMAIN_CENTER[i] - 70.0 * d[i] for i in range(3)
-    )
+    center = tuple((dom[ax][0] + dom[ax][1]) / 2.0 for ax in "xyz")
+    margin = dom["z"][1] - Lz  # = domain_factor * Lz
+    dist = 0.7 * margin
+    raw = tuple(center[i] - dist * d[i] for i in range(3))
     out = []
     for i, ax in enumerate("xyz"):
-        dlo, dhi = DOMAIN[ax]
+        dlo, dhi = dom[ax]
         out.append(min(max(raw[i], dlo + 2.0), dhi - 2.0))
     return tuple(out)
 
@@ -235,8 +260,24 @@ def _wall_block(patches: list[str], bc: str, value: str) -> str:
 
 
 def read_wall_patches(case: Path) -> list[str]:
-    """Wall patch names (excluding `ground`) from constant/polyMesh/boundary."""
-    path = case / "constant" / "polyMesh" / "boundary"
+    """Wall patch names (excluding `ground`) from the SNAPPED mesh boundary.
+
+    Two valid layouts: (a) right after snappyHexMesh — the snapped mesh (and
+    the `bldg` patch) lives in a time dir (e.g. `2/`) while constant/polyMesh
+    still holds the base blockMesh; (b) after run_case.sh's promotion (or a
+    --mesh-from copy) — the snapped mesh is in constant/polyMesh and the
+    mesh-only time dirs are gone. So: read the newest time dir that ACTUALLY
+    contains polyMesh/boundary, else fall back to constant/polyMesh.
+    """
+    time_dirs = [d for d in case.iterdir() if d.is_dir() and d.name.isdigit()]
+    path: Path | None = None
+    for d in sorted(time_dirs, key=lambda d: int(d.name), reverse=True):
+        cand = d / "polyMesh" / "boundary"
+        if cand.exists():
+            path = cand
+            break
+    if path is None:
+        path = case / "constant" / "polyMesh" / "boundary"
     text = path.read_text()
     pairs = re.findall(r"\b([A-Za-z0-9_]+)\s*\{\s*type\s+(\w+)\s*;", text)
     walls: list[str] = []
@@ -264,8 +305,10 @@ def prepare(args: argparse.Namespace) -> Path:
     k, omega, nut = turbulence(args.speed)
     aref = projected_area(d, Lx, Ly, Lz)
     cofr = (0.0, 0.0, Lz / 2.0)
-    wmin, wmax = wake_box(d, Lx, Ly, Lz)
-    loc = location_in_mesh(d)
+    dom = domain_box(Lx, Ly, Lz, args.domain_factor)
+    base = args.base_cell
+    wmin, wmax = wake_box(d, dom, Lx, Ly, Lz)
+    loc = location_in_mesh(d, dom, Lz)
     anchor = pressure_anchor(d)
 
     case = Path(args.case_dir).expanduser()
@@ -280,6 +323,14 @@ def prepare(args: argparse.Namespace) -> Path:
         "END_TIME": str(args.iters),
         "WRITE_INTERVAL": str(WRITE_INTERVAL),
         "PURGE_WRITE": str(PURGE_WRITE),
+        "XMIN": fnum(dom["x"][0]),
+        "XMAX": fnum(dom["x"][1]),
+        "YMIN": fnum(dom["y"][0]),
+        "YMAX": fnum(dom["y"][1]),
+        "ZMAX": fnum(dom["z"][1]),
+        "NX": str(int(round((dom["x"][1] - dom["x"][0]) / base))),
+        "NY": str(int(round((dom["y"][1] - dom["y"][0]) / base))),
+        "NZ": str(int(round((dom["z"][1] - dom["z"][0]) / base))),
         "U": fnum(args.speed),
         "UX": fnum(u_vec[0]),
         "UY": fnum(u_vec[1]),
@@ -331,6 +382,9 @@ def prepare(args: argparse.Namespace) -> Path:
         "lRef_m": Lz,
         "CofR": list(cofr),
         "pressure_anchor": anchor,
+        "domain": {ax: list(v) for ax, v in dom.items()},
+        "domain_factor": args.domain_factor,
+        "base_cell": base,
         "wake_box": {"min": list(wmin), "max": list(wmax)},
         "locationInMesh": list(loc),
         "iters": args.iters,
@@ -346,6 +400,10 @@ def prepare(args: argparse.Namespace) -> Path:
         f"  {args.building}/{args.facade}  U={args.speed} m/s  "
         f"az={args.az} el={args.el}  d={d}  Aref={aref} m^2  "
         f"p-anchor={anchor}  iters={args.iters}  procs={args.procs}"
+    )
+    print(
+        f"  domain: x {dom['x']}  y {dom['y']}  z {dom['z']}  "
+        f"(factor={args.domain_factor}, base cell {base} m)"
     )
     return case
 
@@ -394,6 +452,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--procs", type=int, default=16)
     ap.add_argument("--build-level", type=int, default=3,
                     help="snappy refinement level around the building")
+    ap.add_argument("--domain-factor", type=float, default=2.0,
+                    help="domain margin in ALL directions, in building-height "
+                         "units (default 2 = 2x body size in all directions; "
+                         "ground stays at z=0)")
+    ap.add_argument("--base-cell", type=float, default=2.0,
+                    help="blockMesh background cell size, m (default 2)")
     args = ap.parse_args(argv)
 
     case = Path(args.case_dir).expanduser()
