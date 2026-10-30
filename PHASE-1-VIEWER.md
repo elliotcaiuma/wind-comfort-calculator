@@ -166,6 +166,21 @@ from the case's az/el (static per case in Phase 1; live controls come with
 more pre-baked cases). **Fact-check:** arrow points −y for az=270 (three:
 +x→+y is FOAM −y… verify visually + unit-test `foamToThree(d)`).
 
+**S6 status: implemented + geometry unit-verified; in-browser visual confirm
+pending.** `viewer/windIndicator.ts` exposes the pure FOAM-space geometry
+(`arrowSpec`, `compassTicks`, `compassTick`, `azimuthMarker`, `ringPoints`) +
+a `buildWindIndicator` three.js Group (ArrowHelper + ring LineLoop + 8 tick
+LineSegments + accent θ marker). Wired into `main.ts` (built per case from
+`entry.az/el` + the building bbox center, disposed on case change). 12
+headless tests pass: arrow base sits upstream against the flow and points
+along d (az=270 → base at +y, dir (0,−1,0)); compass ticks/marker on the
+ground at the right azimuths; **`foamToThree(az=270 flow) = three +z`**
+(the "arrow points −y for az=270" anchor through the coordinate map).
+`tsc` clean, `vite build` compiles (20 modules). The pixel-level visual
+check (arrow/compass appearance on screen) needs the browser — run
+`npm run dev` (:5174) and confirm the arrow points toward −y (three +z) and
+the accent compass marker sits at −y for the tower case.
+
 ### S7 — force arrows + metrics panel
 `viewer/forceArrows.ts` (3 ArrowHelpers at CofR along dragDir/liftDir/
 sideDir, log-scaled, sprite labels, toggle); `ui/metricsPanel.ts` (Fd/Fl/

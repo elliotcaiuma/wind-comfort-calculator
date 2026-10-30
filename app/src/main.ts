@@ -11,6 +11,7 @@ import {
 } from "./viewer/geometry";
 import { createScene } from "./viewer/scene";
 import { buildStreamlines } from "./viewer/streamlines";
+import { buildWindIndicator } from "./viewer/windIndicator";
 
 const app = document.getElementById("app");
 const viewportEl = document.getElementById("viewport");
@@ -27,6 +28,7 @@ async function main(): Promise<void> {
   const handles = createScene(viewport);
   let building: BuildingMesh | null = null;
   let stream: THREE.LineSegments | null = null;
+  let windInd: THREE.Group | null = null;
 
   let man;
   try {
@@ -82,6 +84,25 @@ async function main(): Promise<void> {
       }
       stream = buildStreamlines(lines, entry.speed);
       handles.scene.add(stream);
+
+      // wind indicator: freestream arrow upstream + ground compass at the
+      // case's az/el, centered on the building's bbox center (FOAM)
+      const bc: [number, number, number] = [
+        0.5 * (b.bbox.min[0]! + b.bbox.max[0]!),
+        0.5 * (b.bbox.min[1]! + b.bbox.max[1]!),
+        0.5 * (b.bbox.min[2]! + b.bbox.max[2]!),
+      ];
+      if (windInd) {
+        handles.scene.remove(windInd);
+        windInd.traverse((o) => {
+          const obj = o as THREE.Mesh;
+          if (obj.geometry) obj.geometry.dispose();
+          const mat = obj.material as THREE.Material | THREE.Material[] | undefined;
+          if (mat) (Array.isArray(mat) ? mat : [mat]).forEach((m) => m.dispose());
+        });
+      }
+      windInd = buildWindIndicator(entry.az, entry.el, bc);
+      handles.scene.add(windInd);
 
       const f = entry.forces;
       setStatus(
