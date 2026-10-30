@@ -9,8 +9,9 @@ export const RHO = 1.225;
 
 /** Per-voxel world coordinates (x/y/z) of a uniform grid, in the same
  *  x-fastest flat order as the cache .npz (i = (iz·ny + iy)·nx + ix). Voxel
- *  center at index (ix,iy,iz) = origin + (ix+0.5, iy+0.5, iz+0.5)·spacing —
- *  the same centering sampleField() uses in viewer/geometry.ts. */
+ *  center at index (ix,iy,iz) = origin + (ix, iy, iz)·spacing — the sidecar
+ *  `origin` is the FIRST voxel center (matches sampleField() in
+ *  viewer/geometry.ts and the pipeline's sample_grid.py). */
 export interface GridCoords {
   x: Float32Array;
   y: Float32Array;
@@ -28,9 +29,9 @@ export function gridCoordArrays(grid: GridInfo): GridCoords {
   for (let iz = 0; iz < nz; iz++)
     for (let iy = 0; iy < ny; iy++)
       for (let ix = 0; ix < nx; ix++, i++) {
-        x[i] = ox + (ix + 0.5) * sx;
-        y[i] = oy + (iy + 0.5) * sy;
-        z[i] = oz + (iz + 0.5) * sz;
+        x[i] = ox + ix * sx;
+        y[i] = oy + iy * sy;
+        z[i] = oz + iz * sz;
       }
   return { x, y, z };
 }

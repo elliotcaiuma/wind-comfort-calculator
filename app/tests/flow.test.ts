@@ -14,7 +14,7 @@ const eq = (a: number[], b: number[]) =>
   a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 12)); // toBeCloseTo: -0 == 0
 
 /** Build a UniformField by evaluating `fn` at every voxel center
- *  (origin + (i+0.5)*spacing), x-fastest flat layout. */
+ *  (origin + i*spacing; origin is the first center), x-fastest flat layout. */
 function makeField(
   dims: [number, number, number],
   spacing: Vec3,
@@ -27,9 +27,9 @@ function makeField(
     for (let j = 0; j < ny; j++)
       for (let i = 0; i < nx; i++) {
         const v = fn(
-          (i + 0.5) * spacing[0]!,
-          (j + 0.5) * spacing[1]!,
-          (k + 0.5) * spacing[2]!
+          i * spacing[0]!,
+          j * spacing[1]!,
+          k * spacing[2]!
         );
         values.set(v, ((k * ny + j) * nx + i) * channels);
       }
@@ -53,11 +53,11 @@ describe("sampleField (trilinear on uniform grid, x-fastest)", () => {
   );
 
   it("returns the exact value at a voxel center", () => {
-    eq(sampleField(lin, [0.5, 0.5, 0.5])!, [55.5]);
+    eq(sampleField(lin, [1.0, 1.0, 1.0])!, [111]); // i=j=k=1 center
   });
 
   it("is exact for a linear field at the 8-voxel midpoint", () => {
-    eq(sampleField(lin, [1.0, 1.0, 1.0])!, [111]);
+    eq(sampleField(lin, [0.5, 0.5, 0.5])!, [55.5]); // midpoint of [0,1]^3
   });
 
   it("returns null outside the sampleable region (center box)", () => {
@@ -85,8 +85,8 @@ describe("sampleField (trilinear on uniform grid, x-fastest)", () => {
 
   it("clamps to the nearest center in the half-voxel edge band", () => {
     const id = makeField([3, 2, 4], [1, 1, 1], (x, y, z) => [x, y, z], 3);
-    // x in the lower band (u=-0.25), y in the upper band (u=1.25 with ny=2)
-    eq(sampleField(id, [0.25, 1.75, 2.5])!, [0.5, 1.5, 2.5]);
+    // x in the lower band (u=-0.25 < 0), y in the upper band (u=1.25 > ny-1=1)
+    eq(sampleField(id, [-0.25, 1.25, 2.5])!, [0, 1, 2.5]);
   });
 });
 
@@ -157,7 +157,7 @@ describe("integrateStreamline (RK2 midpoint, arc-length steps)", () => {
   it("is second-order accurate on a turning field (RK2, not Euler)", () => {
     // U = (1, x, 0): direction turns with x. Arc-length ODE:
     //   x' = 1/√(1+x²), y' = x/√(1+x²)  =>  dy/dx = x  =>  y(x) = (x² − x₀²)/2
-    const x0 = 0.5; // first voxel center — the sampleable region starts here
+    const x0 = 0.5; // an interior sample point (centers are at x=0,1,…)
     const big = makeField([80, 80, 80], [1, 1, 1], (x) => [1, x, 0], 3);
     const exact = (x: number) => (x * x - x0 * x0) / 2;
     // same arc length (4 m): 8 steps of 0.5 vs 16 steps of 0.25 —

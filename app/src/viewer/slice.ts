@@ -37,10 +37,11 @@ export function sliceField(f: UniformField, spec: SliceSpec): SliceGrid | null {
   const o = f.origin[a]!;
   const sp = f.spacing[a]!;
   const n = f.dims[a]!;
-  // Match sampleField's sampleable box: origin <= p <= origin + n·spacing
-  // (u in [-0.5, n-0.5]); the half-voxel band is clamped to the nearest center.
-  const lo = o;
-  const hi = o + n * sp;
+  // Match sampleField's sampleable box on this axis: the full cell extent
+  // origin-0.5·sp .. origin+(n-0.5)·sp (u in [-0.5, n-0.5]); the half-voxel
+  // band beyond the first/last center clamps to the nearest center.
+  const lo = o - 0.5 * sp;
+  const hi = o + (n - 0.5) * sp;
   if (spec.value < lo - 1e-9 || spec.value > hi + 1e-9) return null;
 
   const axes: [number, number] = a === 0 ? [1, 2] : a === 1 ? [0, 2] : [0, 1];
@@ -52,8 +53,8 @@ export function sliceField(f: UniformField, spec: SliceSpec): SliceGrid | null {
     for (let ia = 0; ia < width; ia++) {
       const p: Vec3 = [0, 0, 0];
       p[a] = spec.value;
-      p[axes[0]!] = f.origin[axes[0]!]! + (ia + 0.5) * f.spacing[axes[0]!]!;
-      p[axes[1]!] = f.origin[axes[1]!]! + (ib + 0.5) * f.spacing[axes[1]!]!;
+      p[axes[0]!] = f.origin[axes[0]!]! + ia * f.spacing[axes[0]!]!;
+      p[axes[1]!] = f.origin[axes[1]!]! + ib * f.spacing[axes[1]!]!;
       const base = (ib * width + ia) * f.channels;
       const v = sampleField(f, p);
       if (v) for (let c = 0; c < f.channels; c++) data[base + c] = v[c]!;
@@ -76,7 +77,7 @@ export function sliceField(f: UniformField, spec: SliceSpec): SliceGrid | null {
 export function sliceNodeCoord(s: SliceGrid, ia: number, ib: number): Vec3 {
   const p: Vec3 = [0, 0, 0];
   p[s.axis] = s.value;
-  p[s.axes[0]!] = s.origin[s.axes[0]!]! + (ia + 0.5) * s.spacing[s.axes[0]!]!;
-  p[s.axes[1]!] = s.origin[s.axes[1]!]! + (ib + 0.5) * s.spacing[s.axes[1]!]!;
+  p[s.axes[0]!] = s.origin[s.axes[0]!]! + ia * s.spacing[s.axes[0]!]!;
+  p[s.axes[1]!] = s.origin[s.axes[1]!]! + ib * s.spacing[s.axes[1]!]!;
   return p;
 }

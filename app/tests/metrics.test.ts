@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { GridInfo } from "../src/data/cases";
 import {
   facadeCpStats,
+  gridCoordArrays,
   lawsonCategory,
   pedestrianZoneStats,
 } from "../src/data/metrics";
@@ -157,6 +158,33 @@ describe("facadeCpStats", () => {
     // with p_ref ≈ 100: Cp_w ≈ 0.816, Cp_l ≈ -0.98
     expect(s.max).toBeGreaterThan(0.5);
     expect(s.min).toBeLessThan(-0.5);
+  });
+});
+
+// ------------------------------------------- gridCoordArrays convention
+
+// Pins the FIRST-CENTER convention (voxel i at origin + i*spacing): the
+// sidecar `origin` is the first voxel center, exactly as sample_grid.py's
+// grid_points and postprocess_forces.py write it. A silent half-cell drift
+// here would shift the pedestrian zone, freestream pRef and facade-shell Cp
+// off the true voxel positions (the bug this test guards against).
+describe("gridCoordArrays (first-center: the pipeline convention)", () => {
+  it("voxel i sits at origin + i*spacing (origin is the FIRST center)", () => {
+    const g: GridInfo = { origin: [10, -5, 0], spacing: [2, 3, 4], dims: [3, 2, 2] };
+    const { x, y, z } = gridCoordArrays(g);
+    // flat x-fastest: n = (k*ny + j)*nx + ix
+    expect(x[0]!).toBeCloseTo(10, 12); // (ix=0) -> origin x
+    expect(x[2]!).toBeCloseTo(14, 12); // (ix=2) -> origin x + 2*spacing
+    expect(y[3]!).toBeCloseTo(-2, 12); // j=1 -> origin y + 1*3
+    expect(z[6]!).toBeCloseTo(4, 12); // k=1 -> origin z + 1*4
+  });
+
+  it("spans origin .. origin+(n-1)*spacing per axis (no half-cell offset)", () => {
+    const g: GridInfo = { origin: [-115, -110, 0], spacing: [2, 2, 2], dims: [96, 96, 64] };
+    const { x, z } = gridCoordArrays(g);
+    expect(x[0]!).toBeCloseTo(-115, 12); // first center
+    expect(x[95]!).toBeCloseTo(-115 + 95 * 2, 12); // last x center (ix=95)
+    expect(z[x.length - 1]!).toBeCloseTo(63 * 2, 12); // last z center (k=63)
   });
 });
 

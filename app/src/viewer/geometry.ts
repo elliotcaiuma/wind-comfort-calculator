@@ -26,10 +26,12 @@ export function foamToThree(v: Vec3): Vec3 {
   return [v[0], v[2], -v[1]];
 }
 
-/** A field on a uniform grid. Voxel centers are `origin + (i+0.5)*spacing`;
- *  `values` is flat, x-fastest: flat = (k*ny + j)*nx + i, followed by
- *  `channels` values (1 = scalar, 3 = vector). Layout matches the cache
- *  .npz (`velocity (N,3)` f32) and the sidecar `grid` block. */
+/** A field on a uniform grid. Voxel centers are `origin + i*spacing`
+ *  (the sidecar `origin` is the FIRST voxel center, per sample_grid.py
+ *  `grid_points` / postprocess_forces.py `mn`). `values` is flat, x-fastest:
+ *  flat = (k*ny + j)*nx + i, followed by `channels` values (1 = scalar,
+ *  3 = vector). Layout matches the cache .npz (`velocity (N,3)` f32) and the
+ *  sidecar `grid` block. */
 export interface UniformField {
   origin: Vec3;
   spacing: Vec3;
@@ -62,7 +64,10 @@ export function sampleField(f: UniformField, p: Vec3): number[] | null {
   const w: number[] = [];
   for (let a = 0; a < 3; a++) {
     const n = f.dims[a]!;
-    const u = (p[a]! - f.origin[a]!) / f.spacing[a]! - 0.5;
+    // u is the fractional index: data index i sits at world origin + i*spacing,
+    // so u = (p - origin)/spacing. u in [-0.5, n-0.5] covers the full cell
+    // extent (the half-voxel band beyond the first/last center clamps).
+    const u = (p[a]! - f.origin[a]!) / f.spacing[a]!;
     if (u < -0.5 - 1e-9 || u > n - 0.5 + 1e-9) return null;
     let lo = Math.floor(u);
     if (lo < 0) lo = 0;
