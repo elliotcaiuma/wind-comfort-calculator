@@ -1,0 +1,10 @@
+{
+  "rho_kgm3": 1.225,
+  "buildings": {
+    "tower":   { "Lx": 30, "Ly": 20, "Lz": 50 },
+    "lowrise": { "Lx": 40, "Ly": 24, "Lz": 12 },
+    "block":   { "Lx": 45, "Ly": 30, "Lz": 30 }
+  },
+  "facades": ["smooth", "balconies", "fins"],
+  "notes": "Boxes origin-centered in x/y, base at z=0 (meters). lRef = Lz (height), CofR = (0, 0, Lz/2). Facade detail is placed on the +y face only (snappy robustness, see PLAN-FORCES-3D.md D4). Mesh naming: {building}_{facade}.ply — no azimuth in the filename; flow direction is a case parameter."
+}
