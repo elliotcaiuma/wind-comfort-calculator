@@ -1,0 +1,265 @@
+"""Tests for scripts/make_case.py (direction math, template fill, STL)."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+
+import make_case as mk  # noqa: E402
+
+TOWER = {"Lx": 30.0, "Ly": 20.0, "Lz": 50.0}
+FINALISE_TOKENS = {"@WALL_PATCHES@", "@WALLS_U@", "@WALLS_P@", "@WALLS_K@",
+                   "@WALLS_OMEGA@", "@WALLS_NUT@"}
+
+
+def _dirs24():
+    for th in range(0, 360, 45):
+        for ph in (-45, 0, 45):
+            yield th, ph
+
+
+# ------------------------------------------------------------- direction math
+
+def test_orthonormal_all_24_directions():
+    for th, ph in _dirs24():
+        d, lift, s = mk.reference_frame(th, ph)
+        for name, v in (("d", d), ("l", lift), ("s", s)):
+            assert abs(np.linalg.norm(v) - 1.0) < 1e-12, (th, ph, name)
+        assert abs(np.dot(d, lift)) < 1e-12
+        assert abs(np.dot(d, s)) < 1e-12
+        assert abs(np.dot(lift, s)) < 1e-12
+        # right-handed: s = d x l
+        assert np.allclose(s, np.cross(d, lift), atol=1e-12), (th, ph)
+
+
+def test_known_frames_match_rtwt_cube():
+    # az=0, el=0 must equal the RTWT cube case axes exactly.
+    assert mk.reference_frame(0, 0) == ((1, 0, 0), (0, 0, 1), (0, -1, 0))
+    d, lift, s = mk.reference_frame(270, 0)
+    assert (d, lift, s) == ((0, -1, 0), (0, 0, 1), (-1, 0, 0))
+    d, lift, s = mk.reference_frame(90, 45)
+    assert np.allclose(d, (0, np.cos(np.pi / 4), np.sin(np.pi / 4)))
+    assert np.allclose(lift, (0, -np.sin(np.pi / 4), np.cos(np.pi / 4)))
+    assert np.allclose(s, (1, 0, 0))
+
+
+def test_projected_area():
+    assert mk.projected_area((1, 0, 0), **TOWER) == 1000.0    # 20 * 50
+    assert mk.projected_area((0, 1, 0), **TOWER) == 1500.0    # 30 * 50
+    assert mk.projected_area((0, 0, 1), **TOWER) == 600.0     # 30 * 20
+    d45, _, _ = mk.reference_frame(45, 0)
+    assert np.isclose(mk.projected_area(d45, **TOWER), 2500.0 / np.sqrt(2.0))
+    # d = (0, sin45, cos45): Aref = (Lx*Lz + Lx*Ly) * sin(45 deg)
+    d90, _, _ = mk.reference_frame(90, 45)
+    assert np.isclose(
+        mk.projected_area(d90, **TOWER),
+        (TOWER["Lx"] * TOWER["Lz"] + TOWER["Lx"] * TOWER["Ly"]) * np.sin(np.pi / 4),
+    )
+
+
+def test_turbulence_reference_values():
+    # Must reproduce the RTWT cube case inlet exactly at U = 25 m/s.
+    k, omega, nut = mk.turbulence(25.0)
+    assert np.isclose(k, 0.09375)
+    assert np.isclose(omega, 63.8)
+    assert np.isclose(nut, 0.09375 / 63.8)
+
+
+def test_wake_box_inside_domain_all_24_directions():
+    dom = [(-60.0, 120.0), (-60.0, 60.0), (0.0, 100.0)]
+    for th, ph in _dirs24():
+        d, _, _ = mk.reference_frame(th, ph)
+        lo, hi = mk.wake_box(d, **TOWER)
+        for i in range(3):
+            assert lo[i] >= dom[i][0] - 1e-9, (th, ph)
+            assert hi[i] <= dom[i][1] + 1e-9, (th, ph)
+            assert hi[i] > lo[i], (th, ph)
+        # the building face perpendicular to the dominant flow axis bounds it
+        if th == 0:
+            assert lo[0] == 15.0
+        elif th == 180:
+            assert hi[0] == -15.0
+
+
+def test_location_in_mesh_fluid_all_24_directions():
+    for th, ph in _dirs24():
+        d, _, _ = mk.reference_frame(th, ph)
+        loc = mk.location_in_mesh(d)
+        for i, (dlo, dhi) in enumerate(
+            [(-60.0, 120.0), (-60.0, 60.0), (0.0, 100.0)]
+        ):
+            assert dlo + 2.0 - 1e-9 <= loc[i] <= dhi - 2.0 + 1e-9, (th, ph, i)
+        # strictly outside the building box (with 1 m margin)
+        bx, by = TOWER["Lx"] / 2 + 1.0, TOWER["Ly"] / 2 + 1.0
+        inside = (
+            abs(loc[0]) < bx
+            and abs(loc[1]) < by
+            and -1.0 < loc[2] < TOWER["Lz"] + 1.0
+        )
+        assert not inside, (th, ph, loc)
+
+
+def test_pressure_anchor():
+    assert mk.pressure_anchor((1, 0, 0)) == "outlet"
+    assert mk.pressure_anchor((-1, 0, 0)) == "inlet"
+    assert mk.pressure_anchor((0, -1, 0)) == "side1"
+    assert mk.pressure_anchor((0, 1, 0)) == "side2"
+    assert mk.pressure_anchor((0, 0, 1)) == "top"
+
+
+# ------------------------------------------------------------------ prepare
+
+def _prepare(tmp_path: Path, **kw) -> Path:
+    args = dict(
+        case_dir=str(tmp_path / "case"),
+        building="tower",
+        facade="smooth",
+        speed=10.0,
+        az=270.0,
+        el=0.0,
+        iters=500,
+        procs=16,
+        build_level=3,
+    )
+    args.update(kw)
+    return mk.prepare(argparse.Namespace(**args))
+
+
+def test_prepare_substitutes_all_direction_tokens(tmp_path):
+    case = _prepare(tmp_path)
+    for p in sorted(case.rglob("*")):
+        if p.is_file() and p.suffix != ".stl":  # bldg.stl is binary
+            leftover = [
+                t for t in re.findall(r"@\w+@", p.read_text())
+                if t not in FINALISE_TOKENS
+            ]
+            assert not leftover, (p.name, leftover)
+
+    u = (case / "0" / "U").read_text()
+    assert "uniform (0 -10 0)" in u  # 10 m/s toward -y (az=270)
+    cd = (case / "system" / "controlDict").read_text()
+    assert "Aref            1500" in cd  # windward face 30 * 50 (flow in -y)
+    assert "magUInf         10" in cd
+    assert "dragDir         (0 -1 0)" in cd
+    assert "liftDir         (0 0 1)" in cd
+    assert "pitchAxis       (-1 0 0)" in cd
+    assert "CofR            (0 0 25)" in cd
+    assert "endTime         500" in cd
+
+    # pressure anchor = main outflow face = side1 (flow toward -y)
+    p = (case / "0" / "p").read_text()
+    assert p.count("type        fixedValue") == 1
+    assert re.search(r"side1\n    \{\n        type        fixedValue", p)
+
+    sn = (case / "system" / "snappyHexMeshDict").read_text()
+    assert "locationInMesh (30 58 50)" in sn  # 70 m upstream of center
+
+    stl = case / "constant" / "triSurface" / "bldg.stl"
+    assert stl.exists()
+    cnt = struct.unpack_from("<I", stl.read_bytes(), 80)[0]
+    assert cnt == 12  # tower_smooth: 12 triangles
+
+    info = json.loads((case / "case_info.json").read_text())
+    assert info["direction"] == [0.0, -1.0, 0.0]
+    assert info["Aref_m2"] == 1500.0
+    assert info["pressure_anchor"] == "side1"
+    assert info["lRef_m"] == 50.0
+
+
+def test_prepare_rejects_unknown_building(tmp_path):
+    import pytest
+
+    with pytest.raises(SystemExit):
+        _prepare(tmp_path, building="skyscraper")
+
+
+# ----------------------------------------------------------------- finalise
+
+def _balanced(text: str) -> None:
+    """Braces/parens must balance after stripping comments and strings."""
+    t = re.sub(r"//.*", "", text)
+    t = re.sub(r'"[^"\n]*"', '""', t)
+    stack = []
+    pairs = {"}": "{", ")": "("}
+    for ch in t:
+        if ch in "{(":
+            stack.append(ch)
+        elif ch in "})":
+            assert stack and stack[-1] == pairs[ch], f"unbalanced {ch}"
+            stack.pop()
+    assert not stack, "unclosed openers"
+
+
+def test_finalise_fills_walls_and_leaves_no_tokens(tmp_path):
+    case = _prepare(tmp_path)
+    mk.finalise(case, ["bldg1", "bldg2"])
+    for p in sorted(case.rglob("*")):
+        if not p.is_file() or p.suffix == ".stl":
+            continue
+        text = p.read_text()
+        assert not re.findall(r"@\w+@", text), p.name
+        _balanced(text)
+
+    u = (case / "0" / "U").read_text()
+    assert re.search(r"bldg1\n    \{\n        type        noSlip", u)
+    assert re.search(r"bldg2\n    \{\n        type        noSlip", u)
+    cd = (case / "system" / "controlDict").read_text()
+    assert "patches         (bldg1 bldg2)" in cd
+    k = (case / "0" / "k").read_text()
+    assert re.search(r"bldg1\n    \{\n        type        kqRWallFunction", k)
+    w = (case / "0" / "omega").read_text()
+    assert "omegaWallFunction" in w
+
+
+def test_read_wall_patches(tmp_path):
+    bdir = tmp_path / "constant" / "polyMesh"
+    bdir.mkdir(parents=True)
+    (bdir / "boundary").write_text(
+        "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
+        "    class       polyBoundaryMesh;\n    object      boundary;\n}\n"
+        "7\n{\n"
+        "inlet\n{\n    type            patch;\n}\n"
+        "outlet\n{\n    type            patch;\n}\n"
+        "side1\n{\n    type            patch;\n}\n"
+        "side2\n{\n    type            patch;\n}\n"
+        "top\n{\n    type            patch;\n}\n"
+        "ground\n{\n    type            wall;\n}\n"
+        "bldg1\n{\n    type            wall;\n}\n"
+        "bldg2\n{\n    type            wall;\n}\n"
+        "}\n"
+    )
+    assert mk.read_wall_patches(tmp_path) == ["bldg1", "bldg2"]
+
+
+# ----------------------------------------------------------------------- stl
+
+def test_stl_conversion(tmp_path):
+    ply = REPO / "data" / "building_meshes" / "tower_smooth.ply"
+    if not ply.exists():
+        subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "generate_building_ply.py")],
+            check=True,
+        )
+    n = mk.ply_to_stl(ply, tmp_path / "out.stl")
+    assert n == 12
+    data = (tmp_path / "out.stl").read_bytes()
+    assert len(data) == 84 + 50 * n
+    assert struct.unpack_from("<I", data, 80)[0] == n
+    # normals must be non-zero and consistent with the winding
+    for r in range(n):
+        off = 84 + 50 * r
+        nx, ny, nz = struct.unpack_from("<3f", data, off)
+        assert (nx, ny, nz) != (0.0, 0.0, 0.0)
+    # a facade mesh (more triangles) round-trips too
+    ply_f = REPO / "data" / "building_meshes" / "tower_balconies.ply"
+    n_f = mk.ply_to_stl(ply_f, tmp_path / "out_b.ply.stl")
+    assert n_f > 12

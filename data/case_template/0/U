@@ -1,0 +1,73 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volVectorField;
+    object      U;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Freestream U_inf * d(theta, phi), uniform in the domain and on every open
+// face. inletOutlet on all open faces: when the flow ENTERS a face the BC
+// imposes the freestream; when it LEAVES, it behaves as zeroGradient
+// outflow. This is what makes one domain work for every (theta, phi).
+
+dimensions      [0 1 -1 0 0 0 0];
+
+internalField   uniform (@UX@ @UY@ @UZ@);
+
+boundaryField
+{
+    inlet
+    {
+        type        inletOutlet;
+        inletValue  uniform (@UX@ @UY@ @UZ@);
+        value       uniform (@UX@ @UY@ @UZ@);
+    }
+
+    outlet
+    {
+        type        inletOutlet;
+        inletValue  uniform (@UX@ @UY@ @UZ@);
+        value       uniform (@UX@ @UY@ @UZ@);
+    }
+
+    side1
+    {
+        type        inletOutlet;
+        inletValue  uniform (@UX@ @UY@ @UZ@);
+        value       uniform (@UX@ @UY@ @UZ@);
+    }
+
+    side2
+    {
+        type        inletOutlet;
+        inletValue  uniform (@UX@ @UY@ @UZ@);
+        value       uniform (@UX@ @UY@ @UZ@);
+    }
+
+    top
+    {
+        type        inletOutlet;
+        inletValue  uniform (@UX@ @UY@ @UZ@);
+        value       uniform (@UX@ @UY@ @UZ@);
+    }
+
+    ground
+    {
+        type        noSlip;
+        value       uniform (0 0 0);
+    }
+
+    // Building wall patches: filled by make_case.py `finalise`.
+@WALLS_U@
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

@@ -1,0 +1,112 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+application     simpleFoam;
+
+startFrom       latestTime;
+startTime       0;
+stopAtEnd       yes;
+deltaT          1;
+
+endTime         @END_TIME@;
+
+// (adjustableRunTime/runTime both valid for controlDict; runTime is the
+// plain form — deltaT is fixed at 1.)
+writeControl    runTime;
+writeInterval   @WRITE_INTERVAL@;
+// purgeWrite keeps the last N written times (fields + postProcessing).
+// forceCoeffs writes every 50 iterations, so after purging, force.dat keeps
+// one row per 50 iters for the last ~500 iterations (all 10 rows at
+// endTime 500; rows 1050..1500 at endTime 1500) — exactly the window
+// postprocess_forces.py averages.
+purgeWrite      @PURGE_WRITE@;
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+functions
+{
+    // Surface-integrated pressure + viscous forces on the building patches.
+    // dragDir/liftDir/pitchAxis and Aref are computed per flow direction by
+    // make_case.py (conventions in PLAN-FORCES-3D.md, "Direction &
+    // reference-frame conventions").
+    forces
+    {
+        type            forceCoeffs;
+        libs            (forces);
+        writeControl    timeStep;
+        writeInterval   50;
+        log             true;
+
+        // Filled by make_case.py `finalise` (after snappyHexMesh) with the
+        // actual wall patch names — `bldg`, `bldg1`, `bldg2`, ... depending
+        // on how many disconnected surface regions the building has.
+        patches         (@WALL_PATCHES@);
+
+        rhoInf          1.225;
+        magUInf         @U@;
+        lRef            @LREF@;
+        Aref            @AREF@;
+        CofR            @COFR@;
+        dragDir         @DRAG_DIR@;
+        liftDir         @LIFT_DIR@;
+        pitchAxis       @PITCH_DIR@;
+
+        binData
+        {
+            nBin        1;
+            direction   dragDir;
+        }
+    }
+
+    // Grid + surface sampling for the cache converter:
+    //   grid      -> 96 x 96 x 64 regular grid (streamlines, slice planes)
+    //   bldg_surf -> p/U at the building STL vertices (Cp-colored PLY)
+    // CSV output: postProcessing/fieldSample/<time>/{grid,bldg_surf}_{U,p}.csv
+    fieldSample
+    {
+        type                sample;
+        libs                (sampling);
+        writeControl        timeStep;
+        writeInterval       100;
+        interpolationScheme cellPoint;
+        setFormat           csv;
+
+        sets
+        (
+            grid
+            (
+                box
+                (
+                    ((-60 -60 0) (120 60 100))
+                    (96 96 64)
+                )
+            )
+
+            bldg_surf
+            (
+                surface
+                {
+                    format stl;
+                    name   bldg;
+                }
+            )
+        );
+
+        fields ( (U) (p) );
+    }
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

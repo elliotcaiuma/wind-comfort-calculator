@@ -1,0 +1,103 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      snappyHexMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+castellatedMesh true;
+snap            true;
+// Wall functions (no boundary layers) — the solver runs log-law wall
+// functions on the snapped surface.
+addLayers       false;
+
+geometry
+{
+    // Building surface, constant/triSurface/bldg.stl (converted from the
+    // generated PLY by make_case.py). ONE surface entry for all directions —
+    // the mesh is direction-independent and reused across (theta, phi, U).
+    bldg
+    {
+        type triSurfaceMesh;
+        name bldg;
+    }
+
+    // Wake refinement box, positioned downstream of the building for this
+    // specific flow direction by make_case.py.
+    wake
+    {
+        type searchableBox;
+        min @WAKE_MIN@;
+        max @WAKE_MAX@;
+    }
+}
+
+castellatedMeshControls
+{
+    maxLocalCells  1000000;
+    // run_case.sh aborts the run if the final mesh exceeds this.
+    maxGlobalCells 3000000;
+    minRefinementCells 0;
+    maxLoadUnbalance 0.10;
+    nCellsBetweenLevels 1;
+
+    features
+    (
+    );
+
+    refinementSurfaces
+    {
+        bldg
+        {
+            level (@BLDG_LEVEL@);    // level 3 -> 0.25 m cells off the 2 m base
+            patchInfo { type wall; }
+        }
+    }
+
+    resolveFeatureCells 3;
+    resolveFeatureAngle 30;
+
+    refinementRegions
+    {
+        wake
+        {
+            mode   inside;
+            levels ((1 1));          // 1 m cells in the wake box
+        }
+    }
+
+    // Must be INSIDE THE FLUID (never inside the building); computed per
+    // direction by make_case.py, ~70 m upstream of the domain center.
+    locationInMesh @LOC@;
+
+    allowFreeStandingZoneFaces true;
+}
+
+snapControls
+{
+    nSmoothPatch        3;
+    tolerance           1.0;
+    nSolveIter          30;
+    nRelaxIter          5;
+    nFeatureSnapIter    10;
+    implicitFeatureSnap true;
+    explicitFeatures    ();
+}
+
+addLayersControls
+{
+    relativeSizes true;
+}
+
+mergeTol 1e-6;
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

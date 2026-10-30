@@ -1,0 +1,63 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      p;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Kinematic pressure (p/rho), gauge (freestream static = 0).
+// make_case.py pins fixedValue 0 on the MAIN OUTFLOW face for this flow
+// direction (max d.n among open faces) — the pressure reference face; all
+// other open faces are zeroGradient.
+
+dimensions      [0 2 -2 0 0 0 0];
+
+internalField   uniform 0;
+
+boundaryField
+{
+    inlet
+    {
+        @INLET_P@
+    }
+
+    outlet
+    {
+        @OUTLET_P@
+    }
+
+    side1
+    {
+        @SIDE1_P@
+    }
+
+    side2
+    {
+        @SIDE2_P@
+    }
+
+    top
+    {
+        @TOP_P@
+    }
+
+    ground
+    {
+        type        zeroGradient;
+        value       uniform 0;
+    }
+
+    // Building wall patches: filled by make_case.py `finalise`.
+@WALLS_P@
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

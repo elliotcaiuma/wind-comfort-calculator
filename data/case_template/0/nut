@@ -1,0 +1,68 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      nut;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Turbulent (eddy) viscosity. Seeded self-consistent with k, omega:
+// nut = k/omega [make_case.py fills @NUT_IN@]. The open-face BCs are
+// `calculated`, so the seeded value only matters for the first few
+// iterations.
+
+dimensions      [0 2 -1 0 0 0 0];
+
+internalField   uniform @NUT_IN@;
+
+boundaryField
+{
+    inlet
+    {
+        type        calculated;
+        value       uniform @NUT_IN@;
+    }
+
+    outlet
+    {
+        type        calculated;
+        value       uniform @NUT_IN@;
+    }
+
+    side1
+    {
+        type        calculated;
+        value       uniform @NUT_IN@;
+    }
+
+    side2
+    {
+        type        calculated;
+        value       uniform @NUT_IN@;
+    }
+
+    top
+    {
+        type        calculated;
+        value       uniform @NUT_IN@;
+    }
+
+    ground
+    {
+        type        nutkWallFunction;
+        value       uniform @NUT_IN@;
+    }
+
+    // Building wall patches: filled by make_case.py `finalise`.
+@WALLS_NUT@
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

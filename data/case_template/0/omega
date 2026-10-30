@@ -1,0 +1,72 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      omega;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Specific dissipation rate. Scaled linearly from the RTWT cube case
+// reference (U = 25 m/s, omega = 63.8 s^-1): omega = 63.8 * (U/25)
+// [make_case.py fills @OMEGA_IN@]
+
+dimensions      [0 0 -1 0 0 0 0];
+
+internalField   uniform @OMEGA_IN@;
+
+boundaryField
+{
+    inlet
+    {
+        type        inletOutlet;
+        inletValue  uniform @OMEGA_IN@;
+        value       uniform @OMEGA_IN@;
+    }
+
+    outlet
+    {
+        type        inletOutlet;
+        inletValue  uniform @OMEGA_IN@;
+        value       uniform @OMEGA_IN@;
+    }
+
+    side1
+    {
+        type        inletOutlet;
+        inletValue  uniform @OMEGA_IN@;
+        value       uniform @OMEGA_IN@;
+    }
+
+    side2
+    {
+        type        inletOutlet;
+        inletValue  uniform @OMEGA_IN@;
+        value       uniform @OMEGA_IN@;
+    }
+
+    top
+    {
+        type        inletOutlet;
+        inletValue  uniform @OMEGA_IN@;
+        value       uniform @OMEGA_IN@;
+    }
+
+    ground
+    {
+        type        omegaWallFunction;
+        value       uniform @OMEGA_IN@;
+    }
+
+    // Building wall patches: filled by make_case.py `finalise`.
+@WALLS_OMEGA@
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

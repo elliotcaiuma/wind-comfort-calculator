@@ -1,0 +1,25 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      transportProperties;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Air at ~20 C, sea level. simpleFoam (incompressible) uses kinematic
+// viscosity: nu = mu/rho = 1.8e-5 / 1.225 = 1.47e-5 ~ 1.5e-5 m^2/s.
+// Re(L, 10 m/s) = 10*50/1.5e-5 ~ 3.3e7 (fully turbulent for all cases).
+
+transportModel  Newtonian;
+
+nu              [0 2 -1 0 0 0 0] 1.5e-5;
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

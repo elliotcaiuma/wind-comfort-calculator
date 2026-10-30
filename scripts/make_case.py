@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Fill data/case_template/ into a ready-to-run OpenFOAM case.
+
+Two stages, mirroring run_case.sh's execution order:
+
+  prepare (before snappy):
+      python3 scripts/make_case.py --case-dir DIR --building tower \
+          --facade smooth --speed 10 --az 270 --el 0 \
+          [--iters 500] [--procs 16] [--build-level 3]
+      Copies the template into DIR and fills every direction/speed token:
+      inlet vector, turbulence (I = 1%, scaled from the RTWT cube case),
+      Aref/lRef/CofR, forceCoeffs axes, wake refinement box, locationInMesh,
+      and the pressure anchor face (main outflow face). Converts the
+      building PLY to constant/triSurface/bldg.stl and writes
+      case_info.json. The wall-patch tokens (@WALL_PATCHES@, @WALLS_*) are
+      left — the patch names only exist after snappyHexMesh.
+
+  finalise (after snappyHexMesh, before decomposePar):
+      python3 scripts/make_case.py --case-dir DIR --finalise \
+          [--wall-patches bldg1 bldg2 ...]
+      Reads the wall patch names from constant/polyMesh/boundary (or the
+      command line) and fills the wall BC blocks in 0/ plus the
+      forceCoeffs patch list. Afterwards no @TOKEN@ remains in the case.
+
+Direction & reference-frame conventions (PLAN-FORCES-3D.md):
+    d = (cos(el)cos(az), cos(el)sin(az), sin(el))    flow direction (unit)
+    l = (-sin(el)cos(az), -sin(el)sin(az), cos(el))  lift axis (unit)
+    s = d x l = (sin(az), -cos(az), 0)               side axis (unit)
+    Aref = |d.x|*Ly*Lz + |d.y|*Lx*Lz + |d.z|*Lx*Ly   projected area
+    lRef = Lz (building height),  CofR = (0, 0, Lz/2)
+az = azimuth the wind blows TOWARD (0 deg = +x), el = elevation (+ = up).
+At az=0, el=0: d=(1,0,0), l=(0,0,1), s=(0,-1,0) — matches the RTWT cube
+case exactly (positive side force = -y for +x flow).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ply2stl import ply_to_stl  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+TEMPLATE = REPO / "data" / "case_template"
+REGISTRY = REPO / "data" / "buildings.json"
+MESH_DIR = REPO / "data" / "building_meshes"
+
+# Domain, must match system/blockMeshDict.
+DOMAIN = {"x": (-60.0, 120.0), "y": (-60.0, 60.0), "z": (0.0, 100.0)}
+DOMAIN_CENTER = (30.0, 0.0, 50.0)
+
+# Open faces (everything except the ground wall) and their outward normals.
+# Dict order is the tie-break priority for the pressure anchor.
+OPEN_FACE_NORMALS = {
+    "inlet": (-1.0, 0.0, 0.0),
+    "outlet": (1.0, 0.0, 0.0),
+    "side1": (0.0, -1.0, 0.0),
+    "side2": (0.0, 1.0, 0.0),
+    "top": (0.0, 0.0, 1.0),
+}
+
+WRITE_INTERVAL = 100
+PURGE_WRITE = 5
+U_REF = 25.0        # RTWT cube case reference speed (I = 1% turbulence)
+K_REF = 0.09375     # = 1.5 * (0.01 * 25)^2
+OMEGA_REF = 63.8    # cube case inlet omega at U_REF
+WAKE_MARGIN = 15.0  # m, perpendicular wake-box extension beyond the building
+
+# Filled by finalise (wall patch names are only known after snappyHexMesh).
+FINALISE_TOKENS = frozenset(
+    {"WALL_PATCHES", "WALLS_U", "WALLS_P", "WALLS_K", "WALLS_OMEGA", "WALLS_NUT"}
+)
+
+TOKEN = re.compile(r"@([A-Z0-9_]+)@")
+
+
+# ------------------------------------------------------------- direction math
+
+def _snap(v: float) -> float:
+    """Snap near-integer trig values to exact integers (cos(270 deg) -> 0)."""
+    if abs(v) < 1e-12:
+        return 0.0
+    if abs(abs(v) - 1.0) < 1e-12:
+        return 1.0 if v > 0 else -1.0
+    return v
+
+
+def flow_direction(az_deg: float, el_deg: float) -> tuple[float, float, float]:
+    th, ph = math.radians(az_deg), math.radians(el_deg)
+    return (
+        _snap(math.cos(ph) * math.cos(th)),
+        _snap(math.cos(ph) * math.sin(th)),
+        _snap(math.sin(ph)),
+    )
+
+
+def reference_frame(
+    az_deg: float, el_deg: float
+) -> tuple[tuple, tuple, tuple]:
+    """Return orthonormal (drag, lift, side) unit vectors for (az, el).
+
+    Asserts unit norms and mutual orthogonality (design invariant D2).
+    """
+    th, ph = math.radians(az_deg), math.radians(el_deg)
+    drag = (
+        _snap(math.cos(ph) * math.cos(th)),
+        _snap(math.cos(ph) * math.sin(th)),
+        _snap(math.sin(ph)),
+    )
+    lift = (
+        _snap(-math.sin(ph) * math.cos(th)),
+        _snap(-math.sin(ph) * math.sin(th)),
+        _snap(math.cos(ph)),
+    )
+    side = (_snap(math.sin(th)), _snap(-math.cos(th)), 0.0)
+    for name, v in (("drag", drag), ("lift", lift), ("side", side)):
+        norm = math.sqrt(sum(c * c for c in v))
+        assert abs(norm - 1.0) < 1e-12, f"{name} not unit: {v} (|v|={norm})"
+    for name, a, b in (
+        ("d.l", drag, lift),
+        ("d.s", drag, side),
+        ("l.s", lift, side),
+    ):
+        dot = sum(x * y for x, y in zip(a, b, strict=True))
+        assert abs(dot) < 1e-12, f"{name} = {dot} (expected 0)"
+    return drag, lift, side
+
+
+def projected_area(
+    d: tuple, Lx: float, Ly: float, Lz: float
+) -> float:
+    """Building area projected onto the plane normal to the flow direction."""
+    return abs(d[0]) * Ly * Lz + abs(d[1]) * Lx * Lz + abs(d[2]) * Lx * Ly
+
+
+def turbulence(u_inf: float) -> tuple[float, float, float]:
+    """(k, omega, nut) inlet values at I = 1%, scaled from the cube case."""
+    k = K_REF * (u_inf / U_REF) ** 2
+    omega = OMEGA_REF * (u_inf / U_REF)
+    return k, omega, k / omega
+
+
+def wake_box(
+    d: tuple, Lx: float, Ly: float, Lz: float
+) -> tuple[tuple, tuple]:
+    """Downstream refinement box: building bbox -> domain boundary along d.
+
+    Axes perpendicular to d extend the building bbox by WAKE_MARGIN (clamped
+    to the domain). Returns ((minx,miny,minz), (maxx,maxy,maxz)).
+    """
+    bld = {"x": (-Lx / 2, Lx / 2), "y": (-Ly / 2, Ly / 2), "z": (0.0, Lz)}
+    lo: dict[str, float] = {}
+    hi: dict[str, float] = {}
+    for ax, da in zip("xyz", d, strict=True):
+        dlo, dhi = DOMAIN[ax]
+        blo, bhi = bld[ax]
+        if da > 0:
+            lo[ax], hi[ax] = bhi, dhi
+        elif da < 0:
+            lo[ax], hi[ax] = dlo, blo
+        else:
+            lo[ax] = max(dlo, blo - WAKE_MARGIN)
+            hi[ax] = min(dhi, bhi + WAKE_MARGIN)
+        # A zero-extent dimension — e.g. el = -45 deg, where the downstream
+        # z range collapses onto the ground plane — would make the
+        # searchableBox degenerate; extend it to a minimum of WAKE_MARGIN.
+        if hi[ax] - lo[ax] < WAKE_MARGIN:
+            if hi[ax] == dhi:
+                lo[ax] = max(dlo, hi[ax] - WAKE_MARGIN)
+            else:
+                hi[ax] = min(dhi, lo[ax] + WAKE_MARGIN)
+    return (lo["x"], lo["y"], lo["z"]), (hi["x"], hi["y"], hi["z"])
+
+
+def location_in_mesh(d: tuple) -> tuple[float, float, float]:
+    """A point ~70 m upstream of the domain center, clamped into the domain.
+
+    Always fluid: for every (az, el) in the pre-bake grid this point is
+    farther than 49.5 m from (30, 0, 50), while the building's farthest
+    corner is 46.1 m away from it.
+    """
+    raw = tuple(
+        DOMAIN_CENTER[i] - 70.0 * d[i] for i in range(3)
+    )
+    out = []
+    for i, ax in enumerate("xyz"):
+        dlo, dhi = DOMAIN[ax]
+        out.append(min(max(raw[i], dlo + 2.0), dhi - 2.0))
+    return tuple(out)
+
+
+def pressure_anchor(d: tuple) -> str:
+    """Open face with the largest d.n — the main outflow face, pinned to
+    p = 0 (the pressure reference face for this direction)."""
+    best, best_dot = "inlet", -2.0
+    for name, n in OPEN_FACE_NORMALS.items():
+        dot = d[0] * n[0] + d[1] * n[1] + d[2] * n[2]
+        if dot > best_dot:
+            best, best_dot = name, dot
+    return best
+
+
+# ------------------------------------------------------------- dict handling
+
+def fnum(v: float) -> str:
+    return f"{v:.6g}"
+
+
+def fvec(v: tuple) -> str:
+    return f"({fnum(v[0])} {fnum(v[1])} {fnum(v[2])})"
+
+
+def fill(text: str, subs: dict, where: str, allow_missing: frozenset = frozenset()) -> str:
+    def repl(m: re.Match) -> str:
+        name = m.group(1)
+        if name in subs:
+            return str(subs[name])
+        if name in allow_missing:
+            return m.group(0)
+        raise ValueError(f"unfilled token @{name}@ in {where}")
+
+    return TOKEN.sub(repl, text)
+
+
+def _wall_block(patches: list[str], bc: str, value: str) -> str:
+    return "\n\n".join(
+        f"    {n}\n    {{\n        type        {bc};\n        value       uniform {value};\n    }}"
+        for n in patches
+    )
+
+
+def read_wall_patches(case: Path) -> list[str]:
+    """Wall patch names (excluding `ground`) from constant/polyMesh/boundary."""
+    path = case / "constant" / "polyMesh" / "boundary"
+    text = path.read_text()
+    pairs = re.findall(r"\b([A-Za-z0-9_]+)\s*\{\s*type\s+(\w+)\s*;", text)
+    walls: list[str] = []
+    for name, typ in pairs:
+        if typ == "wall" and name != "ground" and name not in walls:
+            walls.append(name)
+    return walls
+
+
+# ------------------------------------------------------------------ stages
+
+def prepare(args: argparse.Namespace) -> Path:
+    if not TEMPLATE.is_dir():
+        sys.exit(f"missing case template: {TEMPLATE}")
+    reg = json.loads(REGISTRY.read_text())
+    if args.building not in reg["buildings"]:
+        sys.exit(f"unknown building {args.building!r} (see data/buildings.json)")
+    if args.facade not in reg["facades"]:
+        sys.exit(f"unknown facade {args.facade!r} (see data/buildings.json)")
+    b = reg["buildings"][args.building]
+    Lx, Ly, Lz = float(b["Lx"]), float(b["Ly"]), float(b["Lz"])
+
+    d, lift, side = reference_frame(args.az, args.el)
+    u_vec = tuple(args.speed * c for c in d)
+    k, omega, nut = turbulence(args.speed)
+    aref = projected_area(d, Lx, Ly, Lz)
+    cofr = (0.0, 0.0, Lz / 2.0)
+    wmin, wmax = wake_box(d, Lx, Ly, Lz)
+    loc = location_in_mesh(d)
+    anchor = pressure_anchor(d)
+
+    case = Path(args.case_dir).expanduser()
+    if case.exists() and any(case.iterdir()):
+        sys.exit(f"refusing to prepare into non-empty dir: {case}")
+    case.mkdir(parents=True)
+    shutil.copytree(TEMPLATE, case, dirs_exist_ok=True)
+
+    p_zero = "type        zeroGradient;\n        value       uniform 0;"
+    p_pin = "type        fixedValue;\n        value       uniform 0;"
+    subs: dict[str, str] = {
+        "END_TIME": str(args.iters),
+        "WRITE_INTERVAL": str(WRITE_INTERVAL),
+        "PURGE_WRITE": str(PURGE_WRITE),
+        "U": fnum(args.speed),
+        "UX": fnum(u_vec[0]),
+        "UY": fnum(u_vec[1]),
+        "UZ": fnum(u_vec[2]),
+        "K_IN": fnum(k),
+        "OMEGA_IN": fnum(omega),
+        "NUT_IN": fnum(nut),
+        "LREF": fnum(Lz),
+        "AREF": fnum(aref),
+        "COFR": fvec(cofr),
+        "DRAG_DIR": fvec(d),
+        "LIFT_DIR": fvec(lift),
+        "PITCH_DIR": fvec(side),
+        "BLDG_LEVEL": f"{args.build_level} {args.build_level}",
+        "WAKE_MIN": fvec(wmin),
+        "WAKE_MAX": fvec(wmax),
+        "LOC": fvec(loc),
+        "PROCS": str(args.procs),
+    }
+    for face in OPEN_FACE_NORMALS:
+        subs[face.upper() + "_P"] = p_pin if face == anchor else p_zero
+
+    for path in sorted(case.rglob("*")):
+        if path.is_file():
+            text = path.read_text()
+            path.write_text(
+                fill(text, subs, str(path.relative_to(case)), allow_missing=FINALISE_TOKENS)
+            )
+
+    ply = MESH_DIR / f"{args.building}_{args.facade}.ply"
+    if not ply.exists():
+        sys.exit(f"missing mesh {ply} — run scripts/generate_building_ply.py first")
+    ntri = ply_to_stl(ply, case / "constant" / "triSurface" / "bldg.stl")
+
+    info = {
+        "building": args.building,
+        "facade": args.facade,
+        "speed_mps": args.speed,
+        "az_deg": args.az,
+        "el_deg": args.el,
+        "direction": list(d),
+        "liftDir": list(lift),
+        "sideDir": list(side),
+        "u_inlet": list(u_vec),
+        "k_in": k,
+        "omega_in": omega,
+        "nut_in": nut,
+        "Aref_m2": aref,
+        "lRef_m": Lz,
+        "CofR": list(cofr),
+        "pressure_anchor": anchor,
+        "wake_box": {"min": list(wmin), "max": list(wmax)},
+        "locationInMesh": list(loc),
+        "iters": args.iters,
+        "procs": args.procs,
+        "build_level": args.build_level,
+        "rho_kgm3": reg["rho_kgm3"],
+        "n_triangles": ntri,
+    }
+    (case / "case_info.json").write_text(json.dumps(info, indent=2) + "\n")
+
+    print(f"prepared case: {case}")
+    print(
+        f"  {args.building}/{args.facade}  U={args.speed} m/s  "
+        f"az={args.az} el={args.el}  d={d}  Aref={aref} m^2  "
+        f"p-anchor={anchor}  iters={args.iters}  procs={args.procs}"
+    )
+    return case
+
+
+def finalise(case: Path, wall_patches: list[str]) -> None:
+    """Fill the wall-patch tokens. `case` must have been prepared already."""
+    if not wall_patches:
+        sys.exit("no wall patches found — is snappyHexMesh finished?")
+    info = json.loads((case / "case_info.json").read_text())
+    subs = {
+        "WALL_PATCHES": " ".join(wall_patches),
+        "WALLS_U": _wall_block(wall_patches, "noSlip", "(0 0 0)"),
+        "WALLS_P": _wall_block(wall_patches, "zeroGradient", "0"),
+        "WALLS_K": _wall_block(wall_patches, "kqRWallFunction", "0"),
+        "WALLS_OMEGA": _wall_block(wall_patches, "omegaWallFunction", fnum(info["omega_in"])),
+        "WALLS_NUT": _wall_block(wall_patches, "nutkWallFunction", fnum(info["nut_in"])),
+    }
+    for path in sorted(case.rglob("*")):
+        if path.is_file() and path.suffix != ".stl":  # bldg.stl is binary
+            path.write_text(fill(path.read_text(), subs, str(path.relative_to(case))))
+
+    leftover = set()
+    for path in sorted(case.rglob("*")):
+        if path.is_file() and path.suffix != ".stl":
+            leftover |= set(TOKEN.findall(path.read_text()))
+    if leftover:
+        sys.exit(f"unfilled tokens after finalise: {sorted(leftover)}")
+    print(f"finalised {case}: wall patches = {wall_patches}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--case-dir", required=True)
+    ap.add_argument("--finalise", action="store_true",
+                    help="fill the wall-patch tokens (after snappyHexMesh)")
+    ap.add_argument("--wall-patches", nargs="+",
+                    help="wall patch names (default: read from polyMesh/boundary)")
+    ap.add_argument("--building")
+    ap.add_argument("--facade")
+    ap.add_argument("--speed", type=float, help="freestream speed, m/s")
+    ap.add_argument("--az", type=float, help="azimuth theta, deg (flow blows toward)")
+    ap.add_argument("--el", type=float, default=0.0, help="elevation phi, deg (+ up)")
+    ap.add_argument("--iters", type=int, default=500)
+    ap.add_argument("--procs", type=int, default=16)
+    ap.add_argument("--build-level", type=int, default=3,
+                    help="snappy refinement level around the building")
+    args = ap.parse_args(argv)
+
+    case = Path(args.case_dir).expanduser()
+    if args.finalise:
+        walls = args.wall_patches or read_wall_patches(case)
+        finalise(case, walls)
+        return 0
+    for req in ("building", "facade", "speed", "az"):
+        if getattr(args, req) is None:
+            ap.error(f"--{req} is required for prepare (or use --finalise)")
+    prepare(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,72 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  v2412                                  |
+|   \\  /    A nd           | Web:      www.OpenFOAM.com                       |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      k;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Turbulent kinetic energy. I = 1% freestream turbulence intensity, scaled
+// from the RTWT cube case reference (U = 25 m/s, k = 0.09375):
+// k = 1.5 * (U * I)^2 = 0.09375 * (U/25)^2   [make_case.py fills @K_IN@]
+
+dimensions      [0 2 -2 0 0 0 0];
+
+internalField   uniform @K_IN@;
+
+boundaryField
+{
+    inlet
+    {
+        type        inletOutlet;
+        inletValue  uniform @K_IN@;
+        value       uniform @K_IN@;
+    }
+
+    outlet
+    {
+        type        inletOutlet;
+        inletValue  uniform @K_IN@;
+        value       uniform @K_IN@;
+    }
+
+    side1
+    {
+        type        inletOutlet;
+        inletValue  uniform @K_IN@;
+        value       uniform @K_IN@;
+    }
+
+    side2
+    {
+        type        inletOutlet;
+        inletValue  uniform @K_IN@;
+        value       uniform @K_IN@;
+    }
+
+    top
+    {
+        type        inletOutlet;
+        inletValue  uniform @K_IN@;
+        value       uniform @K_IN@;
+    }
+
+    ground
+    {
+        type        kqRWallFunction;
+        value       uniform 0;
+    }
+
+    // Building wall patches: filled by make_case.py `finalise`.
+@WALLS_K@
+}
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
