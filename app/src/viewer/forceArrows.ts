@@ -1,0 +1,138 @@
+// Force arrows (Phase 1 S7): three ArrowHelpers at the centre of rotation
+// (CofR) along the sidecar's dragDir/liftDir/sideDir, log-scaled so the wide
+// force range (a 134 kN drag beside a 0.16 kN side force) stays readable.
+// The pure spec/length functions work in FOAM coordinates (the single source
+// of truth is geometry.ts); the three.js builder maps every vector through
+// foamToThree. Sprite labels are created only when a DOM is available, so the
+// Group still constructs headlessly (node) for the unit tests.
+
+import * as THREE from "three";
+import { foamToThree, type Vec3 } from "./geometry";
+import type { ForcesInfo } from "../data/cases";
+
+export const FORCE_COLORS = {
+  drag: 0xd62728,
+  lift: 0x1f77b4,
+  side: 0x9467bd,
+} as const;
+
+export interface ForceArrowSpec {
+  origin: Vec3; // FOAM — the CofR
+  dir: Vec3; // FOAM — the sidecar basis vector (dragDir/liftDir/sideDir)
+  lengthM: number;
+  color: number;
+  label: string;
+  forceN: number; // signed force along `dir`
+}
+
+export interface LengthOpts {
+  maxLen?: number; // dominant arrow length in m (default 24)
+  minLen?: number; // floor so tiny components stay visible (default 4)
+}
+
+/** Log-scaled arrow lengths in metres. k = max(|Ftotal|, 1) normalises so the
+ *  dominant arrow reaches maxLen and small components sit at minLen; a
+ *  component's length is monotonic in |F| and independent of its sign. */
+export function forceArrowLengths(
+  Fd: number,
+  Fl: number,
+  Fs: number,
+  Ftotal: number,
+  opts: LengthOpts = {}
+): { drag: number; lift: number; side: number } {
+  const maxLen = opts.maxLen ?? 24;
+  const minLen = opts.minLen ?? 4;
+  const k = Math.max(Math.abs(Ftotal), 1);
+  const len = (F: number): number => {
+    if (Ftotal <= 0) return minLen;
+    const t = Math.log10(1 + Math.abs(F) / k) / Math.log10(2);
+    const c = Math.min(1, Math.max(0, t));
+    return minLen + (maxLen - minLen) * c;
+  };
+  return { drag: len(Fd), lift: len(Fl), side: len(Fs) };
+}
+
+/** One spec per force component: at the CofR, along the sidecar basis vector,
+ *  log-scaled. `dir` is the raw basis (already unit); the sign of the force
+ *  lives in `forceN` (shown in the label), so the arrow marks the frame axis. */
+export function forceArrowSpecs(f: ForcesInfo): ForceArrowSpec[] {
+  const L = forceArrowLengths(f.Fd_N, f.Fl_N, f.Fside_N, f.Ftotal_N);
+  return [
+    { origin: f.CofR, dir: f.dragDir, lengthM: L.drag, color: FORCE_COLORS.drag, label: "drag", forceN: f.Fd_N },
+    { origin: f.CofR, dir: f.liftDir, lengthM: L.lift, color: FORCE_COLORS.lift, label: "lift", forceN: f.Fl_N },
+    { origin: f.CofR, dir: f.sideDir, lengthM: L.side, color: FORCE_COLORS.side, label: "side", forceN: f.Fside_N },
+  ];
+}
+
+function roundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/** A canvas-backed text sprite; null when no DOM/canvas 2D context is
+ *  available (headless node), so callers can construct the Group without it. */
+function makeLabelSprite(text: string, color: number): THREE.Sprite | null {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  const ss = 2; // 2× for crisp text
+  canvas.width = 140 * ss;
+  canvas.height = 44 * ss;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.scale(ss, ss);
+  ctx.font = "600 24px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(16, 20, 24, 0.78)";
+  roundRect(ctx, 3, 5, 134, 34, 7);
+  ctx.fill();
+  ctx.fillStyle = `#${color.toString(16).padStart(6, "0")}`;
+  ctx.fillText(text, 70, 23);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
+  sprite.scale.set(11, 3.5, 1);
+  return sprite;
+}
+
+export interface BuildOpts {
+  /** draw the canvas labels (default true; auto-skipped without a DOM) */
+  showLabels?: boolean;
+}
+
+/** Build the three force arrows as a THREE.Group. Every vector is mapped
+ *  FOAM -> three via foamToThree; `dir` is normalised here (the specs keep the
+ *  raw basis for the pure tests). */
+export function buildForceArrows(f: ForcesInfo, opts: BuildOpts = {}): THREE.Group {
+  const group = new THREE.Group();
+  for (const s of forceArrowSpecs(f)) {
+    const origin = new THREE.Vector3(...foamToThree(s.origin));
+    const dir = new THREE.Vector3(...foamToThree(s.dir));
+    if (dir.lengthSq() < 1e-12) continue;
+    dir.normalize();
+    const head = Math.min(4, s.lengthM * 0.35);
+    group.add(
+      new THREE.ArrowHelper(dir, origin, s.lengthM, s.color, head, head * 0.7)
+    );
+    if (opts.showLabels !== false) {
+      const spr = makeLabelSprite(`${s.label} ${(s.forceN / 1000).toFixed(1)} kN`, s.color);
+      if (spr) {
+        spr.position.copy(origin.clone().add(dir.clone().multiplyScalar(s.lengthM + 3)));
+        group.add(spr);
+      }
+    }
+  }
+  return group;
+}

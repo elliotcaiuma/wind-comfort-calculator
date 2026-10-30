@@ -189,6 +189,25 @@ convergence: iters averaged + cd_drift). **Fact-check:** panel values match
 the sidecar to 3 decimals; arrow directions match the sidecar's
 dragDir/liftDir/sideDir (az=270: drag −y, lift +z, side −x).
 
+**S7 status: implemented + real-data fact-check passed.** `viewer/forceArrows.ts`
+(pure FOAM `forceArrowSpecs`/`forceArrowLengths` + a `buildForceArrows`
+THREE.Group: 3 ArrowHelpers at CofR along the sidecar basis, log-scaled
+minLen 4 m / maxLen 24 m so the 134 kN drag and 0.16 kN side force both stay
+readable, DOM-guarded canvas sprite labels) and `ui/metricsPanel.ts` (pure
+`computeMetrics` + thin DOM `renderMetricsPanel`) are wired into `main.ts`
+(arrows toggle in the controls bar; panel in a new `#metrics` side column).
+Arrow lengths are monotonic in |F| and sign-independent; the signed force
+lives in the label, so each arrow marks its frame axis. 20 unit tests pass:
+arrows sit at CofR along the sidecar dirs and map via `foamToThree` to the
+az=270 anchors (drag→three +z, lift→+y, side→−x); the panel formats the real
+tower sidecar to 3 decimals (Fd 134.440 / Fl 21.585 / Fs −0.163 / Ftotal
+136.161 kN; Cd 1.463 / Cl 0.235 / Cs −0.002; momentum −1.494 flagged
+"(diagnostic)"). `factcheck-s7.test.ts` runs the ACTUAL staged NPZ through the
+pipeline and confirms the panel == sidecar to 3 decimals, **Lawson standing
+(p10 3.77 m/s)**, Cp max +1.041 / min −1.313 (windward +, leeward −).
+`tsc` clean, `vite build` compiles; full suite 91 TS + 50 Python green.
+In-browser visual confirm (arrows + panel layout on screen) pending :5174.
+
 ### S8 — slice planes
 `viewer/slice.ts` (client-side trilinear slice, unit-tested) +
 `viewer/slicePlane.ts` (three.js plane mesh, axis + position sliders,

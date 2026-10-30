@@ -25,6 +25,11 @@ export interface MomentumBalance {
   deficit_N: number | null;
   ratio: number | null;
   valid: boolean;
+  /** Whether the ratio landed in the [0.75, 1.3] validation band. Absent on
+   *  older sidecars; `valid` only means "el=0, applicable", not "passed". */
+  passed?: boolean;
+  /** Human note explaining a failing diagnostic (wake not recovered, etc.). */
+  note?: string;
 }
 
 export interface ForcesInfo {

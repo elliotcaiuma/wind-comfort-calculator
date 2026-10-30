@@ -33,12 +33,83 @@
         border-radius: 4px;
         padding: 0.25rem 0.5rem;
       }
-      #viewport {
+      #main {
+        display: flex;
         flex: 1;
         min-height: 0;
+        gap: 0.5rem;
+      }
+      #viewport {
+        flex: 1;
+        min-width: 0;
         border: 1px solid #22303c;
         border-radius: 4px;
         overflow: hidden;
+      }
+      #metrics {
+        width: 244px;
+        flex: none;
+        overflow-y: auto;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+        padding: 0.5rem 0.75rem 0.75rem;
+      }
+      .toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        margin-left: 0.75rem;
+        font-size: 0.9rem;
+        cursor: pointer;
+        user-select: none;
+      }
+      .badge {
+        display: inline-block;
+        padding: 0.25rem 0.6rem;
+        border-radius: 12px;
+        font-weight: 600;
+        font-size: 0.85rem;
+        margin-bottom: 0.6rem;
+      }
+      .badge-sitting,
+      .badge-standing {
+        background: #16321f;
+        color: #6ee7a8;
+      }
+      .badge-strolling {
+        background: #3a3410;
+        color: #f0d264;
+      }
+      .badge-fast-walking {
+        background: #3a2a10;
+        color: #f0a24e;
+      }
+      .badge-uncomfortable {
+        background: #3a1414;
+        color: #f07d7d;
+      }
+      dl.metrics {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 0.15rem 0.75rem;
+        margin: 0;
+      }
+      dl.metrics dt {
+        margin: 0;
+        opacity: 0.72;
+      }
+      dl.metrics dd {
+        margin: 0;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .note {
+        font-size: 0.72rem;
+        opacity: 0.6;
+        line-height: 1.35;
+        margin: 0.6rem 0 0;
+        border-top: 1px solid #22303c;
+        padding-top: 0.45rem;
       }
       #status {
         opacity: 0.7;
@@ -51,7 +122,10 @@
     <div id="app">
       <h1>Wind Comfort Calculator</h1>
       <div id="controls"></div>
-      <div id="viewport"></div>
+      <div id="main">
+        <div id="viewport"></div>
+        <aside id="metrics"></aside>
+      </div>
       <p id="status">loading…</p>
     </div>
     <script type="module" src="/src/main.ts"></script>
