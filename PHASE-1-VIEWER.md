@@ -216,6 +216,28 @@ In-browser visual confirm (arrows + panel layout on screen) pending :5174.
 round-trip < 16 ms; Cp mode shows red windward / blue leeward; **values match
 ParaView's slice of the same case** (point probe in GUI).
 
+**S8 status: implemented + real-data fact-check passed.** `viewer/slice.ts`
+(pure `sliceField`/`sliceNodeCoord`: trilinear node gather over the uniform
+grid, exact-grid-node + midpoint interpolation, out-of-domain → `null`) and
+`viewer/slicePlane.ts` (`buildSlicePlane` → THREE.Mesh: per-vertex
+`vcolor`/`valpha` attributes, a small `ShaderMaterial` carrying a global
+`uOpacity` uniform, `|U|` via the speed LUT or Cp via the RdBu LUT, and
+alpha 0 on nodes strictly inside the building bbox so the solid shows
+through) are wired into `main.ts` (axis x/y/z select, position slider scaled
+to the axis domain and centered on the building, `|U|`/Cp mode select,
+opacity slider; the mesh is rebuilt on each change). 5 slice unit tests pass
+(exact node, midpoint, in-plane x-fastest layout, out-of-domain null, node
+coord). `factcheck-s8.test.ts` runs the ACTUAL staged NPZ through the slice:
+upstream `y=+80` is uniform freestream (|U| 9.66–10.07, within 0.6 of
+U∞=10.0), downstream `y=−30` shows the wake deficit (|U| 0.77–14.13 — core
+well below freestream, corner jets above it, consistent with the
+momentum-balance finding), a plane through the building `x=0` shows Cp
++1.632 / −0.786 (windward +, leeward −), and a full 96×96 horizontal slice
+computes in ~1.7 ms (< 16 ms slider budget). `tsc` clean, `vite build`
+compiles (25 modules); full suite 101 TS + 50 Python green. In-browser visual
+confirm (slice on screen, slider round-trip, ParaView cross-check) pending
+:5174.
+
 ### S9 — build + full pass
 `npm run test:all` (TS + Python), `npm run build` → `public-site/` smoke via
 `vite preview`, visual checklist (everything above in one case), then

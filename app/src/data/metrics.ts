@@ -120,12 +120,39 @@ export interface CpStats {
 
 type Bbox = [[number, number], [number, number], [number, number]];
 
+/** Freestream pressure reference for Cp = (p - pRef)/q: the mean of p over
+ *  freestream-region voxels (|x|>40 or |y|>40 or z>40), falling back to the
+ *  mean of all non-zero p when that region is empty (small grids). Shared by
+ *  the facade stats and the slice-plane Cp coloring. */
+export function freestreamPRef(
+  p: Float32Array,
+  x: Float32Array,
+  y: Float32Array,
+  z: Float32Array
+): number {
+  let refSum = 0;
+  let refN = 0;
+  let allSum = 0;
+  let allN = 0;
+  for (let i = 0; i < p.length; i++) {
+    const pv = p[i]!;
+    const isFs =
+      Math.abs(x[i]!) > 40 || Math.abs(y[i]!) > 40 || z[i]! > 40;
+    if (pv === 0) continue;
+    allSum += pv;
+    allN++;
+    if (isFs) {
+      refSum += pv;
+      refN++;
+    }
+  }
+  return refN > 0 ? refSum / refN : allN > 0 ? allSum / allN : 0;
+}
+
 /** Facade Cp statistics (documented approximation of RTWT's):
- *  Cp = (p - p_ref)/(0.5*RHO*U_inf^2), p_ref = mean freestream-region p
- *  (voxels with |x|>40 or |y|>40 or z>40; falls back to the mean of all
- *  non-interior p when that region is empty, e.g. small grids). Computed
- *  over the 1-voxel outer shell of the building bbox (voxels within one
- *  spacing of the bbox in every axis and outside it in at least one). */
+ *  Cp = (p - p_ref)/(0.5*RHO*U_inf^2), p_ref = freestreamPRef. Computed over
+ *  the 1-voxel outer shell of the building bbox (voxels within one spacing of
+ *  the bbox in every axis and outside it in at least one). */
 export function facadeCpStats(
   p: Float32Array,
   x: Float32Array,
@@ -138,24 +165,7 @@ export function facadeCpStats(
   const [sx, sy, sz] = grid.spacing;
   const n = p.length;
 
-  // p_ref: freestream region, else all non-interior
-  let refSum = 0;
-  let refN = 0;
-  let allSum = 0;
-  let allN = 0;
-  for (let i = 0; i < n; i++) {
-    const pv = p[i]!;
-    const isFs =
-      Math.abs(x[i]!) > 40 || Math.abs(y[i]!) > 40 || z[i]! > 40;
-    if (pv === 0) continue;
-    allSum += pv;
-    allN++;
-    if (isFs) {
-      refSum += pv;
-      refN++;
-    }
-  }
-  const pRef = refN > 0 ? refSum / refN : allN > 0 ? allSum / allN : 0;
+  const pRef = freestreamPRef(p, x, y, z);
   const q = 0.5 * RHO * uInf * uInf;
 
   // 1-voxel outer shell of the bbox

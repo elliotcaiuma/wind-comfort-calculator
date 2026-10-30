@@ -26,12 +26,33 @@
         font-weight: 600;
         margin: 0;
       }
+      #controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.35rem 0.9rem;
+      }
       #controls select {
         background: #1a2027;
         color: #e6edf3;
         border: 1px solid #3d4f61;
         border-radius: 4px;
         padding: 0.25rem 0.5rem;
+      }
+      .slice-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        font-size: 0.85rem;
+        opacity: 0.9;
+      }
+      .slice-controls input[type="range"] {
+        width: 110px;
+        accent-color: #2a9df4;
+      }
+      .slice-controls select {
+        padding: 0.15rem 0.35rem;
+        font-size: 0.85rem;
       }
       #main {
         display: flex;
