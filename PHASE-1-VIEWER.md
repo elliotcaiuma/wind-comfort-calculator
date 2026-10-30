@@ -1,0 +1,149 @@
+# Phase 1 — 3D Viewer (working plan)
+
+Plan saved per standing instruction: implement stage by stage, fact-check each
+stage, commit each stage. Stages below are the commit boundaries.
+
+## What exists
+
+- `app/` Vite 8 + three.js 0.186 scaffold (placeholder `main.ts`), port **5174**
+  (5173 = RTWT, never kill it). vitest configured (`--passWithNoTests` today).
+- Cache contract (written by `scripts/convert_building_cfd.py`):
+  - `<key>.npz` (zip of `.npy`, zlib): `velocity (N,3) f32`, `pressure (N,) f32`,
+    `velocity_magnitude (N,) f32`, `EXTENT_MIN (3,) i32`, `EXTENT_MAX (3,) i32`.
+    C-order, x-fastest. **Voxels inside the building are zero-filled** (the
+    `array` sample set drops them) — the viewer must mask the building bbox.
+  - `<key>.json` sidecar: `{prim_path, requested_outputs, app_state
+    (omni:rtwt:app_state:*), created, grid: {origin, spacing, dims}, forces:
+    {Fd_N, Fl_N, Fside_N, Ftotal_N, Cd, Cl, Cs, q_Pa, rho_kgm3, U_inf_mps,
+    Aref_m2, lRef_m, CofR, theta_deg, phi_deg, dragDir, liftDir, sideDir,
+    iterations_total, iterations_averaged, convergence, momentum_balance}}`.
+  - Key = 16-char SHA256 (recipe in `scripts/convert_building_cfd.py`,
+    mirrored in `app/src/data/cachekey.ts` — must byte-match).
+- Meshes: `data/building_meshes/<building>_<facade>.ply` (binary PLY, no
+  vertex colors — Cp PLY deferred).
+- One real case lands from the running E2E (tower smooth, 10 m/s, az 270,
+  el 0): key + npz + sidecar in `data/building_cache/`.
+- **ParaView 6.2.0** GUI installed (`/usr/bin/paraview`, launch with
+  `QT_QPA_PLATFORM=xcb` — the Wayland Qt plugin is missing). NO `pvbatch` /
+  `pvpython` in this build → interactive GUI + `foamToVTK`/`objToVTK`
+  (OpenFOAM bin) only, no headless scene export.
+
+## ParaView role (user directive 2026-10-31: "reference to paraview or
+directly use it")
+
+The product is a static site, so ParaView cannot BE the viewer. It is used:
+1. **Design reference** — colormaps (RdBu/cool-warm), streamline and slice
+   interaction conventions, glyph-style force arrows; our LUT stops and UI
+   behavior follow ParaView's where it has a convention.
+2. **Fact-check oracle** — for every stage that draws flow (S5, S8): run
+   `foamToVTK` on the solved case, open in ParaView, and compare our three.js
+   output (streamline paths, slice values, Cp colors). Disagreement = bug in
+   us until proven otherwise.
+3. **Marketing stills** — Phase 4 launch-post images can be rendered from
+   the ParaView GUI (manual; no batch mode available).
+
+## Conventions (single source of truth in code)
+
+- **Coordinate map** FOAM → three (both right-handed, three is y-up):
+  `(x, y, z)_foam → (x, z, -y)_three`. One `foamToThree(v)` helper; every
+  geometry builder goes through it.
+- **Colors**: velocity = existing speed LUT (blue→green→yellow→red); Cp =
+  diverging RdBu, stops −1 `#053061`, −0.5 `#4393c3`, 0 `#f7f7f7`,
+  +0.5 `#d6604d`, +1 `#67001f`, clamped ±1. Force arrows: drag `#d62728`,
+  lift `#1f77b4`, side `#9467bd`.
+- **Lawson LDDC** (pedestrian, exceeded <5%): sitting 2.5 / standing 4.0 /
+  strolling 6.0 / fast-walking 8.0 / uncomfortable 10.0 m/s. Pedestrian
+  speed = **10th percentile** of |U| on grid voxels with 0 ≤ z ≤ 2.5 m and
+  |x|,|y| ≤ 60 m (documented approximation of RTWT's pedestrian zone).
+  Badge = most restrictive category whose threshold is NOT exceeded.
+- **Facade Cp stats** (viewer-side, documented approximation): Cp =
+  (p − p_ref)/(0.5·ρ·U∞²), p_ref = mean of freestream-region p (|x|>40 or
+  |y|>40 or z>40 voxels), over the 1-voxel outer shell of the building bbox.
+  Report max/min/mean-abs/std/p95.
+- **Streamlines**: seed on a 10×10 plane upstream at 30 m from the building
+  center (perpendicular to d), RK2, dt = 0.5 m, stop at |U| < 0.1 m/s,
+  out-of-domain, or 2000 steps. 100 seeds.
+
+## Stages (one commit each; TDD seams marked ★ get vitest suites first)
+
+### S1 ★ — NPZ parser (`app/src/data/npz.ts`)
+Parse `.npy` (magic, v1.0/v2.0 header, `descr`/`shape`/`fortran_order`),
+unzip with `fflate.unzipSync`, into typed arrays. `loadCaseNpz(bytes) →
+{velocity, pressure, mag, extent, grid}` where grid comes from a passed-in
+sidecar. **Tests:** fixture tiny npz generated in Python
+(`np.savez_compressed`, f32+i32, 2x3x4) checked in as
+`app/tests/fixtures/tiny.npz`; values/extent round-trip vs `np.load`;
+zlib path; rejection of truncated input.
+
+### S2 ★ — cache key + case manifest (`app/src/data/cachekey.ts`, `cases.ts`)
+TS port of the key recipe (hand-computed vector from
+`tests/python/test_convert.py` must match); manifest model:
+`{key, building, facade, speed, az, el, grid, forces}` parsed from the
+sidecar `app_state`. New `scripts/stage_public.py`: copy
+`data/building_cache/*` → `app/public/cache/`, `data/building_meshes/*.ply`
+→ `app/public/meshes/`, write `app/public/cache/manifest.json`.
+**Tests:** key byte-match; manifest parse of a real sidecar fixture.
+**Fact-check:** `stage_public.py` run → `manifest.json` valid; key for the
+E2E case reproduced by `cachekey.ts` from the sidecar's app_state.
+
+### S3 ★ — metrics + color (`app/src/data/metrics.ts`, `viewer/color.ts`)
+Lawson category + p10/p95, facade Cp stats, LUTs (speed + RdBu) as pure
+functions. **Tests:** golden values on a synthetic grid (hand-computed
+p10 → category; LUT endpoints/monotonicity; RdBu stops at ±1/±0.5/0).
+
+### S4 — three.js scene + building + case picker
+`viewer/scene.ts` (renderer, camera, OrbitControls, ground grid + axes),
+`viewer/building.ts` (PLYLoader for `meshes/<cfg>.ply`), `ui/casePicker.ts`
+(fetches `cache/manifest.json`, lists cases, loads npz+sidecar+mesh).
+Replace the placeholder in `index.html`/`main.ts`.
+**Fact-check (browser, :5174):** tower renders centered at origin, ground
+plane at z=0, orbit/zoom work, case loads without console errors.
+
+### S5 ★(geometry) — streamlines
+`viewer/geometry.ts` (foamToThree, trilinear sample, seed plane) —
+unit-tested (sample at grid node returns exact value; midpoint = average).
+`viewer/streamlines.ts` (line segments, per-vertex color by |U|, fade in
+wake). **Fact-check:** freestream lines uniform upstream, bend around the
+tower, wake region slow (red→blue transition), no lines inside the building;
+**cross-check paths against ParaView** (foamToVTK → stream tracer on the same case).
+
+### S6 — wind direction indicator
+`viewer/windIndicator.ts`: freestream arrow ~30 m upstream along d +
+ground compass ring with 45° ticks and the current-θ marker; repositions
+from the case's az/el (static per case in Phase 1; live controls come with
+more pre-baked cases). **Fact-check:** arrow points −y for az=270 (three:
++x→+y is FOAM −y… verify visually + unit-test `foamToThree(d)`).
+
+### S7 — force arrows + metrics panel
+`viewer/forceArrows.ts` (3 ArrowHelpers at CofR along dragDir/liftDir/
+sideDir, log-scaled, sprite labels, toggle); `ui/metricsPanel.ts` (Fd/Fl/
+Fs/Ftotal kN, Cd/Cl/Cs, q, Aref, U∞, θ/φ, Lawson badge, Cp stats,
+convergence: iters averaged + cd_drift). **Fact-check:** panel values match
+the sidecar to 3 decimals; arrow directions match the sidecar's
+dragDir/liftDir/sideDir (az=270: drag −y, lift +z, side −x).
+
+### S8 — slice planes
+`viewer/slice.ts` (client-side trilinear slice, unit-tested) +
+`viewer/slicePlane.ts` (three.js plane mesh, axis + position sliders,
+|U| or Cp color, opacity, building-bbox interior transparent).
+**Fact-check:** slice far from building shows |U| = U∞ uniform; slider
+round-trip < 16 ms; Cp mode shows red windward / blue leeward; **values match
+ParaView's slice of the same case** (point probe in GUI).
+
+### S9 — build + full pass
+`npm run test:all` (TS + Python), `npm run build` → `public-site/` smoke via
+`vite preview`, visual checklist (everything above in one case), then
+**/code-review** and final commit.
+
+## Verification (end-to-end, per user rule: fact-check every stage)
+
+1. Per stage: `npx tsc --noEmit` + that stage's vitest file (S9: full suite).
+2. `npm run dev` → :5174 → pick the tower case → visual checklist in each
+   stage's **Fact-check** line.
+3. S9: metrics panel == sidecar to 3 decimals; `npm run build` output
+   contains staged cache + meshes; page loads the case from `public-site/`.
+
+## Explicit non-goals this phase
+
+Live direction controls (off-grid θ/φ — Phase 3), Cp-vertex PLY (needs
+foamToVTK path), multiple pre-baked cases (Phase 2), accounts/billing (never).
