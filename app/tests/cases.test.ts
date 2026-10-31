@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   caseFromSidecar,
+  caseMode,
   findCase,
+  findModeKey,
   parseManifest,
   type CaseEntry,
   type ForcesInfo,
+  type Manifest,
   type Sidecar,
 } from "../src/data/cases";
 
@@ -169,5 +172,70 @@ describe("parseManifest + findCase", () => {
       el: 0,
     });
     expect(got?.key).toBe("k");
+  });
+});
+
+describe("caseMode / findModeKey (ground ↔ float pairing)", () => {
+  const mk = (over: Partial<CaseEntry>): CaseEntry =>
+    ({
+      key: "k",
+      building: "tower",
+      facade: "smooth",
+      speed: 10,
+      az: 270,
+      el: 0,
+      grid: SIDECAR.grid,
+      ...over,
+    }) as CaseEntry;
+
+  const man: Manifest = {
+    cases: [
+      mk({ key: "ground_key" }),
+      mk({ key: "float_key", floatHeight: 15 }),
+      // same placement, different angle → NOT a pair
+      mk({ key: "el45_key", el: 45 }),
+      // different building → NOT a pair
+      mk({ key: "block_key", building: "block" }),
+    ],
+  };
+
+  it("caseMode: >0 floatHeight = float, absent/0 = ground", () => {
+    expect(caseMode(mk({}))).toBe("ground");
+    expect(caseMode(mk({ floatHeight: 0 }))).toBe("ground");
+    expect(caseMode(mk({ floatHeight: 15 }))).toBe("float");
+  });
+
+  it("findModeKey returns the paired key for the opposite mode", () => {
+    const ground = mk({ key: "ground_key" });
+    expect(findModeKey(man, ground, "ground")).toBe("ground_key");
+    expect(findModeKey(man, ground, "float")).toBe("float_key");
+
+    const float = mk({ key: "float_key", floatHeight: 15 });
+    expect(findModeKey(man, float, "float")).toBe("float_key");
+    expect(findModeKey(man, float, "ground")).toBe("ground_key");
+  });
+
+  it("findModeKey returns null when no case exists in that mode", () => {
+    // el=45 has a ground case (itself) but no float case
+    expect(findModeKey(man, mk({ key: "el45_key", el: 45 }), "float")).toBeNull();
+    // a different building has its own ground case but no float case
+    const block = mk({ key: "block_key", building: "block" });
+    expect(findModeKey(man, block, "float")).toBeNull();
+  });
+
+  it("a case always pairs with itself for its own mode", () => {
+    expect(
+      findModeKey(man, mk({ key: "el45_key", el: 45 }), "ground")
+    ).toBe("el45_key");
+    expect(
+      findModeKey(man, mk({ key: "block_key", building: "block" }), "ground")
+    ).toBe("block_key");
+  });
+
+  it("a tower entry never resolves to a different building's key", () => {
+    const tower = mk({ key: "ground_key" });
+    // ground → itself (the tower ground key), never the block key
+    expect(findModeKey(man, tower, "ground")).toBe("ground_key");
+    expect(findModeKey(man, tower, "float")).toBe("float_key");
   });
 });

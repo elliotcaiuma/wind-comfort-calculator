@@ -1,7 +1,12 @@
 // Case picker data flow: fetch app/public/cache/manifest.json, list cases,
 // load the selected case's NPZ (+ mesh via viewer/building.ts).
 
-import { parseManifest, type CaseEntry, type Manifest } from "../data/cases";
+import {
+  caseMode,
+  parseManifest,
+  type CaseEntry,
+  type Manifest,
+} from "../data/cases";
 import { loadCaseNpz, type CaseNpz } from "../data/npz";
 
 export interface LoadedCase {
@@ -10,7 +15,8 @@ export interface LoadedCase {
 }
 
 export function caseLabel(c: CaseEntry): string {
-  return `${c.building} ${c.facade} — ${c.speed} m/s — az ${c.az}° el ${c.el}°`;
+  const mode = caseMode(c) === "float" ? ` (float h=${c.floatHeight})` : "";
+  return `${c.building} ${c.facade} — ${c.speed} m/s — az ${c.az}° el ${c.el}°${mode}`;
 }
 
 export async function loadManifest(

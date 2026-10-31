@@ -18,7 +18,10 @@ manual on :5174). Newest work at the bottom.
 | A.4 | `ui/controls.ts` (Display ▾ + slice row) extract; slim `main.ts` | ✅ f4e10d9 |
 | B.1 | Vector quiver `viewer/vectors.ts` (subsampled arrows) + enable Vectors radio | ✅ c3f442d |
 | B.2 | Click-to-probe `viewer/probe.ts` (raycast→view plane→field sample + tooltip/marker) | ✅ 121037a |
-| B.3 | Re + flow-regime + domain-span rows in `ui/metricsPanel.ts` (`reynolds`/`flowRegime`/`gridExtent` + tests) | ⬜ |
+| B.3 | Re + flow-regime + domain-span rows in `ui/metricsPanel.ts` (`reynolds`/`flowRegime`/`gridExtent` + tests) | ✅ f42bd9b |
+| C.1 | Float case design: `make_case.py --float <h>` (raise solid +z, CofR up, `ground` BC noSlip→slip via `@GROUND_*@` tokens, `ply2stl` z_offset, `float_height` in case_info) | ✅ 84f10c1 |
+| C.2 | Float run + convert: `convert_building_cfd.py --float-height` (`floatHeight` app_state attr → distinct key) + `run_case.sh` threads it; run tower h=15 end-to-end | ✅ f64af86 |
+| C.3 | Viewer: `floatHeight` through manifest/cases/building (mesh+bbox lift) + case labels + Ground/Float toggle | ✅ 2026-10-31 (tsc + 144 tests; :5174 fact-check: toggle swaps ground↔float, building renders elevated, Cd 1.463↔1.401) |
 
 ## Why / scope
 

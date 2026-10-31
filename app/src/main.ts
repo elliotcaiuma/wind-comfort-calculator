@@ -4,7 +4,12 @@
 // state to the scene (show/hide + slice build) is inlined here, since it needs
 // the per-case field data.
 import * as THREE from "three";
-import type { Manifest } from "./data/cases";
+import {
+  caseMode,
+  findModeKey,
+  type CaseEntry,
+  type Manifest,
+} from "./data/cases";
 import {
   facadeCpStats,
   freestreamPRef,
@@ -114,6 +119,8 @@ async function main(): Promise<void> {
   let probe: ProbeHandles | null = null;
   // case-load generation: a load is superseded if a newer one started after it
   let gen = 0;
+  // the currently-loaded case (read by the Ground/Float toggle handler)
+  let currentEntry: CaseEntry | null = null;
 
   // per-case slice state (set in load)
   let slVel: UniformField | null = null;
@@ -203,6 +210,11 @@ async function main(): Promise<void> {
     onCaseSelect: (key) => void load(key),
     onDisplay: (state) => applyDisplay(state),
     onSlice: () => onSliceChanged(),
+    onGroundFloat: (mode) => {
+      if (!currentEntry) return;
+      const key = findModeKey(man, currentEntry, mode);
+      if (key) void load(key); // null = no cached case in that mode (option disabled)
+    },
   });
   controls.setCases(man.cases.map((c) => ({ key: c.key, label: caseLabel(c) })));
 
@@ -214,8 +226,10 @@ async function main(): Promise<void> {
       setStatus(`loading ${key} …`);
       const { entry, npz } = await loadCase(man, key);
       if (!current()) return; // superseded by a newer case
+      currentEntry = entry;
       const b = await loadBuildingPly(
-        `meshes/${entry.building}_${entry.facade}.ply`
+        `meshes/${entry.building}_${entry.facade}.ply`,
+        entry.floatHeight ?? 0
       );
       if (!current()) return; // superseded by a newer case
       if (building) {
@@ -327,6 +341,15 @@ async function main(): Promise<void> {
 
       // apply the current display state (visibility + slice + legend)
       applyDisplay(controls.state());
+
+      // Ground/Float toggle: check the loaded placement, enable the partner
+      // only if that case is cached for the same (building, facade, speed, az, el)
+      const activeMode = caseMode(entry);
+      controls.setGroundFloat(
+        activeMode,
+        findModeKey(man, entry, "ground") != null,
+        findModeKey(man, entry, "float") != null
+      );
 
       // metrics panel: forces + Lawson badge + facade Cp + convergence
       if (metricsEl) {

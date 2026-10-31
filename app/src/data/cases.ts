@@ -68,6 +68,10 @@ export interface CaseEntry {
   el: number;
   grid: GridInfo;
   forces?: ForcesInfo;
+  /** Building base height above the ground plane, m. Present (> 0) only for
+   *  floating cases; the mesh is lifted by this in three coords to match the
+   *  field, and the cache key is distinct from the on-ground counterpart. */
+  floatHeight?: number;
 }
 
 export interface Manifest {
@@ -97,6 +101,7 @@ export function caseFromSidecar(s: Sidecar): CaseEntry {
   const m = dir.match(/az=([-+0-9.eE]+)\s*;\s*el=([-+0-9.eE]+)/);
   const cfg = attrs.buildingConfig ?? "";
   const [building, facade] = cfg.split("_");
+  const fh = attrs.floatHeight;
   return {
     key: cacheKey(attrs),
     building: building ?? "",
@@ -106,6 +111,7 @@ export function caseFromSidecar(s: Sidecar): CaseEntry {
     el: m ? Number(m[2]) : 0,
     grid: s.grid,
     forces: s.forces,
+    ...(fh != null ? { floatHeight: Number(fh) } : {}),
   };
 }
 
@@ -138,4 +144,32 @@ export function findCase(
       Math.abs(c.az - sel.az) < 0.05 &&
       Math.abs(c.el - sel.el) < 0.05
   );
+}
+
+/** Ground/float placement of a case: "float" when the building is raised off
+ *  the ground plane (floatHeight > 0), "ground" otherwise. */
+export type GroundFloatMode = "ground" | "float";
+
+export function caseMode(c: CaseEntry): GroundFloatMode {
+  return (c.floatHeight ?? 0) > 0 ? "float" : "ground";
+}
+
+/** Key of the case in `mode` for the same (building, facade, speed, az, el) as
+ *  `entry`, or null when no such case is cached. Used by the Ground/Float
+ *  toggle to load the paired case (or disable the option when unpaired). */
+export function findModeKey(
+  man: Manifest,
+  entry: CaseEntry,
+  mode: GroundFloatMode
+): string | null {
+  const key = man.cases.find(
+    (c) =>
+      c.building === entry.building &&
+      c.facade === entry.facade &&
+      Math.abs(c.speed - entry.speed) < 1e-6 &&
+      Math.abs(c.az - entry.az) < 0.05 &&
+      Math.abs(c.el - entry.el) < 0.05 &&
+      caseMode(c) === mode
+  )?.key;
+  return key ?? null;
 }

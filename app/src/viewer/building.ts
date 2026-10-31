@@ -11,7 +11,15 @@ export interface BuildingMesh {
   bbox: BBox;
 }
 
-export async function loadBuildingPly(url: string): Promise<BuildingMesh> {
+/** Load a building PLY. `zOffset` (metres, FOAM z) lifts the whole solid —
+ *  used for floating cases, where the cached field has the building elevated
+ *  off the ground plane but the PLY file is still the base-at-z=0 mesh. The
+ *  offset is applied to both the remapped vertices and the returned FOAM bbox
+ *  (so solid-masking, the probe target, and slices line up with the field). */
+export async function loadBuildingPly(
+  url: string,
+  zOffset = 0
+): Promise<BuildingMesh> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`mesh: HTTP ${res.status} for ${url}`);
   const geo = new PLYLoader().parse(await res.arrayBuffer()) as THREE.BufferGeometry;
@@ -21,7 +29,7 @@ export async function loadBuildingPly(url: string): Promise<BuildingMesh> {
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i),
       y = pos.getY(i),
-      z = pos.getZ(i);
+      z = pos.getZ(i) + zOffset;
     min[0] = Math.min(min[0]!, x);
     min[1] = Math.min(min[1]!, y);
     min[2] = Math.min(min[2]!, z);

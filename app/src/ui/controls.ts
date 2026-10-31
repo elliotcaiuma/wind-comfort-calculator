@@ -5,6 +5,7 @@
 // themselves are covered by displayConfig's unit tests; this module is the thin
 // DOM layer (fact-checked on :5174).
 
+import type { GroundFloatMode } from "../data/cases";
 import {
   defaultDisplayState,
   setFlow,
@@ -33,6 +34,8 @@ export interface ControlsHandlers {
   onDisplay: (state: DisplayState, changed: DisplayChange) => void;
   /** a slice sub-control (axis/position/mode/opacity) changed */
   onSlice: (s: SliceChange) => void;
+  /** the Ground/Float placement was switched (load the paired case) */
+  onGroundFloat: (mode: GroundFloatMode) => void;
 }
 
 export interface CaseOption {
@@ -51,6 +54,13 @@ export interface Controls {
   setForcesAvailable: (ok: boolean) => void;
   /** scale the slice position slider to the current axis's domain (value = centre) */
   setSliceDomain: (min: number, max: number, step: number, value: number) => void;
+  /** reflect the loaded case's placement: check the active radio, enable the
+   *  option only for a mode that has a cached case (else disabled) */
+  setGroundFloat: (
+    active: GroundFloatMode,
+    groundAvailable: boolean,
+    floatAvailable: boolean
+  ) => void;
   /** mirror `s` into the DOM (call after an external state change) */
   sync: (s: DisplayState) => void;
 }
@@ -76,6 +86,7 @@ export function buildControls(
       setCases: () => {},
       setForcesAvailable: () => {},
       setSliceDomain: () => {},
+      setGroundFloat: () => {},
       sync: () => {},
     };
   }
@@ -131,6 +142,40 @@ export function buildControls(
     radioWrap.append(r, " ", l, "  ");
   }
   panel.appendChild(flowRow);
+
+  // Ground / Float: switch between the on-ground and floating case for the same
+  // (building, facade, speed, az, el). Each radio is enabled only when that
+  // placement has a cached case — setGroundFloat does that per loaded case.
+  const gfRow = document.createElement("div");
+  gfRow.className = "display-row";
+  const gfLabel = document.createElement("span");
+  gfLabel.className = "display-rowlabel";
+  gfLabel.textContent = "Placement";
+  const gfWrap = document.createElement("span");
+  gfWrap.className = "radio-group";
+  gfRow.append(gfLabel, gfWrap);
+  const gfInputs = {} as Record<GroundFloatMode, HTMLInputElement>;
+  for (const [mode, label] of [
+    ["ground", "Ground"],
+    ["float", "Float"],
+  ] as const) {
+    const id = `gf-${mode}`;
+    const r = document.createElement("input");
+    r.type = "radio";
+    r.name = "placement";
+    r.id = id;
+    r.value = mode;
+    r.disabled = true; // setGroundFloat enables the cached options per case
+    r.addEventListener("change", () => {
+      if (r.checked) handlers.onGroundFloat(mode);
+    });
+    const l = document.createElement("label");
+    l.htmlFor = id;
+    l.textContent = label;
+    gfWrap.append(r, " ", l, "  ");
+    gfInputs[mode] = r;
+  }
+  panel.appendChild(gfRow);
 
   // overlay checkboxes
   const overlayInputs = new Map<OverlayKey, HTMLInputElement>();
@@ -243,6 +288,12 @@ export function buildControls(
       posSlider.max = String(max);
       posSlider.step = String(step);
       posSlider.value = String(value);
+    },
+    setGroundFloat: (active, groundAvailable, floatAvailable) => {
+      gfInputs.ground.checked = active === "ground";
+      gfInputs.float.checked = active === "float";
+      gfInputs.ground.disabled = !groundAvailable;
+      gfInputs.float.disabled = !floatAvailable;
     },
     sync: (s) => {
       state = s;
