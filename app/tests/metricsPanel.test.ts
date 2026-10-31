@@ -188,7 +188,7 @@ describe("computeMetrics: mesh-quality block (from checkMesh)", () => {
     );
     expect(partial("cells")).toBe("1,234");
     expect(partial("max skew")).toBe("0.420");
-    expect(partial("mesh")).toBe("OK");
+    expect(partial("mesh")).toBe("n/a"); // verdict line absent -> never assert a pass
     const labels = new Set(
       computeMetrics({ ...entry, mesh_quality: { cells: 1234 } }, ped, cp).sections.flatMap((s) => s.rows.map((r) => r.label))
     );

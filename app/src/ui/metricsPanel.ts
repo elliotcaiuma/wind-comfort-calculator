@@ -161,7 +161,12 @@ export function computeMetrics(
       mesh.push({ label: "max non-orth", value: mq.max_non_orthogonality.toFixed(1) });
     if (mq.max_aspect_ratio != null)
       mesh.push({ label: "max aspect", value: mq.max_aspect_ratio.toFixed(3) });
-    mesh.push({ label: "mesh", value: mq.mesh_ok === false ? "broken" : "OK" });
+    // Verdict: "OK" only when checkMesh said so, "broken" on failure, "n/a" when
+    // the verdict line was absent — never assert a pass we didn't see.
+    mesh.push({
+      label: "mesh",
+      value: mq.mesh_ok === false ? "broken" : mq.mesh_ok === true ? "OK" : "n/a",
+    });
     sections.push({ id: "mesh", title: "Mesh quality", rows: mesh });
   }
 
