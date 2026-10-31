@@ -168,8 +168,8 @@ step "postprocess_forces.py"
 
 # 9. convert -----------------------------------------------------------------
 step "convert to cache ($CACHE_DIR)"
-# one snippet emits: KEY  AZ_FMT  EL_FMT  SPEED_FMT  OX OY OZ  SX SY SZ  NX NY NZ
-read -r KEY AZF ELF SPF OX OY OZ SX SY SZ NX NY NZ < <("$PY" - "$REPO" <<'EOF'
+# one snippet emits: KEY  AZ_FMT  EL_FMT  SPEED_FMT  FLOAT_H  OX OY OZ  SX SY SZ  NX NY NZ
+read -r KEY AZF ELF SPF FH OX OY OZ SX SY SZ NX NY NZ < <("$PY" - "$REPO" <<'EOF'
 import json
 import sys
 
@@ -181,7 +181,8 @@ grid = json.load(open("grid.json"))
 speed_s = c._fmt_num(info["speed_mps"])
 az_s = c._fmt_num(info["az_deg"])
 el_s = c._fmt_num(info["el_deg"])
-key = c.cache_key({
+fh = float(info.get("float_height", 0.0))
+app_state = {
     "mirrors": "On",
     "rims": "Standard",
     "spoiler": "On",
@@ -190,8 +191,11 @@ key = c.cache_key({
     "windDirection": f"az={az_s};el={el_s}",
     "terrainType": "Open",
     "buildingConfig": f"{info['building']}_{info['facade']}",
-})
-print(key, az_s, el_s, speed_s, *grid["origin"], *grid["spacing"], *grid["dims"])
+}
+if fh > 0:  # keeps the on-ground key byte-identical to pre-float runs
+    app_state["floatHeight"] = c._fmt_num(fh)
+key = c.cache_key(app_state)
+print(key, az_s, el_s, speed_s, c._fmt_num(fh), *grid["origin"], *grid["spacing"], *grid["dims"])
 EOF
 )
 CFG="$("$PY" -c "import json; i = json.load(open('case_info.json')); print(i['building'] + '_' + i['facade'])")"
@@ -209,6 +213,10 @@ CONV_ARGS=(
     --forces "$CASE/forces.json"
     --output-dir "$CACHE_DIR"
 )
+# floating building: distinct cache key via the floatHeight app_state attr
+if [ "$FH" != "0" ]; then
+    CONV_ARGS+=(--float-height "$FH")
+fi
 # Cp-colored surface PLY is deferred: the robust path is the same foamToVTK
 # output resampled at the PLY's vertex positions (see sample_grid.py's
 # docstring). When implemented, write postProcessing/grid/$TS/bldg_surf_p.csv

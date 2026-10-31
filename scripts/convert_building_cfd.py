@@ -347,6 +347,10 @@ def main(argv=None) -> int:
     ap.add_argument("--wind-speed", type=float, required=True)
     ap.add_argument("--terrain", default="Open")
     ap.add_argument("--building-config", required=True, help="e.g. tower_smooth")
+    ap.add_argument("--float-height", type=float, default=0.0,
+                    help="building base height above ground, m. When > 0 a "
+                         "floatHeight attr is added to app_state, making the "
+                         "cache key distinct from the on-ground case.")
     ap.add_argument("--rho", type=float, default=RHO_DEFAULT)
     ap.add_argument("--forces", type=Path, help="forces.json to merge into the sidecar")
     ap.add_argument("--surface-ply", type=Path)
@@ -398,6 +402,10 @@ def main(argv=None) -> int:
         "terrainType": args.terrain,
         "buildingConfig": args.building_config,
     }
+    # Only when floating: keeps on-ground keys byte-identical (no attr added)
+    # so existing cache entries stay valid.
+    if args.float_height > 0:
+        app_state_plain["floatHeight"] = _fmt_num(args.float_height)
     key = cache_key(app_state_plain)
     sidecar = {
         "prim_path": PRIM_PATH,

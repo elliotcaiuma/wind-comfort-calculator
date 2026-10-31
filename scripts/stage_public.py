@@ -40,7 +40,7 @@ def entry_from_sidecar(path: Path) -> dict:
     }
     building, _, facade = attrs.get("buildingConfig", "").partition("_")
     az_s, _, el_s = attrs.get("windDirection", "az=0;el=0").partition(";")
-    return {
+    entry = {
         "key": path.stem,
         "building": building,
         "facade": facade,
@@ -48,8 +48,13 @@ def entry_from_sidecar(path: Path) -> dict:
         "az": _wind_component(az_s, "az="),
         "el": _wind_component(el_s, "el="),
         "grid": s.get("grid"),
-        **({"forces": s["forces"]} if "forces" in s else {}),
     }
+    # Present only for floating cases (a distinct cache-key dimension).
+    if "floatHeight" in attrs:
+        entry["floatHeight"] = float(attrs["floatHeight"])
+    if "forces" in s:
+        entry["forces"] = s["forces"]
+    return entry
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,8 +96,12 @@ def main(argv: list[str] | None = None) -> int:
     for mf in sorted(mesh_src.glob("*.ply")):
         shutil.copy2(mf, mesh_dst / mf.name)
 
+    # ground (floatHeight 0/absent) sorts before its float counterpart
     cases.sort(
-        key=lambda c: (c["building"], c["facade"], c["speed"], c["az"], c["el"])
+        key=lambda c: (
+            c["building"], c["facade"], c["speed"], c["az"], c["el"],
+            c.get("floatHeight", 0.0),
+        )
     )
     (cache_dst / "manifest.json").write_text(
         json.dumps({"cases": cases}, indent=2) + "\n"
