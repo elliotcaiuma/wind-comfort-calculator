@@ -54,4 +54,18 @@ describe("quiverSamples", () => {
     const out = quiverSamples(f, { step: 1, solid });
     expect(out.map((s) => s.pos[0]!)).toEqual([0, 3]);
   });
+
+  it("restricts to a single voxel-thick plane when planeAxis/planePos are set", () => {
+    const f = field([4, 4, 4], () => [5, 0, 0]);
+    const out = quiverSamples(f, { step: 1, planeAxis: 2, planePos: 1.0 });
+    // only the k=1 layer (z=1 within tolerance 0.5), 4×4 in-plane
+    expect(out.length).toBe(16);
+    for (const s of out) expect(s.pos[2]).toBeCloseTo(1, 5);
+  });
+
+  it("without a plane keeps the full volume", () => {
+    const f = field([4, 4, 4], () => [5, 0, 0]);
+    const out = quiverSamples(f, { step: 2 });
+    expect(out.length).toBe(8); // i,j,k in {0,2} → 2³
+  });
 });

@@ -28,6 +28,11 @@ export interface QuiverOpts {
   minSpeed?: number;
   /** building bbox (FOAM): voxels strictly inside are dropped */
   solid?: BBox;
+  /** restrict to a single voxel-thick plane: keep only voxels whose coordinate
+   *  on `planeAxis` is within `spacing[axis]/2` of `planePos`. Both must be set
+   *  to activate (else the full volume is sampled). */
+  planeAxis?: number;
+  planePos?: number;
 }
 
 /** Subsample the velocity grid into quiver samples: a regular `step`-spaced
@@ -37,6 +42,10 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
   const step = Math.max(1, Math.trunc(opts.step ?? 6));
   const minSpeed = opts.minSpeed ?? 0.15;
   const solid = opts.solid;
+  const planeAxis = opts.planeAxis;
+  const planePos = opts.planePos;
+  const planeTol =
+    planeAxis != null && planePos != null ? f.spacing[planeAxis]! / 2 : null;
   const [nx, ny, nz] = f.dims;
   const [ox, oy, oz] = f.origin;
   const [sx, sy, sz] = f.spacing;
@@ -47,6 +56,10 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
       const y = oy + j * sy;
       for (let i = 0; i < nx; i += step) {
         const x = ox + i * sx;
+        if (planeTol != null) {
+          const coord = [x, y, z][planeAxis!]!;
+          if (Math.abs(coord - planePos!) > planeTol) continue;
+        }
         if (
           solid &&
           x > solid.min[0]! && x < solid.max[0]! &&

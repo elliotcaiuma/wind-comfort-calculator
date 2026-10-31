@@ -7,9 +7,10 @@ import {
   flowRegime,
   gridExtent,
   reynolds,
-  type MetricRow,
+  type MetricSection,
 } from "../src/ui/metricsPanel";
-import type { CaseEntry, MeshQuality } from "../src/data/cases";
+import type { CaseEntry } from "../src/data/cases";
+import { MESH_QUALITY } from "./fixtures/meshQuality";
 import type { CpStats, PedestrianStats } from "../src/data/metrics";
 
 // Real tower sidecar values (dc799526c5707992).
@@ -70,37 +71,14 @@ const cp: CpStats = {
   pRef: -0.087,
 };
 
-// Real checkMesh values for the floating-tower case (a259bd795ce5ff75).
-const meshQuality: MeshQuality = {
-  cells: 506009,
-  faces: 1583659,
-  points: 571878,
-  internal_faces: 1509353,
-  boundary_patches: 7,
-  faces_per_cell: 6.11256,
-  hexahedra: 486116,
-  polyhedra: 19893,
-  min_face_area: 0.07771,
-  max_face_area: 9.18609,
-  min_volume: 0.04472,
-  max_volume: 27.4794,
-  total_volume: 7560010.0,
-  max_cell_openness: 3.92825e-16,
-  max_aspect_ratio: 1.56244,
-  max_non_orthogonality: 35.3001,
-  avg_non_orthogonality: 5.70626,
-  max_skewness: 0.705893,
-  mesh_ok: true,
-};
-
-const byLabel = (rows: MetricRow[]) => {
+const byLabel = (sections: MetricSection[]) => {
   const m = new Map<string, string>();
-  for (const r of rows) m.set(r.label, r.value);
+  for (const s of sections) for (const r of s.rows) m.set(r.label, r.value);
   return (l: string) => m.get(l);
 };
 
 describe("computeMetrics: forces to 3-decimal kN + C-coeffs (sidecar match)", () => {
-  const m = byLabel(computeMetrics(entry, ped, cp).rows);
+  const m = byLabel(computeMetrics(entry, ped, cp).sections);
   it("force magnitudes in kN to 3 decimals", () => {
     expect(m("Fd")).toBe("134.440 kN");
     expect(m("Fl")).toBe("21.585 kN");
@@ -134,7 +112,7 @@ describe("computeMetrics: Lawson badge, Cp stats, momentum diagnostic", () => {
     expect(data.badge?.value).toContain("3.42");
   });
   it("Cp facade stats to 3 decimals", () => {
-    const m = byLabel(data.rows);
+    const m = byLabel(data.sections);
     expect(m("Cp max")).toBe("0.870");
     expect(m("Cp min")).toBe("-0.640");
     expect(m("Cp mean-abs")).toBe("0.210");
@@ -142,11 +120,11 @@ describe("computeMetrics: Lawson badge, Cp stats, momentum diagnostic", () => {
     expect(m("Cp p95")).toBe("0.790");
   });
   it("shows the momentum ratio and flags it as a diagnostic when it fails", () => {
-    const m = byLabel(data.rows);
+    const m = byLabel(data.sections);
     expect(m("momentum")).toBe("-1.494 (diagnostic)");
   });
   it("shows the domain span from the grid (dims-1)*spacing", () => {
-    const m = byLabel(data.rows);
+    const m = byLabel(data.sections);
     expect(m("Domain")).toBe("3 × 3 × 3 m");
   });
 });
@@ -155,7 +133,7 @@ describe("computeMetrics: graceful when a case has no forces block", () => {
   const noForces: CaseEntry = { ...entry, forces: undefined };
   it("omits the force rows, keeps the badge + Cp, does not throw", () => {
     const data = computeMetrics(noForces, ped, cp);
-    const labels = data.rows.map((r) => r.label);
+    const labels = data.sections.flatMap((s) => s.rows.map((r) => r.label));
     expect(labels).not.toContain("Fd");
     expect(labels).not.toContain("Cd");
     expect(labels).not.toContain("momentum");
@@ -187,7 +165,7 @@ describe("reynolds / flowRegime / gridExtent (pure helpers)", () => {
 });
 
 describe("computeMetrics: mesh-quality block (from checkMesh)", () => {
-  const m = byLabel(computeMetrics({ ...entry, mesh_quality: meshQuality }, ped, cp).rows);
+  const m = byLabel(computeMetrics({ ...entry, mesh_quality: MESH_QUALITY }, ped, cp).sections);
   it("shows the checkMesh summary rows", () => {
     expect(m("cells")).toBe("506,009");
     expect(m("max skew")).toBe("0.706");
@@ -197,14 +175,33 @@ describe("computeMetrics: mesh-quality block (from checkMesh)", () => {
   });
   it("flags a broken mesh", () => {
     const broken = byLabel(
-      computeMetrics({ ...entry, mesh_quality: { ...meshQuality, mesh_ok: false } }, ped, cp).rows
+      computeMetrics({ ...entry, mesh_quality: { ...MESH_QUALITY, mesh_ok: false } }, ped, cp).sections
     );
     expect(broken("mesh")).toBe("broken");
+  });
+  it("renders only the stats checkMesh emitted for a partial block (no throw)", () => {
+    // check_mesh.py emits a field only when checkMesh printed a matching line,
+    // so a partial block is legal. The panel shows the rows it has, skips the
+    // rest, and never throws on a missing number.
+    const partial = byLabel(
+      computeMetrics({ ...entry, mesh_quality: { cells: 1234, max_skewness: 0.42 } }, ped, cp).sections
+    );
+    expect(partial("cells")).toBe("1,234");
+    expect(partial("max skew")).toBe("0.420");
+    expect(partial("mesh")).toBe("OK");
+    const labels = new Set(
+      computeMetrics({ ...entry, mesh_quality: { cells: 1234 } }, ped, cp).sections.flatMap((s) => s.rows.map((r) => r.label))
+    );
+    expect(labels.has("max skew")).toBe(false);
+    expect(labels.has("max non-orth")).toBe(false);
+    expect(labels.has("max aspect")).toBe(false);
+    expect(labels.has("cells")).toBe(true);
+    expect(labels.has("mesh")).toBe(true);
   });
 });
 
 describe("computeMetrics: no mesh block -> no mesh rows", () => {
-  const labels = new Set(computeMetrics(entry, ped, cp).rows.map((r) => r.label));
+  const labels = new Set(computeMetrics(entry, ped, cp).sections.flatMap((s) => s.rows.map((r) => r.label)));
   it("omits the mesh rows when the block is absent", () => {
     expect(labels.has("max skew")).toBe(false);
     expect(labels.has("max non-orth")).toBe(false);
@@ -214,5 +211,37 @@ describe("computeMetrics: no mesh block -> no mesh rows", () => {
     // the non-mesh rows are still there
     expect(labels.has("Domain")).toBe(true);
     expect(labels.has("Cp max")).toBe(true);
+  });
+});
+
+describe("computeMetrics: rows land in the correct section", () => {
+  const sections = computeMetrics({ ...entry, mesh_quality: MESH_QUALITY }, ped, cp).sections;
+  const rowsIn = (id: string) =>
+    sections.find((s) => s.id === id)?.rows.map((r) => r.label) ?? [];
+
+  it("groups forces, flow, convergence, pressure, mesh and domain", () => {
+    expect(rowsIn("forces")).toEqual(["Fd", "Fl", "Fs", "Ftotal", "Cd", "Cl", "Cs"]);
+    expect(rowsIn("flow")).toEqual(["q", "Aref", "U∞", "Re", "θ", "φ"]);
+    expect(rowsIn("convergence")).toEqual(["iters", "Cd drift", "momentum"]);
+    expect(rowsIn("pressure")).toEqual([
+      "Cp max",
+      "Cp min",
+      "Cp mean-abs",
+      "Cp std",
+      "Cp p95",
+    ]);
+    expect(rowsIn("mesh")).toEqual(["cells", "max skew", "max non-orth", "max aspect", "mesh"]);
+    expect(rowsIn("domain")).toEqual(["Domain"]);
+  });
+
+  it("omits the force/flow/convergence sections entirely when forces is absent", () => {
+    const ids = computeMetrics({ ...entry, forces: undefined }, ped, cp).sections.map(
+      (s) => s.id
+    );
+    expect(ids).not.toContain("forces");
+    expect(ids).not.toContain("flow");
+    expect(ids).not.toContain("convergence");
+    expect(ids).toContain("pressure");
+    expect(ids).toContain("domain");
   });
 });

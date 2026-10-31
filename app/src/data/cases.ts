@@ -62,26 +62,32 @@ export interface ForcesInfo {
 /** Mesh-quality summary from OpenFOAM checkMesh (scripts/check_mesh.py).
  *  Absent on cases converted before the mesh_quality block existed. checkMesh
  *  reports cell/face-quality bounds only — no per-face y+ (that needs a solved
- *  boundary layer). */
+ *  boundary layer).
+ *
+ *  Each stat is optional: `parse_checkmesh` is a best-effort text parse that
+ *  emits a field only when checkMesh printed a matching line, and guarantees
+ *  at least `cells`. Consumers (the metrics panel) render a row only when the
+ *  field is present, so a partial block degrades to fewer rows instead of
+ *  throwing. */
 export interface MeshQuality {
-  cells: number;
-  faces: number;
-  points: number;
-  internal_faces: number;
-  boundary_patches: number;
-  faces_per_cell: number;
-  hexahedra: number;
-  polyhedra: number;
-  min_face_area: number;
-  max_face_area: number;
-  min_volume: number;
-  max_volume: number;
-  total_volume: number;
-  max_cell_openness: number;
-  max_aspect_ratio: number;
-  max_non_orthogonality: number;
-  avg_non_orthogonality: number;
-  max_skewness: number;
+  cells?: number;
+  faces?: number;
+  points?: number;
+  internal_faces?: number;
+  boundary_patches?: number;
+  faces_per_cell?: number;
+  hexahedra?: number;
+  polyhedra?: number;
+  min_face_area?: number;
+  max_face_area?: number;
+  min_volume?: number;
+  max_volume?: number;
+  total_volume?: number;
+  max_cell_openness?: number;
+  max_aspect_ratio?: number;
+  max_non_orthogonality?: number;
+  avg_non_orthogonality?: number;
+  max_skewness?: number;
   /** checkMesh verdict; absent when no verdict line was parsed. */
   mesh_ok?: boolean;
 }

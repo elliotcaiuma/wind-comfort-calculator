@@ -48,7 +48,8 @@ describe.skipIf(!staged)(`S7 metrics panel on real case ${CASE}`, () => {
     ];
     const cp = facadeCpStats(npz.pressure, x, y, z, entry!.grid, bBbox, f!.U_inf_mps);
     const data = computeMetrics(entry!, ped, cp);
-    const by = (l: string) => data.rows.find((r) => r.label === l)?.value;
+    const by = (l: string) =>
+      data.sections.flatMap((s) => s.rows).find((r) => r.label === l)?.value;
 
     // the panel must show the sidecar forces to 3 decimals (the acceptance gate)
     const sf = sidecar.forces as import("../src/data/cases").ForcesInfo;

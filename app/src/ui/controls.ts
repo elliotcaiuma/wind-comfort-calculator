@@ -14,6 +14,7 @@ import {
   type FlowMode,
   type OverlayKey,
 } from "./displayConfig";
+import { defaultFlow, type FlowChange, type FlowPlane } from "./flowConfig";
 
 export type Axis = 0 | 1 | 2;
 export type SliceMode = "speed" | "cp";
@@ -34,6 +35,8 @@ export interface ControlsHandlers {
   onDisplay: (state: DisplayState, changed: DisplayChange) => void;
   /** a slice sub-control (axis/position/mode/opacity) changed */
   onSlice: (s: SliceChange) => void;
+  /** a flow sub-control (plane/density/vector size) changed */
+  onFlow: (f: FlowChange) => void;
   /** the Ground/Float placement was switched (load the paired case) */
   onGroundFloat: (mode: GroundFloatMode) => void;
 }
@@ -48,6 +51,8 @@ export interface Controls {
   state: () => DisplayState;
   /** the current slice sub-control values (live) */
   slice: () => SliceChange;
+  /** the current flow sub-control values (plane/density/vector size; live) */
+  flow: () => FlowChange;
   /** populate the case picker */
   setCases: (cases: CaseOption[]) => void;
   /** enable/disable the force-arrows control for the loaded case */
@@ -83,6 +88,7 @@ export function buildControls(
     return {
       state: () => s,
       slice: () => noSlice,
+      flow: () => defaultFlow(),
       setCases: () => {},
       setForcesAvailable: () => {},
       setSliceDomain: () => {},
@@ -134,6 +140,7 @@ export function buildControls(
     r.addEventListener("change", () => {
       if (!r.checked) return;
       state = setFlow(state, mode as FlowMode);
+      syncFlowOptions();
       emit("flow");
     });
     const l = document.createElement("label");
@@ -142,6 +149,65 @@ export function buildControls(
     radioWrap.append(r, " ", l, "  ");
   }
   panel.appendChild(flowRow);
+
+  // flow sub-controls: plane (3D/XY/YZ/XZ) + density (normalized) + vector size
+  // (vectors mode only). Built after the flow radio so the hoisted
+  // `syncFlowOptions` below is reachable from the radio handler.
+  const dfl = defaultFlow();
+  const flowOptsRow = document.createElement("div");
+  flowOptsRow.className = "display-row flow-options";
+  const flowOptsLabel = document.createElement("span");
+  flowOptsLabel.className = "display-rowlabel";
+  flowOptsLabel.textContent = "Options";
+  flowOptsRow.appendChild(flowOptsLabel);
+
+  const planeSel = document.createElement("select");
+  planeSel.title = "flow plane";
+  for (const [val, lab] of [
+    ["3d", "3D"],
+    ["xy", "XY"],
+    ["yz", "YZ"],
+    ["xz", "XZ"],
+  ] as const) {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = lab;
+    planeSel.appendChild(o);
+  }
+  planeSel.value = dfl.plane;
+
+  const densitySlider = document.createElement("input");
+  densitySlider.type = "range";
+  densitySlider.min = "0";
+  densitySlider.max = "1";
+  densitySlider.step = "0.05";
+  densitySlider.value = String(dfl.density);
+  densitySlider.title = "flow density";
+
+  const sizeSlider = document.createElement("input");
+  sizeSlider.type = "range";
+  sizeSlider.min = "0.5";
+  sizeSlider.max = "3";
+  sizeSlider.step = "0.05";
+  sizeSlider.value = String(dfl.vectorScale);
+  sizeSlider.title = "vector size";
+
+  flowOptsRow.append(flowOptsLabel, planeSel, densitySlider, sizeSlider);
+  panel.appendChild(flowOptsRow);
+
+  const readFlow = (): FlowChange => ({
+    plane: planeSel.value as FlowPlane,
+    density: Number(densitySlider.value),
+    vectorScale: Number(sizeSlider.value),
+  });
+  planeSel.addEventListener("change", () => handlers.onFlow(readFlow()));
+  densitySlider.addEventListener("input", () => handlers.onFlow(readFlow()));
+  sizeSlider.addEventListener("input", () => handlers.onFlow(readFlow()));
+
+  function syncFlowOptions(): void {
+    sizeSlider.style.display = state.flow === "vectors" ? "" : "none";
+  }
+  syncFlowOptions();
 
   // Ground / Float: switch between the on-ground and floating case for the same
   // (building, facade, speed, az, el). Each radio is enabled only when that
@@ -270,6 +336,7 @@ export function buildControls(
   return {
     state: () => state,
     slice: readSlice,
+    flow: readFlow,
     setCases: (cases) => {
       select.replaceChildren();
       for (const c of cases) {
@@ -303,6 +370,7 @@ export function buildControls(
         (i as HTMLInputElement).checked =
           (i as HTMLInputElement).value === s.flow;
       });
+      syncFlowOptions();
     },
   };
 }

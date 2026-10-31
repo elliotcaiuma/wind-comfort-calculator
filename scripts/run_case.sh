@@ -47,7 +47,8 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$CACHE_DIR" ] || CACHE_DIR="$REPO/data/building_cache"
 
-cd "$CASE"
+cd "$CASE" || { echo "case dir not found: $CASE" >&2; exit 2; }
+CASE="$(pwd)"  # absolute, so --case / --case-dir / --checkmesh-log resolve correctly
 [ -f case_info.json ] || {
     echo "not a make_case.py case (no case_info.json): $CASE" >&2; exit 2; }
 

@@ -229,6 +229,59 @@ export function seedPlaneForBuilding(
   return makeSeedPlane(du, shiftedCenter, [uRange, svHi - svLo], n);
 }
 
+/** n×n seed grid on an axis-aligned plane through the bbox center (constant
+ *  coordinate on `axis`), spanning the other two axes over the building's
+ *  projected extent (×`factor` + `marginM`), clipped to the domain extent.
+ *  Companion to `seedPlaneForBuilding` (the upstream rake) for the "seed on a
+ *  chosen plane" flow mode: axis 0 = constant x (YZ), 1 = constant y (XZ),
+ *  2 = constant z (XY). n=1 → the single center seed; n<1 → none. */
+export function axisSeedPlane(
+  axis: 0 | 1 | 2,
+  bbox: BBox,
+  grid: GridBox,
+  n: number,
+  marginM = 10,
+  factor = 1.5
+): Vec3[] {
+  const a = ((axis + 1) % 3) as 0 | 1 | 2; // first in-plane axis
+  const b = ((axis + 2) % 3) as 0 | 1 | 2; // second in-plane axis
+  const center: Vec3 = [
+    0.5 * (bbox.min[0]! + bbox.max[0]!),
+    0.5 * (bbox.min[1]! + bbox.max[1]!),
+    0.5 * (bbox.min[2]! + bbox.max[2]!),
+  ];
+  // in-plane range along axis k: building extent ×factor + margin, clipped to the
+  // domain extent, with a 2 m minimum span so a collapsed clip still yields seeds.
+  const range = (k: 0 | 1 | 2): [number, number] => {
+    const domLo = grid.origin[k]!;
+    const domHi = grid.origin[k]! + (grid.dims[k]! - 1) * grid.spacing[k]!;
+    const half = Math.max(1, ((bbox.max[k]! - bbox.min[k]!) * factor + marginM) / 2);
+    let lo = Math.max(center[k]! - half, domLo);
+    let hi = Math.min(center[k]! + half, domHi);
+    if (hi - lo < 2) {
+      const mid = 0.5 * (lo + hi);
+      lo = mid - 1;
+      hi = mid + 1;
+    }
+    return [lo, hi];
+  };
+  if (n < 2) return n === 1 ? [[center[0], center[1], center[2]]] : [];
+  const [aLo, aHi] = range(a);
+  const [bLo, bHi] = range(b);
+  const pts: Vec3[] = [];
+  for (let j = 0; j < n; j++)
+    for (let i = 0; i < n; i++) {
+      const p: Vec3 = [center[0], center[1], center[2]];
+      // span the clipped range directly so an asymmetric clip (e.g. the domain
+      // floor cutting the z span) still lands seeds on the available extent
+      p[a] = aLo + (i / (n - 1)) * (aHi - aLo);
+      p[b] = bLo + (j / (n - 1)) * (bHi - bLo);
+      p[axis] = center[axis]!; // keep the constant coordinate exactly on the plane
+      pts.push(p);
+    }
+  return pts;
+}
+
 export interface StreamlineOpts {
   /** arc-length step in meters (default 0.5, per PHASE-1-VIEWER.md) */
   step?: number;

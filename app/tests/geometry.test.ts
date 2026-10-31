@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { foamToThree } from "../src/viewer/geometry";
+import { axisSeedPlane, foamToThree, type BBox } from "../src/viewer/geometry";
 
 const eq = (a: number[], b: number[]) =>
   a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 12)); // toBeCloseTo: -0 == 0
@@ -36,5 +36,44 @@ describe("foamToThree: (x, y, z)_foam -> (x, z, -y)_three", () => {
 
   it("az=270 freestream (0,-1,0)_foam -> (0,0,1)_three", () => {
     eq(foamToThree([0, -1, 0]), [0, 0, 1]);
+  });
+});
+
+describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", () => {
+  // tower-like bbox (30×40×50, base z=0) centred at (0,0,25); domain 2 m spacing
+  const bbox: BBox = { min: [-10, -20, 0], max: [10, 20, 50] };
+  const grid = {
+    origin: [-60, -60, 0] as [number, number, number],
+    spacing: [2, 2, 2] as [number, number, number],
+    dims: [60, 60, 30] as [number, number, number],
+  };
+
+  it("returns n² seeds on the constant-coordinate plane (axis 2 = XY)", () => {
+    const seeds = axisSeedPlane(2, bbox, grid, 5);
+    expect(seeds.length).toBe(25);
+    for (const s of seeds) expect(s[2]).toBeCloseTo(25, 12); // z = bbox mid-height
+  });
+
+  it("spans the in-plane axes and is clipped to the domain (axis 2)", () => {
+    const seeds = axisSeedPlane(2, bbox, grid, 3);
+    // x extent 20 → half 20 → {-20,0,20}; y extent 40 → half 35 → {-35,0,35}
+    const xs = seeds.map((s) => s[0]!).sort((a, b) => a - b);
+    const ys = seeds.map((s) => s[1]!).sort((a, b) => a - b);
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([-20, 20]);
+    expect([Math.min(...ys), Math.max(...ys)]).toEqual([-35, 35]);
+    for (const s of seeds) expect(s[2]).toBeCloseTo(25, 12);
+  });
+
+  it("axis 0 (YZ) holds x constant and spans y/z (z clipped to the domain)", () => {
+    const seeds = axisSeedPlane(0, bbox, grid, 3);
+    for (const s of seeds) expect(s[0]).toBeCloseTo(0, 12);
+    const zs = seeds.map((s) => s[2]!);
+    expect(Math.min(...zs)).toBeGreaterThanOrEqual(0); // clipped to the domain floor
+    expect(Math.max(...zs)).toBeLessThanOrEqual(58);
+  });
+
+  it("n=1 degenerates to the single center seed; n=0 returns none", () => {
+    expect(axisSeedPlane(2, bbox, grid, 1)).toEqual([[0, 0, 25]]);
+    expect(axisSeedPlane(2, bbox, grid, 0)).toEqual([]);
   });
 });

@@ -10,9 +10,15 @@ export interface MetricRow {
   label: string;
   value: string;
 }
+/** A collapsible group of metric rows (Phase 1.6 F.3). */
+export interface MetricSection {
+  id: "forces" | "flow" | "convergence" | "pressure" | "mesh" | "domain";
+  title: string;
+  rows: MetricRow[];
+}
 export interface MetricsData {
   badge: { label: string; value: string; level: LawsonCategory } | null;
-  rows: MetricRow[];
+  sections: MetricSection[];
   /** Small-print caveats (e.g. the momentum-balance diagnostic note). */
   notes: string[];
 }
@@ -57,68 +63,106 @@ export function computeMetrics(
   ped: PedestrianStats,
   cp: CpStats
 ): MetricsData {
-  const rows: MetricRow[] = [];
+  const sections: MetricSection[] = [];
   const notes: string[] = [];
   const f = entry.forces;
 
   if (f) {
+    sections.push({
+      id: "forces",
+      title: "Forces",
+      rows: [
+        { label: "Fd", value: kN(f.Fd_N) },
+        { label: "Fl", value: kN(f.Fl_N) },
+        { label: "Fs", value: kN(f.Fside_N) },
+        { label: "Ftotal", value: kN(f.Ftotal_N) },
+        { label: "Cd", value: f.Cd.toFixed(3) },
+        { label: "Cl", value: f.Cl.toFixed(3) },
+        { label: "Cs", value: f.Cs.toFixed(3) },
+      ],
+    });
+
     const re = reynolds(f.U_inf_mps, f.lRef_m);
-    rows.push(
-      { label: "Fd", value: kN(f.Fd_N) },
-      { label: "Fl", value: kN(f.Fl_N) },
-      { label: "Fs", value: kN(f.Fside_N) },
-      { label: "Ftotal", value: kN(f.Ftotal_N) },
-      { label: "Cd", value: f.Cd.toFixed(3) },
-      { label: "Cl", value: f.Cl.toFixed(3) },
-      { label: "Cs", value: f.Cs.toFixed(3) },
-      { label: "q", value: `${f.q_Pa.toFixed(3)} Pa` },
-      { label: "Aref", value: `${f.Aref_m2.toFixed(0)} m²` },
-      { label: "U∞", value: `${f.U_inf_mps.toFixed(1)} m/s` },
-      { label: "Re", value: `${fmtRe(re)} (${flowRegime(re)})` },
-      { label: "θ", value: `${f.theta_deg}°` },
-      { label: "φ", value: `${f.phi_deg}°` },
+    sections.push({
+      id: "flow",
+      title: "Flow conditions",
+      rows: [
+        { label: "q", value: `${f.q_Pa.toFixed(3)} Pa` },
+        { label: "Aref", value: `${f.Aref_m2.toFixed(0)} m²` },
+        { label: "U∞", value: `${f.U_inf_mps.toFixed(1)} m/s` },
+        { label: "Re", value: `${fmtRe(re)} (${flowRegime(re)})` },
+        { label: "θ", value: `${f.theta_deg}°` },
+        { label: "φ", value: `${f.phi_deg}°` },
+      ],
+    });
+
+    const conv: MetricRow[] = [
       { label: "iters", value: `${f.iterations_averaged}` },
-      { label: "Cd drift", value: f.convergence.cd_drift != null ? f.convergence.cd_drift.toFixed(3) : "n/a" },
-    );
+      {
+        label: "Cd drift",
+        value:
+          f.convergence.cd_drift != null
+            ? f.convergence.cd_drift.toFixed(3)
+            : "n/a",
+      },
+    ];
     // Single-face momentum deficit: a DIAGNOSTIC, not a drag validation.
     // Show the ratio and, when it leaves [0.75, 1.3], say so — never let a
     // failing diagnostic read as a pass.
     const mb = f.momentum_balance;
     if (mb.ratio != null) {
       const suffix = mb.passed ? "" : " (diagnostic)";
-      rows.push({ label: "momentum", value: `${mb.ratio.toFixed(3)}${suffix}` });
+      conv.push({ label: "momentum", value: `${mb.ratio.toFixed(3)}${suffix}` });
       if (mb.note) notes.push(mb.note);
     }
+    sections.push({ id: "convergence", title: "Convergence", rows: conv });
   }
 
-  rows.push(
-    { label: "Cp max", value: cp.max.toFixed(3) },
-    { label: "Cp min", value: cp.min.toFixed(3) },
-    { label: "Cp mean-abs", value: cp.meanAbs.toFixed(3) },
-    { label: "Cp std", value: cp.std.toFixed(3) },
-    { label: "Cp p95", value: cp.p95.toFixed(3) },
-  );
+  sections.push({
+    id: "pressure",
+    title: "Pressure (Cp)",
+    rows: [
+      { label: "Cp max", value: cp.max.toFixed(3) },
+      { label: "Cp min", value: cp.min.toFixed(3) },
+      { label: "Cp mean-abs", value: cp.meanAbs.toFixed(3) },
+      { label: "Cp std", value: cp.std.toFixed(3) },
+      { label: "Cp p95", value: cp.p95.toFixed(3) },
+    ],
+  });
 
   // Domain span — always available from the grid. Readout-only: the viewer
   // cannot resize the domain without a new simulation.
   const [ex, ey, ez] = gridExtent(entry.grid);
-  rows.push({
-    label: "Domain",
-    value: `${ex.toFixed(0)} × ${ey.toFixed(0)} × ${ez.toFixed(0)} m`,
+  sections.push({
+    id: "domain",
+    title: "Domain",
+    rows: [
+      {
+        label: "Domain",
+        value: `${ex.toFixed(0)} × ${ey.toFixed(0)} × ${ez.toFixed(0)} m`,
+      },
+    ],
   });
 
   // Mesh quality (from checkMesh, via the sidecar block): a compact summary of
   // the snappyHexMesh the solve ran on. Absent on cases converted before the
-  // mesh_quality block existed — omit the rows rather than show blanks.
+  // mesh_quality block existed — omit the section rather than show blanks.
   const mq = entry.mesh_quality;
   if (mq) {
-    rows.push(
-      { label: "cells", value: mq.cells.toLocaleString("en-US") },
-      { label: "max skew", value: mq.max_skewness.toFixed(3) },
-      { label: "max non-orth", value: mq.max_non_orthogonality.toFixed(1) },
-      { label: "max aspect", value: mq.max_aspect_ratio.toFixed(3) },
-      { label: "mesh", value: mq.mesh_ok === false ? "broken" : "OK" },
-    );
+    // The block is a best-effort parse of checkMesh: render each stat only when
+    // the field is present, so a partial block degrades to fewer rows instead
+    // of throwing on a missing number.
+    const mesh: MetricRow[] = [];
+    if (mq.cells != null)
+      mesh.push({ label: "cells", value: mq.cells.toLocaleString("en-US") });
+    if (mq.max_skewness != null)
+      mesh.push({ label: "max skew", value: mq.max_skewness.toFixed(3) });
+    if (mq.max_non_orthogonality != null)
+      mesh.push({ label: "max non-orth", value: mq.max_non_orthogonality.toFixed(1) });
+    if (mq.max_aspect_ratio != null)
+      mesh.push({ label: "max aspect", value: mq.max_aspect_ratio.toFixed(3) });
+    mesh.push({ label: "mesh", value: mq.mesh_ok === false ? "broken" : "OK" });
+    sections.push({ id: "mesh", title: "Mesh quality", rows: mesh });
   }
 
   const badge = {
@@ -127,8 +171,11 @@ export function computeMetrics(
     level: ped.category,
   };
 
-  return { badge, rows, notes };
+  return { badge, sections, notes };
 }
+
+/** Sections open on first render (the rest start collapsed). */
+const OPEN_BY_DEFAULT = new Set(["forces", "pressure"]);
 
 /** Render into a container element (browser-only; not exercised in node). */
 export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
@@ -139,16 +186,25 @@ export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
     b.textContent = data.badge.value;
     el.appendChild(b);
   }
-  const list = document.createElement("dl");
-  list.className = "metrics";
-  for (const r of data.rows) {
-    const dt = document.createElement("dt");
-    dt.textContent = r.label;
-    const dd = document.createElement("dd");
-    dd.textContent = r.value;
-    list.append(dt, dd);
+  for (const s of data.sections) {
+    const details = document.createElement("details");
+    details.className = "metrics-section";
+    if (OPEN_BY_DEFAULT.has(s.id)) details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = s.title;
+    details.appendChild(summary);
+    const list = document.createElement("dl");
+    list.className = "metrics";
+    for (const r of s.rows) {
+      const dt = document.createElement("dt");
+      dt.textContent = r.label;
+      const dd = document.createElement("dd");
+      dd.textContent = r.value;
+      list.append(dt, dd);
+    }
+    details.appendChild(list);
+    el.appendChild(details);
   }
-  el.appendChild(list);
   for (const n of data.notes) {
     const p = document.createElement("p");
     p.className = "note";

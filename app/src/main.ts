@@ -20,9 +20,11 @@ import {
 import { caseLabel, loadCase, loadManifest } from "./ui/casePicker";
 import { buildControls, type Controls } from "./ui/controls";
 import type { DisplayState } from "./ui/displayConfig";
+import { planeToAxis, quiverStep, seedCount } from "./ui/flowConfig";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
+  axisSeedPlane,
   foamToThree,
   flowDirection,
   integrateStreamline,
@@ -203,6 +205,62 @@ async function main(): Promise<void> {
     refreshLegend(controls.state());
   }
 
+  // ---- flow rebuild (needs the per-case field + the flow sub-controls) ----
+  // Read `controls`/`currentEntry`/`sl*` — set before these are ever called (the
+  // same deferred-read pattern as `updateSlice`). Rebuilds only the flow objects;
+  // visibility is re-applied by the caller via `applyDisplay`.
+  function rebuildStreamlines(): void {
+    if (!slVel || !slBBox || !slGrid || !currentEntry) return;
+    const vel = slVel;
+    const bbox = slBBox;
+    const grid = slGrid;
+    const entry = currentEntry;
+    const f = controls.flow();
+    const axis = planeToAxis(f.plane);
+    const n = seedCount(f.density);
+    const seeds =
+      axis != null
+        ? axisSeedPlane(axis, bbox, grid, n)
+        : seedPlaneForBuilding(
+            flowDirection(entry.az, entry.el),
+            bbox,
+            grid,
+            n
+          );
+    const lines = seeds.map((s) => integrateStreamline(vel, s, { solid: bbox }));
+    if (stream) {
+      handles.scene.remove(stream);
+      stream.geometry.dispose();
+    }
+    stream = buildStreamlines(lines, entry.speed);
+    handles.scene.add(stream);
+  }
+
+  function rebuildVectors(): void {
+    if (!slVel || !slBBox || !currentEntry) return;
+    const vel = slVel;
+    const bbox = slBBox;
+    const entry = currentEntry;
+    const f = controls.flow();
+    const axis = planeToAxis(f.plane);
+    const center: Vec3 = [
+      0.5 * (bbox.min[0]! + bbox.max[0]!),
+      0.5 * (bbox.min[1]! + bbox.max[1]!),
+      0.5 * (bbox.min[2]! + bbox.max[2]!),
+    ];
+    const vsamples = quiverSamples(vel, {
+      solid: bbox,
+      step: quiverStep(f.density),
+      ...(axis != null ? { planeAxis: axis, planePos: center[axis]! } : {}),
+    });
+    if (vectors) {
+      handles.scene.remove(vectors);
+      disposeGroup(vectors);
+    }
+    vectors = buildVectorQuiver(vsamples, entry.speed, f.vectorScale);
+    handles.scene.add(vectors);
+  }
+
   // ---- top-bar controls (DOM in ui/controls.ts) ----
   // The hoisted functions above (updateSlice / onSliceChanged) and `load` read
   // `controls`; that is safe — a function body only runs once `controls` is set.
@@ -210,6 +268,11 @@ async function main(): Promise<void> {
     onCaseSelect: (key) => void load(key),
     onDisplay: (state) => applyDisplay(state),
     onSlice: () => onSliceChanged(),
+    onFlow: () => {
+      rebuildStreamlines();
+      rebuildVectors();
+      applyDisplay(controls.state());
+    },
     onGroundFloat: (mode) => {
       if (!currentEntry) return;
       const key = findModeKey(man, currentEntry, mode);
@@ -269,26 +332,9 @@ async function main(): Promise<void> {
       slVMax = entry.speed;
       slPRef = freestreamPRef(npz.pressure, x, y, z);
 
-      // streamlines: seed plane 30 m upstream, RK2 through the velocity field
-      const d = flowDirection(entry.az, entry.el);
-      const seeds = seedPlaneForBuilding(d, b.bbox, entry.grid, 10);
-      // solid=b.bbox stops each path before it can dip through the mesh
-      const lines = seeds.map((s) => integrateStreamline(field, s, { solid: b.bbox }));
-      if (stream) {
-        handles.scene.remove(stream);
-        stream.geometry.dispose();
-      }
-      stream = buildStreamlines(lines, entry.speed);
-      handles.scene.add(stream);
-
-      // vector quiver: the velocity grid as a field of arrows ("Vectors" mode)
-      const vsamples = quiverSamples(field, { solid: b.bbox });
-      if (vectors) {
-        handles.scene.remove(vectors);
-        disposeGroup(vectors);
-      }
-      vectors = buildVectorQuiver(vsamples, entry.speed);
-      handles.scene.add(vectors);
+      // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
+      rebuildStreamlines();
+      rebuildVectors();
 
       // wind indicator: freestream arrow upstream + ground compass at az/el
       const bc: Vec3 = [

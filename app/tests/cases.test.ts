@@ -8,9 +8,9 @@ import {
   type CaseEntry,
   type ForcesInfo,
   type Manifest,
-  type MeshQuality,
   type Sidecar,
 } from "../src/data/cases";
+import { MESH_QUALITY } from "./fixtures/meshQuality";
 
 // Mirrors the sidecar shape written by scripts/convert_building_cfd.py
 // (app_state with the omni:rtwt:app_state: prefix, grid block, optional
@@ -43,29 +43,6 @@ const FORCES: ForcesInfo = {
     residuals: { Ux: 1.2e-6, p: 3.4e-4 },
   },
   momentum_balance: { deficit_N: 43000.0, ratio: 0.953, valid: true },
-};
-
-// Mirrors the mesh_quality block written by scripts/check_mesh.py (checkMesh).
-const MESH_QUALITY: MeshQuality = {
-  cells: 506009,
-  faces: 1583659,
-  points: 571878,
-  internal_faces: 1509353,
-  boundary_patches: 7,
-  faces_per_cell: 6.11256,
-  hexahedra: 486116,
-  polyhedra: 19893,
-  min_face_area: 0.07771,
-  max_face_area: 9.18609,
-  min_volume: 0.04472,
-  max_volume: 27.4794,
-  total_volume: 7560010.0,
-  max_cell_openness: 3.92825e-16,
-  max_aspect_ratio: 1.56244,
-  max_non_orthogonality: 35.3001,
-  avg_non_orthogonality: 5.70626,
-  max_skewness: 0.705893,
-  mesh_ok: true,
 };
 
 const SIDECAR: Sidecar = {
