@@ -116,5 +116,26 @@
       "passed": false,
       "note": "single-face momentum-flux deficit on the outflow plane; a passing drag cross-check requires a fully recovered wake. This outflow plane (~2 body-heights downstream) still carries corner jets, so the ratio is a diagnostic, not a validation; the forceCoeffs surface integral (Cd) is the drag authority."
     }
+  },
+  "mesh_quality": {
+    "points": 571878,
+    "faces": 1583659,
+    "internal_faces": 1509353,
+    "cells": 506009,
+    "faces_per_cell": 6.11256,
+    "boundary_patches": 7,
+    "hexahedra": 486116,
+    "polyhedra": 19893,
+    "max_cell_openness": 3.92825e-16,
+    "max_aspect_ratio": 1.56244,
+    "min_face_area": 0.07771,
+    "max_face_area": 9.18609,
+    "min_volume": 0.04472,
+    "max_volume": 27.4794,
+    "total_volume": 7560010.0,
+    "max_non_orthogonality": 35.3001,
+    "avg_non_orthogonality": 5.70626,
+    "max_skewness": 0.705893,
+    "mesh_ok": true
   }
 }
