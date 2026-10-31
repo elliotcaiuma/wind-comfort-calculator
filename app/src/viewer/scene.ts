@@ -10,6 +10,8 @@ export interface SceneHandles {
   camera: THREE.PerspectiveCamera;
   renderer: THREE.WebGLRenderer;
   controls: OrbitControls;
+  /** called each frame after controls.update(), before render (the gizmo HUD) */
+  onFrame: (() => void) | null;
   resize: () => void;
   dispose: () => void;
 }
@@ -45,11 +47,6 @@ export function createScene(container: HTMLElement): SceneHandles {
   sun.position.set(120, 220, 80);
   scene.add(sun);
 
-  renderer.setAnimationLoop(() => {
-    controls.update();
-    renderer.render(scene, camera);
-  });
-
   const resize = () => {
     const w = container.clientWidth;
     const h = container.clientHeight;
@@ -69,5 +66,21 @@ export function createScene(container: HTMLElement): SceneHandles {
     container.removeChild(renderer.domElement);
   };
 
-  return { scene, camera, renderer, controls, resize, dispose };
+  const handles: SceneHandles = {
+    scene,
+    camera,
+    renderer,
+    controls,
+    onFrame: null,
+    resize,
+    dispose,
+  };
+
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    if (handles.onFrame) handles.onFrame();
+    renderer.render(scene, camera);
+  });
+
+  return handles;
 }

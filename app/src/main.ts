@@ -17,8 +17,15 @@ import {
   seedPlaneForBuilding,
   type BBox,
   type UniformField,
+  type Vec3,
 } from "./viewer/geometry";
 import { buildForceArrows } from "./viewer/forceArrows";
+import {
+  buildAxisGizmo,
+  formatSphericalReadout,
+  gizmoLocalPosition,
+} from "./viewer/axisGizmo";
+import { cameraSpherical } from "./viewer/cameraSpherical";
 import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
 import { createScene } from "./viewer/scene";
 import { sliceField } from "./viewer/slice";
@@ -63,6 +70,21 @@ async function main(): Promise<void> {
   const legendEl = createLegend();
   legendEl.style.display = "none";
   viewport.appendChild(legendEl);
+  // axis/direction gizmo (bottom-left): a view-aligned XYZ triad parented to
+  // the camera + a per-frame readout of the camera's spherical position
+  const gizmo = buildAxisGizmo();
+  handles.camera.add(gizmo);
+  handles.scene.add(handles.camera); // required for camera-parented children
+  const gizmoReadout = document.createElement("div");
+  gizmoReadout.className = "gizmo-readout";
+  viewport.appendChild(gizmoReadout);
+  handles.onFrame = () => {
+    // recompute the corner each frame so it stays pinned across resizes
+    gizmo.position.copy(gizmoLocalPosition(handles.camera, -0.78, -0.78, 20));
+    const pos = handles.camera.position.toArray() as Vec3;
+    const tgt = handles.controls.target.toArray() as Vec3;
+    gizmoReadout.textContent = formatSphericalReadout(cameraSpherical(pos, tgt));
+  };
   let building: BuildingMesh | null = null;
   let stream: THREE.LineSegments | null = null;
   let windInd: THREE.Group | null = null;
