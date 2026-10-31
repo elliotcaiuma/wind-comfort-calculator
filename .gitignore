@@ -9,6 +9,7 @@ public-site/
 # under app/public/cache/ ARE committed — they are the deployable payload)
 data/cases/
 data/building_cache/
+data/prebake_state.json
 
 # Logs
 build-verify.log
