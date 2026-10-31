@@ -18,6 +18,7 @@ import type { DisplayState } from "./ui/displayConfig";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
+  foamToThree,
   flowDirection,
   integrateStreamline,
   seedPlaneForBuilding,
@@ -25,6 +26,7 @@ import {
   type UniformField,
   type Vec3,
 } from "./viewer/geometry";
+import { attachProbe, type ProbeHandles } from "./viewer/probe";
 import { buildForceArrows } from "./viewer/forceArrows";
 import {
   buildAxisGizmo,
@@ -88,6 +90,12 @@ async function main(): Promise<void> {
   const gizmoReadout = document.createElement("div");
   gizmoReadout.className = "gizmo-readout";
   viewport.appendChild(gizmoReadout);
+
+  // click-to-probe readout (tooltip; hidden until the first successful probe)
+  const probeEl = document.createElement("div");
+  probeEl.className = "probe-readout";
+  probeEl.style.display = "none";
+  viewport.appendChild(probeEl);
   handles.onFrame = () => {
     // recompute the corner each frame so it stays pinned across resizes
     gizmo.position.copy(gizmoLocalPosition(handles.camera, -0.78, -0.78, 20));
@@ -103,6 +111,7 @@ async function main(): Promise<void> {
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
   let sliceMesh: THREE.Mesh | null = null;
+  let probe: ProbeHandles | null = null;
   // case-load generation: a load is superseded if a newer one started after it
   let gen = 0;
 
@@ -293,6 +302,17 @@ async function main(): Promise<void> {
         }
         controls.setForcesAvailable(false);
       }
+
+      // click-to-probe: raycast to the view plane through the building center
+      probe?.dispose();
+      probe = attachProbe({
+        canvas: handles.renderer.domElement,
+        camera: handles.camera,
+        scene: handles.scene,
+        field: slVel!,
+        target: foamToThree(bc),
+        readout: probeEl,
+      });
 
       // scale the slice position slider to this case's current axis, centred on
       // the building (falls back to the domain mid when no bbox)
