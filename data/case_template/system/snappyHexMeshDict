@@ -35,8 +35,11 @@ geometry
         name bldg;
     }
 
-    // Wake refinement box, positioned downstream of the building for this
-    // specific flow direction by make_case.py.
+    // Wake / near-building refinement box. make_case.py fills @WAKE_MIN@/
+    // @WAKE_MAX@ with a DIRECTION-INDEPENDENT symmetric box (the building bbox
+    // extended by a margin, clamped to the domain) so ONE snapped mesh serves
+    // every azimuth via run_case.sh --mesh-from. Do NOT make it
+    // flow-direction-specific again (that silently re-broke mesh reuse, P2.0).
     wake
     {
         type searchableBox;

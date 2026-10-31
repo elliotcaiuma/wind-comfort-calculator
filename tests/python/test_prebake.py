@@ -6,9 +6,12 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 
+import convert_building_cfd as cfd  # noqa: E402
 import prebake as pb  # noqa: E402
 
 
@@ -48,6 +51,7 @@ def test_classify_skips_baked(tmp_path):
     baked = [c for c in cases if (c.az, c.speed) in ((0.0, 5.0), (45.0, 10.0))]
     for c in baked:
         (cache / f"{c.key}.npz").write_bytes(b"x")
+        (cache / f"{c.key}.json").write_text(json.dumps({"forces": {}}))
     runs, skipped = pb.classify(cases, cache)
     assert {c.name for c in skipped} == {c.name for c in baked}
     assert len(runs) == len(cases) - len(baked)
@@ -91,5 +95,104 @@ def test_resolve_mesh_nothing_to_run(tmp_path):
     cache = tmp_path / "cache"
     cache.mkdir()
     (cache / f"{cases[0].key}.npz").write_bytes(b"x")
+    (cache / f"{cases[0].key}.json").write_text(json.dumps({"forces": {}}))
     src, seed = pb.resolve_mesh(pb.classify(cases, cache)[0], tmp_path / "cases", None)
     assert src is None and seed is None
+
+
+# ------------------------------------------------- shared key helper (code-review)
+
+
+def test_app_state_for_pins_baked_keys():
+    # The shared key helper must byte-match every already-baked case, so the
+    # prebake / run_case.sh / convert refactor can never silently re-key.
+    assert cfd.cache_key(cfd.app_state_for(speed=10, wind_direction="az=270;el=0",
+                                           building_config="tower_smooth")) \
+        == "dc799526c5707992"
+    assert cfd.cache_key(cfd.app_state_for(speed=10, wind_direction="az=270;el=0",
+                                           building_config="tower_smooth",
+                                           float_height=15.0)) == "a259bd795ce5ff75"
+    # the three P2.2 pilot keys (az 0/90/180 @ 10 m/s)
+    for az, key in (("0", "44473258ba170b25"), ("90", "266884ad2e4345e7"),
+                    ("180", "eceaea2992ffed92")):
+        assert cfd.cache_key(cfd.app_state_for(speed=10, wind_direction=f"az={az};el=0",
+                                               building_config="tower_smooth")) == key
+
+
+# ---------------------------------------------------------- classify robustness
+
+
+def test_classify_requires_sidecar(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    c = pb.Case("tower", "smooth", 10.0, 0.0, 0.0)
+    (cache / f"{c.key}.npz").write_bytes(b"x")
+    # npz alone = a kill mid-convert -> re-run, never skip
+    assert c in pb.classify([c], cache)[0]
+    # npz + sidecar = complete -> skip
+    (cache / f"{c.key}.json").write_text(json.dumps({"forces": {}}))
+    assert c in pb.classify([c], cache)[1]
+
+
+def test_case_iters_tolerates_malformed_sidecar(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    k = pb.Case("tower", "smooth", 10.0, 0.0, 0.0).key
+    (cache / f"{k}.json").write_text(json.dumps({"forces": None}))
+    assert pb.case_iters(cache, k) == 0  # forces: null -> 0, no AttributeError
+    (cache / f"{k}.json").write_text(json.dumps([1, 2, 3]))
+    assert pb.case_iters(cache, k) == 0  # top level not a dict
+    (cache / f"{k}.json").write_text(json.dumps({}))
+    assert pb.case_iters(cache, k) == 0  # forces key absent
+
+
+# --------------------------------------------------------- mesh-source guards
+
+
+def _mesh_with_poly(root: Path) -> Path:
+    pm = root / "constant" / "polyMesh"
+    pm.mkdir(parents=True)
+    (pm / "owner").write_text("0\n")
+    return root
+
+
+def test_mesh_source_ok_none_and_missing(tmp_path):
+    assert pb.mesh_source_ok(None, [], tmp_path) is None
+    err = pb.mesh_source_ok(tmp_path / "nope", [], tmp_path)
+    assert err is not None and "does not exist" in err
+
+
+def test_mesh_source_ok_requires_polymesh(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    err = pb.mesh_source_ok(empty, [], tmp_path)
+    assert err is not None and "no snapped mesh" in err
+    good = _mesh_with_poly(tmp_path / "good")
+    assert pb.mesh_source_ok(good, [], tmp_path) is None
+
+
+def test_mesh_source_ok_rejects_source_that_is_a_run_case(tmp_path):
+    cases_root = tmp_path / "cases"
+    c = pb.Case("tower", "smooth", 10.0, 0.0, 0.0)
+    case_dir = _mesh_with_poly(cases_root / c.name)  # the source HAS a mesh...
+    # ...but it is itself in the run set -> its dir gets rmtree'd mid-batch
+    err = pb.mesh_source_ok(case_dir, [c], cases_root)
+    assert err is not None and "itself a case in this run" in err
+    # a source that is NOT being re-run is fine
+    other = [pb.Case("tower", "smooth", 10.0, 45.0, 0.0)]
+    assert pb.mesh_source_ok(case_dir, other, cases_root) is None
+
+
+def test_assert_single_mesh():
+    uni = [pb.Case("tower", "smooth", s, a, 0.0)
+           for a in (0.0, 90.0) for s in (5.0, 10.0)]
+    pb.assert_single_mesh(uni)  # uniform -> no raise
+    mixed = uni + [pb.Case("tower", "smooth", 10.0, 0.0, 0.0, float_height=15.0)]
+    with pytest.raises(ValueError, match="one snapped mesh per batch"):
+        pb.assert_single_mesh(mixed)
+
+
+def test_empty_speeds_is_an_error(tmp_path):
+    with pytest.raises(SystemExit):
+        pb.main(["--azs", "0", "--speeds", ",", "--dry-run",
+                 "--state", str(tmp_path / "s.json")])

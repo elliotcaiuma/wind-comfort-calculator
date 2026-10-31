@@ -90,6 +90,39 @@ def _fmt_num(v: float) -> str:
     return str(int(f)) if f.is_integer() else repr(f)
 
 
+def app_state_for(
+    *,
+    speed: float,
+    wind_direction: str,
+    building_config: str,
+    terrain: str = "Open",
+    float_height: float = 0.0,
+) -> dict[str, str]:
+    """The key-relevant app_state dict for a building-cfd cache entry — the
+    SINGLE source of truth for it, shared by prebake.py, run_case.sh and main()
+    below so a key-affecting edit (a fixed attr, the velocity==windSpeed pair,
+    the floatHeight rule) happens in one place instead of three.
+
+    `speed` / `float_height` are numeric (formatted here via _fmt_num);
+    `wind_direction` is the pre-formatted "az=<…>;el=<…>" string and
+    `building_config` the "building_facade" string (each caller formats its own
+    source). `velocity` and `windSpeed` both carry the formatted speed; the
+    `floatHeight` attr is present only when floating, so on-ground keys stay
+    byte-identical to pre-float runs."""
+    ss = _fmt_num(speed)
+    st: dict[str, str] = {
+        **FIXED_ATTRS,
+        "velocity": ss,
+        "windSpeed": ss,
+        "windDirection": wind_direction,
+        "terrainType": terrain,
+        "buildingConfig": building_config,
+    }
+    if float_height > 0:
+        st["floatHeight"] = _fmt_num(float_height)
+    return st
+
+
 # --------------------------------------------------------------------------- csv
 
 
@@ -396,19 +429,16 @@ def main(argv=None) -> int:
     ext_min = np.array([0, 0, 0], dtype="<i4")
     ext_max = np.array([nx - 1, ny - 1, nz - 1], dtype="<i4")
 
-    speed_s = _fmt_num(args.wind_speed)
-    app_state_plain = {
-        **FIXED_ATTRS,
-        "velocity": speed_s,
-        "windDirection": args.wind_direction,
-        "windSpeed": speed_s,
-        "terrainType": args.terrain,
-        "buildingConfig": args.building_config,
-    }
-    # Only when floating: keeps on-ground keys byte-identical (no attr added)
-    # so existing cache entries stay valid.
-    if args.float_height > 0:
-        app_state_plain["floatHeight"] = _fmt_num(args.float_height)
+    # app_state built by the shared helper — the single source of truth for the
+    # key-relevant dict (also used by prebake.py and run_case.sh), so a
+    # key-affecting edit happens in one place.
+    app_state_plain = app_state_for(
+        speed=args.wind_speed,
+        wind_direction=args.wind_direction,
+        building_config=args.building_config,
+        terrain=args.terrain,
+        float_height=args.float_height,
+    )
     key = cache_key(app_state_plain)
     sidecar = {
         "prim_path": PRIM_PATH,

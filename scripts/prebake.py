@@ -70,19 +70,13 @@ class Case:
 
 def case_key(building: str, facade: str, speed: float, az: float, el: float,
              float_height: float = 0.0) -> str:
-    """16-char cache key. MUST match run_case.sh / convert_building_cfd
-    byte-for-byte (asserted in tests against the baked dc799…/a259… keys)."""
-    ss, azs, els = cfd._fmt_num(speed), cfd._fmt_num(az), cfd._fmt_num(el)
-    st = {
-        "mirrors": "On", "rims": "Standard", "spoiler": "On",
-        "velocity": ss, "windSpeed": ss,
-        "windDirection": f"az={azs};el={els}",
-        "terrainType": "Open",
-        "buildingConfig": f"{building}_{facade}",
-    }
-    if float_height > 0:
-        st["floatHeight"] = cfd._fmt_num(float_height)
-    return cfd.cache_key(st)
+    """16-char cache key. Built from cfd.app_state_for — the SAME helper
+    run_case.sh and convert_building_cfd use, so the recipe can't drift
+    (asserted in tests against the baked dc799…/a259… keys)."""
+    azs, els = cfd._fmt_num(az), cfd._fmt_num(el)
+    return cfd.cache_key(cfd.app_state_for(
+        speed=speed, wind_direction=f"az={azs};el={els}",
+        building_config=f"{building}_{facade}", float_height=float_height))
 
 
 def case_name(building: str, facade: str, speed: float, az: float, el: float,
@@ -106,12 +100,16 @@ def build_matrix(building: str = "tower", facade: str = "smooth", el: float = 0.
 
 
 def classify(cases: list[Case], cache_dir: Path, min_iters: int = 0):
-    """Split into (to_run, skipped). A case is skipped when its <key>.npz exists
-    AND (min_iters==0 or its sidecar reports >= min_iters iterations)."""
+    """Split into (to_run, skipped). A case is skipped only when BOTH its
+    <key>.npz AND <key>.json sidecar exist — convert writes the npz then the
+    sidecar, so an npz without its sidecar is a kill mid-write and must be
+    re-run, not skipped — AND (min_iters==0 or the sidecar reports >= min_iters
+    iterations)."""
     runs, skipped = [], []
     for c in cases:
-        npz = cache_dir / f"{c.key}.npz"
-        if not npz.exists():
+        complete = (cache_dir / f"{c.key}.npz").exists() and \
+                   (cache_dir / f"{c.key}.json").exists()
+        if not complete:
             runs.append(c)
         elif min_iters > 0 and case_iters(cache_dir, c.key) < min_iters:
             runs.append(c)  # baked but under-converged for this target
@@ -126,9 +124,12 @@ def case_iters(cache_dir: Path, key: str) -> int:
     if not sidecar.exists():
         return 0
     try:
-        d = json.loads(sidecar.read_text()).get("forces", {})
-        return int(d.get("iterations_total", 0))
-    except (ValueError, json.JSONDecodeError, TypeError):
+        data = json.loads(sidecar.read_text())
+        forces = data.get("forces") if isinstance(data, dict) else None
+        if not isinstance(forces, dict):
+            return 0
+        return int(forces.get("iterations_total", 0))
+    except (ValueError, json.JSONDecodeError, TypeError, AttributeError):
         return 0
 
 
@@ -145,6 +146,46 @@ def resolve_mesh(runs: list[Case], cases_root: Path,
     if not runs:
         return None, None
     return cases_root / runs[0].name, runs[0]
+
+
+def mesh_source_ok(mesh_source: Path | None, runs: list[Case],
+                   cases_root: Path) -> str | None:
+    """Validate an explicit --mesh-source before the loop (return an error
+    string, or None if safe). Guards the one-mesh-serves-all reuse: the source
+    must exist, carry a snapped mesh, and must NOT be a case this run is about
+    to rebuild — that case's stale dir is rmtree'd before re-running, which would
+    delete the very polyMesh every later case copies. Bites on supersede:
+    --min-iters puts a low-iter baked case back into `runs` while it is still the
+    mesh source."""
+    if mesh_source is None:
+        return None
+    if not mesh_source.exists():
+        return f"mesh-source {mesh_source} does not exist"
+    subdirs = ("constant",) + tuple(p.name for p in mesh_source.glob("[0-9]*"))
+    if not any((mesh_source / sub / "polyMesh").is_dir() for sub in subdirs):
+        return (f"mesh-source {mesh_source} has no snapped mesh "
+                f"(no constant/polyMesh or <time>/polyMesh)")
+    src = mesh_source.resolve()
+    for c in runs:
+        if (cases_root / c.name).resolve() == src:
+            return (f"mesh-source {mesh_source} is itself a case in this run "
+                    f"({c.name}); rebuilding it would delete the shared mesh "
+                    f"mid-batch — point --mesh-source at a case NOT being re-run, "
+                    f"or drop it to snap a fresh seed")
+    return None
+
+
+def assert_single_mesh(cases: list[Case]) -> None:
+    """Raise ValueError unless every case shares one (building, facade, float
+    height) — the precondition for reusing a single snapped mesh via --mesh-from
+    (a float case on the on-ground mesh would solve without error but write a
+    physically wrong cache entry). build_matrix guarantees this; the check pins
+    it for callers that build Case lists by hand (Phase 5 float showcase)."""
+    sigs = {(c.building, c.facade, c.float_height) for c in cases}
+    if len(sigs) > 1:
+        raise ValueError(
+            f"one snapped mesh per batch; got (building, facade, float_height) = "
+            f"{sorted(sigs)}")
 
 
 # ------------------------------------------------------------------- drivers
@@ -165,7 +206,10 @@ def prepare_case(case_dir: Path, c: Case, iters: int, procs: int) -> int:
 
 
 def run_case(case_dir: Path, cache_dir: Path, mesh_from: Path | None) -> int:
-    cmd = [str(REPO / "scripts" / "run_case.sh"), str(case_dir),
+    # Invoke via `bash <script>`, not by direct exec: run_case.sh is committed
+    # without the exec bit, so a fresh clone's direct-exec path raises
+    # PermissionError — which the `!= 0` return-code checks cannot catch.
+    cmd = ["bash", str(REPO / "scripts" / "run_case.sh"), str(case_dir),
            "--cache-dir", str(cache_dir)]
     if mesh_from is not None:
         cmd += ["--mesh-from", str(mesh_from)]
@@ -220,13 +264,24 @@ def main(argv: list[str] | None = None) -> int:
 
     azs = parse_list(args.azs, float)
     speeds = parse_list(args.speeds, float)
+    if not azs:
+        ap.error(f"--azs parsed to an empty list ({args.azs!r}); e.g. 0,45,90")
+    if not speeds:
+        ap.error(f"--speeds parsed to an empty list ({args.speeds!r}); e.g. 5,10,15")
     cases = build_matrix(args.building, args.facade, args.el, azs, speeds)
+    try:
+        assert_single_mesh(cases)
+    except ValueError as e:
+        ap.error(str(e))
     cache_dir = Path(args.cache_dir).expanduser()
     cases_root = Path(args.cases_root).expanduser()
     state_path = Path(args.state).expanduser()
 
     runs, skipped = classify(cases, cache_dir, args.min_iters)
     mesh_source, seed = resolve_mesh(runs, cases_root, args.mesh_source)
+    err = mesh_source_ok(mesh_source, runs, cases_root)
+    if err:
+        ap.error(err)
 
     print(f"matrix: {len(cases)} cases  (skip {len(skipped)}, run {len(runs)})  "
           f"iters={args.iters}  procs={args.procs}")

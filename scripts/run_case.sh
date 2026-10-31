@@ -189,19 +189,11 @@ speed_s = c._fmt_num(info["speed_mps"])
 az_s = c._fmt_num(info["az_deg"])
 el_s = c._fmt_num(info["el_deg"])
 fh = float(info.get("float_height", 0.0))
-app_state = {
-    "mirrors": "On",
-    "rims": "Standard",
-    "spoiler": "On",
-    "velocity": speed_s,
-    "windSpeed": speed_s,
-    "windDirection": f"az={az_s};el={el_s}",
-    "terrainType": "Open",
-    "buildingConfig": f"{info['building']}_{info['facade']}",
-}
-if fh > 0:  # keeps the on-ground key byte-identical to pre-float runs
-    app_state["floatHeight"] = c._fmt_num(fh)
-key = c.cache_key(app_state)
+# key from the shared helper (same one prebake.py / convert_building_cfd use)
+# so the recipe can't drift between the three call sites.
+key = c.cache_key(c.app_state_for(
+    speed=info["speed_mps"], wind_direction=f"az={az_s};el={el_s}",
+    building_config=f"{info['building']}_{info['facade']}", float_height=fh))
 print(key, az_s, el_s, speed_s, c._fmt_num(fh), *grid["origin"], *grid["spacing"], *grid["dims"])
 EOF
 )
