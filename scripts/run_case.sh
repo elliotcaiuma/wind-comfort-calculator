@@ -10,7 +10,8 @@
 #   2. snappyHexMesh             (skipped with --skip-mesh; --mesh-from copies
 #                                 a previously snapped mesh — valid for the
 #                                 same building, any direction/speed)
-#   3. cell-count guard          (abort above MAX_CELLS)
+#   3. checkMesh                 (cell-count guard; full output -> checkmesh.log,
+#                                 then check_mesh.py -> mesh_quality.json)
 #   4. make_case.py --finalise   (real wall patch names from polyMesh/boundary)
 #   5. decomposePar
 #   6. mpirun -np <procs> simpleFoam -parallel > log.simpleFoam 2>&1
@@ -114,17 +115,22 @@ for t in $(ls -d [0-9]* 2>/dev/null | sort -n); do
     [ -z "$(ls -A "$t" 2>/dev/null)" ] && rm -rf "$t"
 done
 
-# 3. cell-count guard --------------------------------------------------------
-step "mesh guard (max $MAX_CELLS cells)"
+# 3. cell-count guard + mesh quality -----------------------------------------
+step "mesh guard (max $MAX_CELLS cells) + quality"
 # checkMesh prints mesh stats per time dir; the LAST `cells:` line is the
 # newest (snapped) mesh — the one the solver actually runs on. (Summing the
 # "cells of each type" section instead also picked up points/faces lines and
-# repeated sections: 8.49M phantom on a 647k mesh.)
-CELLS="$(bash "$FOAM_ENV" checkMesh 2>&1 | grep -E '^[[:space:]]+cells:' | tail -1 | awk '{print $2}')"
+# repeated sections: 8.49M phantom on a 647k mesh.) Run checkMesh ONCE and keep
+# the full output in checkmesh.log, then reuse it for the mesh-quality block
+# (check_mesh.py) instead of running checkMesh a second time.
+bash "$FOAM_ENV" checkMesh > checkmesh.log 2>&1
+CELLS="$(grep -E '^[[:space:]]+cells:' checkmesh.log | tail -1 | awk '{print $2}')"
 [ -n "$CELLS" ] || { echo "ABORT: could not parse cell count from checkMesh" >&2; exit 3; }
 echo "cells: $CELLS"
 [ "$CELLS" -le "$MAX_CELLS" ] || {
     echo "ABORT: mesh has $CELLS cells (> $MAX_CELLS)" >&2; exit 3; }
+step "check_mesh.py (quality stats -> mesh_quality.json)"
+"$PY" "$REPO/scripts/check_mesh.py" --case "$CASE" --checkmesh-log "$CASE/checkmesh.log"
 
 # 4. finalise wall patches ---------------------------------------------------
 step "make_case.py --finalise"
@@ -211,6 +217,7 @@ CONV_ARGS=(
     --wind-speed "$SPF"
     --building-config "$CFG"
     --forces "$CASE/forces.json"
+    --mesh-quality "$CASE/mesh_quality.json"
     --output-dir "$CACHE_DIR"
 )
 # floating building: distinct cache key via the floatHeight app_state attr

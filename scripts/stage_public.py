@@ -54,6 +54,8 @@ def entry_from_sidecar(path: Path) -> dict:
         entry["floatHeight"] = float(attrs["floatHeight"])
     if "forces" in s:
         entry["forces"] = s["forces"]
+    if "mesh_quality" in s:
+        entry["mesh_quality"] = s["mesh_quality"]
     return entry
 
 

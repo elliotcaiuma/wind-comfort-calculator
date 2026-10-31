@@ -150,3 +150,26 @@ def test_stage_public_malformed_wind_direction_degrades_to_zero(
     c = next(c for c in man["cases"] if c["key"] == key)
     assert c["az"] == 0.0
     assert c["el"] == 0.0
+
+
+def test_stage_public_carries_mesh_quality(cache_dir, _mesh_dir, tmp_path):
+    # a sidecar's mesh_quality block must be carried into the manifest entry
+    key = conv.cache_key({
+        "mirrors": "On", "rims": "Standard", "spoiler": "On", "velocity": "10",
+        "windDirection": "az=270;el=0", "windSpeed": "10",
+        "terrainType": "Open", "buildingConfig": "tower_smooth",
+    })
+    s = json.loads((cache_dir / f"{key}.json").read_text())
+    s["mesh_quality"] = {"cells": 506009, "max_skewness": 0.705893, "mesh_ok": True}
+    (cache_dir / f"{key}.json").write_text(json.dumps(s))
+    out = tmp_path / "public"
+    assert sp.main([
+        "--cache-dir", str(cache_dir),
+        "--mesh-dir", str(_mesh_dir),
+        "--out", str(out),
+    ]) == 0
+    man = json.loads((out / "cache" / "manifest.json").read_text())
+    c = next(c for c in man["cases"] if c["key"] == key)
+    assert c["mesh_quality"] == {
+        "cells": 506009, "max_skewness": 0.705893, "mesh_ok": True
+    }

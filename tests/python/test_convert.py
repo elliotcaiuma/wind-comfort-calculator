@@ -108,6 +108,36 @@ def test_openfoam_roundtrip(tmp_path):
     assert "created" in side and len(side["requested_outputs"]) == 3
 
 
+def test_mesh_quality_merged_into_sidecar(tmp_path):
+    # --mesh-quality merges the block into the sidecar (mirrors --forces) and
+    # does NOT change the cache key (it's a sidecar block, not an app_state attr)
+    make_grid(tmp_path)
+    mq = tmp_path / "mesh_quality.json"
+    mq.write_text(json.dumps(
+        {"cells": 506009, "max_skewness": 0.705893, "mesh_ok": True}
+    ))
+    run_conv(
+        "--input-format", "openfoam",
+        "--u-csv", str(tmp_path / "u.csv"),
+        "--p-csv", str(tmp_path / "p.csv"),
+        "--origin", "0", "0", "0",
+        "--spacing", "1", "1", "1",
+        "--extent", "4", "3", "2",
+        "--wind-direction", "az=270;el=0",
+        "--wind-speed", "10",
+        "--building-config", "tower_smooth",
+        "--mesh-quality", str(mq),
+        "--output-dir", str(tmp_path / "cache"),
+    )
+    # key unchanged: still the on-ground tower golden key
+    side_path = tmp_path / "cache" / "dc799526c5707992.json"
+    assert side_path.exists()
+    side = json.loads(side_path.read_text())
+    assert side["mesh_quality"] == {
+        "cells": 506009, "max_skewness": 0.705893, "mesh_ok": True
+    }
+
+
 def test_out_of_bounds_rejected(tmp_path):
     make_grid(tmp_path)
     r = subprocess.run(

@@ -8,7 +8,7 @@ disk: RTWT `scripts/convert_cube_cfd.py` + the surviving cache examples.
 Cache contract (do not change without updating CLAUDE.md):
   <key>.npz   float32: velocity (N,3), pressure (N,), velocity_magnitude (N,),
               int32:   EXTENT_MIN (3,), EXTENT_MAX (3,)   [IJK index space]
-  <key>.json  {prim_path, requested_outputs, app_state, created, grid, forces?}
+  <key>.json  {prim_path, requested_outputs, app_state, created, grid, forces?, mesh_quality?}
   <key>_cp.ply  (optional) same geometry as the surface PLY + float rgb
               vertex colors from the RdBu Cp colormap
 
@@ -32,6 +32,7 @@ Usage (OpenFOAM-sampled CSVs):
       --wind-direction "az=270;el=0" --wind-speed 10 \
       --terrain Open --building-config tower_smooth \
       [--forces case/forces.json] \
+      [--mesh-quality case/mesh_quality.json] \
       [--surface-ply data/building_meshes/tower_smooth.ply \
        --cp-ply data/building_cache/<key>_cp.ply \
        --surface-p-csv case/postProcessing/sample/0/bldg_surf_p.csv] \
@@ -353,6 +354,8 @@ def main(argv=None) -> int:
                          "cache key distinct from the on-ground case.")
     ap.add_argument("--rho", type=float, default=RHO_DEFAULT)
     ap.add_argument("--forces", type=Path, help="forces.json to merge into the sidecar")
+    ap.add_argument("--mesh-quality", type=Path,
+                    help="mesh_quality.json (from check_mesh.py) to merge into the sidecar")
     ap.add_argument("--surface-ply", type=Path)
     ap.add_argument("--cp-ply", type=Path)
     ap.add_argument("--surface-p-csv", type=Path)
@@ -420,6 +423,8 @@ def main(argv=None) -> int:
     }
     if args.forces:
         sidecar["forces"] = json.loads(args.forces.read_text())
+    if args.mesh_quality:
+        sidecar["mesh_quality"] = json.loads(args.mesh_quality.read_text())
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     npz_path = args.output_dir / f"{key}.npz"
