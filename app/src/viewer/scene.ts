@@ -36,7 +36,7 @@ export function createScene(container: HTMLElement): SceneHandles {
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 25, 0); // tower mid-height
-  controls.maxPolarAngle = Math.PI / 2 - 0.02; // stay above the ground
+  controls.maxPolarAngle = Math.PI; // allow orbiting below the horizon (θ > 90°)
   controls.update();
 
   // ground at three-y = 0 (foam z = 0)

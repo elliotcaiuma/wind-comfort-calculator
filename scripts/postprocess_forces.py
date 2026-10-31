@@ -304,8 +304,6 @@ def main(argv: list[str] | None = None) -> int:
         "Aref_m2": aref,
         "lRef_m": info["lRef_m"],
         "CofR": info["CofR"],
-        "theta_deg": info["az_deg"],
-        "phi_deg": info["el_deg"],
         "dragDir": list(d),
         "liftDir": list(lift),
         "sideDir": list(side),

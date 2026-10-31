@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
-import {
-  buildAxisGizmo,
-  formatSphericalReadout,
-  gizmoLocalPosition,
-} from "../src/viewer/axisGizmo";
+import { buildAxisGizmo, gizmoLocalPosition } from "../src/viewer/axisGizmo";
 
 describe("gizmoLocalPosition (camera-space corner placement)", () => {
   const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 3000); // aspect 1
@@ -39,16 +35,5 @@ describe("buildAxisGizmo (headless: 3 axis lines, labels skipped w/o DOM)", () =
   it("has exactly 3 line children when no DOM is available", () => {
     expect(buildAxisGizmo().children).toHaveLength(3);
     expect(buildAxisGizmo(false).children).toHaveLength(3);
-  });
-});
-
-describe("formatSphericalReadout", () => {
-  it("formats az/el as whole degrees and r in metres", () => {
-    expect(
-      formatSphericalReadout({ r: 210, azimuthDeg: 45.4, elevationDeg: 20.6 })
-    ).toBe("az 45°  el 21°  r 210 m");
-    expect(
-      formatSphericalReadout({ r: 12.4, azimuthDeg: -90, elevationDeg: 0 })
-    ).toBe("az -90°  el 0°  r 12 m");
   });
 });

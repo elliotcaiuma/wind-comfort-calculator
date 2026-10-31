@@ -48,8 +48,6 @@ export interface ForcesInfo {
   Aref_m2: number;
   lRef_m: number;
   CofR: Vec3;
-  theta_deg: number;
-  phi_deg: number;
   dragDir: Vec3;
   liftDir: Vec3;
   sideDir: Vec3;

@@ -37,10 +37,9 @@ import { attachProbe, type ProbeHandles } from "./viewer/probe";
 import { buildForceArrows } from "./viewer/forceArrows";
 import {
   buildAxisGizmo,
-  formatSphericalReadout,
   gizmoLocalPosition,
 } from "./viewer/axisGizmo";
-import { cameraSpherical } from "./viewer/cameraSpherical";
+import { formatReadout, type CoordMode } from "./viewer/cameraSpherical";
 import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
 import { createScene } from "./viewer/scene";
 import { sliceField } from "./viewer/slice";
@@ -90,7 +89,7 @@ async function main(): Promise<void> {
   legendEl.style.display = "none";
   viewport.appendChild(legendEl);
 
-  // axes/direction gizmo (bottom-left): camera-parented triad + spherical readout
+  // axes/direction gizmo (bottom-left): camera-parented triad + camera readout
   const gizmo = buildAxisGizmo();
   handles.camera.add(gizmo);
   handles.scene.add(handles.camera); // required for camera-parented children
@@ -98,17 +97,46 @@ async function main(): Promise<void> {
   gizmoReadout.className = "gizmo-readout";
   viewport.appendChild(gizmoReadout);
 
+  // coordinate readout mode (Cartesian / Spherical) + its dropdown. The dropdown
+  // lives in the metrics aside, below the metrics sections, and is re-appended
+  // after each render so it survives case reloads (appendChild moves the element).
+  let coordMode: CoordMode = "spherical";
+  const coordControl = document.createElement("div");
+  coordControl.className = "coord-control";
+  const coordLabel = document.createElement("span");
+  coordLabel.className = "coord-label";
+  coordLabel.textContent = "Coordinates";
+  const coordSelect = document.createElement("select");
+  for (const [val, lab] of [
+    ["spherical", "Spherical"],
+    ["cartesian", "Cartesian"],
+  ] as const) {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = lab;
+    coordSelect.appendChild(o);
+  }
+  coordSelect.value = coordMode;
+  coordSelect.addEventListener("change", () => {
+    coordMode = coordSelect.value as CoordMode;
+  });
+  coordControl.append(coordLabel, coordSelect);
+  metricsEl?.appendChild(coordControl);
+
   // click-to-probe readout (tooltip; hidden until the first successful probe)
   const probeEl = document.createElement("div");
   probeEl.className = "probe-readout";
   probeEl.style.display = "none";
   viewport.appendChild(probeEl);
   handles.onFrame = () => {
-    // recompute the corner each frame so it stays pinned across resizes
+    // recompute the corner each frame so it stays pinned across resizes, and
+    // counter-rotate the camera-parented triad so it tracks WORLD axes (not the
+    // screen): worldQuaternion = camera.quaternion · gizmo.quaternion = identity.
     gizmo.position.copy(gizmoLocalPosition(handles.camera, -0.78, -0.78, 20));
+    gizmo.quaternion.copy(handles.camera.quaternion).invert();
     const pos = handles.camera.position.toArray() as Vec3;
     const tgt = handles.controls.target.toArray() as Vec3;
-    gizmoReadout.textContent = formatSphericalReadout(cameraSpherical(pos, tgt));
+    gizmoReadout.textContent = formatReadout(coordMode, pos, tgt);
   };
 
   // per-case scene objects
@@ -411,6 +439,9 @@ async function main(): Promise<void> {
         ];
         const cp = facadeCpStats(npz.pressure, x, y, z, entry.grid, bBbox, uInf);
         renderMetricsPanel(metricsEl, computeMetrics(entry, ped, cp));
+        // keep the coordinates dropdown below the metrics sections (survives the
+        // innerHTML wipe above — appendChild re-mounts the same live element)
+        metricsEl.appendChild(coordControl);
       }
 
       setStatus(

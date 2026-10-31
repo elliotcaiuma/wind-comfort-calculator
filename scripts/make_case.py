@@ -499,8 +499,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--building")
     ap.add_argument("--facade")
     ap.add_argument("--speed", type=float, help="freestream speed, m/s")
-    ap.add_argument("--az", type=float, help="azimuth theta, deg (flow blows toward)")
-    ap.add_argument("--el", type=float, default=0.0, help="elevation phi, deg (+ up)")
+    ap.add_argument("--az", type=float, help="azimuth, deg (flow blows toward)")
+    ap.add_argument("--el", type=float, default=0.0, help="elevation, deg (+ up)")
     ap.add_argument("--float", type=float, default=0.0,
                     help="building base height above the ground plane, m "
                          "(0 = on the ground; >0 = floating: solid raised +z, "

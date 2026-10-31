@@ -25,3 +25,44 @@ export function cameraSpherical(pos: Vec3, target: Vec3): Spherical {
   const azimuthDeg = (Math.atan2(dz, dx) * 180) / Math.PI;
   return { r, azimuthDeg, elevationDeg };
 }
+
+/** Physics polar convention for the same camera position: θ = polar angle from
+ *  the up axis (+y in three.js), φ = azimuth in the horizontal (x-z) plane,
+ *  r = radius. This is the spherical readout the HUD shows (replaces az/el). */
+export interface Polar {
+  /** distance from target to camera (m) */
+  r: number;
+  /** polar angle from the up axis: 0 = straight above, 90 = horizontal, degrees */
+  thetaDeg: number;
+  /** azimuth in the horizontal plane; degrees, -180..180 */
+  phiDeg: number;
+}
+
+/** Polar (θ/φ/r) position of `pos` around `target`, reusing `cameraSpherical`:
+ *  θ = 90° − elevation, φ = azimuth. */
+export function cameraPolar(pos: Vec3, target: Vec3): Polar {
+  const s = cameraSpherical(pos, target);
+  return { r: s.r, thetaDeg: 90 - s.elevationDeg, phiDeg: s.azimuthDeg };
+}
+
+/** Readout text for a polar camera position: "θ 45°  φ 135°  r 210 m". */
+export function formatPolarReadout(p: Polar): string {
+  return `θ ${Math.round(p.thetaDeg)}°  φ ${Math.round(p.phiDeg)}°  r ${p.r.toFixed(0)} m`;
+}
+
+/** Readout text for the camera position as a Cartesian offset from the target. */
+export function formatCartesianReadout(pos: Vec3, target: Vec3): string {
+  const dx = pos[0]! - target[0]!;
+  const dy = pos[1]! - target[1]!;
+  const dz = pos[2]! - target[2]!;
+  return `x ${dx.toFixed(0)} m  y ${dy.toFixed(0)} m  z ${dz.toFixed(0)} m`;
+}
+
+export type CoordMode = "cartesian" | "spherical";
+
+/** Dispatch the camera-position readout for the selected coordinate mode. */
+export function formatReadout(mode: CoordMode, pos: Vec3, target: Vec3): string {
+  return mode === "cartesian"
+    ? formatCartesianReadout(pos, target)
+    : formatPolarReadout(cameraPolar(pos, target));
+}

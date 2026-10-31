@@ -36,8 +36,6 @@ const tower: ForcesInfo = {
   Aref_m2: 1500.0,
   lRef_m: 50.0,
   CofR: [0, 0, 25],
-  theta_deg: 270.0,
-  phi_deg: 0.0,
   dragDir: [0, -1, 0],
   liftDir: [0, 0, 1],
   sideDir: [-1, 0, 0],

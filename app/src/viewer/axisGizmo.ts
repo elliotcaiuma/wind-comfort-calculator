@@ -1,11 +1,11 @@
-// Axis / direction gizmo (Phase 1.5 A.3): a small view-aligned XYZ triad
-// parented to the camera (so it always shows the world axes as seen from the
-// current view), plus a DOM readout of the camera's spherical position. The
-// spherical MATH (cameraSpherical) and the readout/offset helpers are pure and
-// unit-tested; the three.js/DOM builders are thin and fact-checked on :5174.
+// Axis / direction gizmo (Phase 1.5 A.3): a small XYZ triad parented to the
+// camera. `main.ts` counter-rotates it each frame (gizmo.quaternion =
+// camera.quaternion⁻¹) so its axes track the WORLD axes as the view orbits —
+// not the screen. The camera-position readout math/formatting lives in
+// cameraSpherical.ts; the gizmoLocalPosition/offset helpers here are pure and
+// unit-tested, the three.js/DOM builders thin and fact-checked on :5174.
 
 import * as THREE from "three";
-import type { Spherical } from "./cameraSpherical";
 
 const RADIUS = 1.0;
 const LABEL_OFFSET = 1.5;
@@ -76,11 +76,4 @@ export function buildAxisGizmo(showLabels = true): THREE.Group {
     add([0, 0, LABEL_OFFSET], "Z", COLORS.z);
   }
   return g;
-}
-
-/** Pure: the bottom-left readout text for a camera spherical position. */
-export function formatSphericalReadout(s: Spherical): string {
-  const a = Math.round(s.azimuthDeg);
-  const e = Math.round(s.elevationDeg);
-  return `az ${a}°  el ${e}°  r ${s.r.toFixed(0)} m`;
 }

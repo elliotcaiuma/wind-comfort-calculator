@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { cameraSpherical } from "../src/viewer/cameraSpherical";
+import {
+  cameraPolar,
+  cameraSpherical,
+  formatCartesianReadout,
+  formatPolarReadout,
+  formatReadout,
+} from "../src/viewer/cameraSpherical";
 
 const near = (a: number, b: number) => expect(a).toBeCloseTo(b, 10);
 
@@ -46,5 +52,48 @@ describe("cameraSpherical (three.js coords: x right, y up, z toward viewer)", ()
       azimuthDeg: 0,
       elevationDeg: 0,
     });
+  });
+});
+
+describe("cameraPolar (θ from up, φ azimuth, r radius)", () => {
+  it("θ = 90° − elevation and φ = azimuth", () => {
+    const p = cameraPolar([10, 10, 0], [0, 0, 0]); // 45° up over +x
+    near(p.r, 10 * Math.SQRT2);
+    near(p.thetaDeg, 45); // 90 - 45
+    near(p.phiDeg, 0); // along +x
+  });
+
+  it("straight above -> θ 0, horizontal -> θ 90", () => {
+    near(cameraPolar([0, 10, 0], [0, 0, 0]).thetaDeg, 0);
+    near(cameraPolar([10, 0, 0], [0, 0, 0]).thetaDeg, 90);
+  });
+
+  it("returns zeros when pos === target", () => {
+    expect(cameraPolar([3, 3, 3], [3, 3, 3])).toEqual({
+      r: 0,
+      thetaDeg: 90,
+      phiDeg: 0,
+    });
+  });
+});
+
+describe("formatPolarReadout / formatCartesianReadout / formatReadout", () => {
+  it("formats polar as whole degrees and r in metres", () => {
+    expect(
+      formatPolarReadout({ r: 210, thetaDeg: 45.4, phiDeg: -90.4 })
+    ).toBe("θ 45°  φ -90°  r 210 m");
+  });
+
+  it("formats cartesian as the offset from the target in metres", () => {
+    expect(formatCartesianReadout([150, 65, 150], [0, 25, 0])).toBe(
+      "x 150 m  y 40 m  z 150 m"
+    );
+  });
+
+  it("formatReadout dispatches on the mode", () => {
+    const pos: [number, number, number] = [10, 10, 0];
+    const tgt: [number, number, number] = [0, 0, 0];
+    expect(formatReadout("cartesian", pos, tgt)).toBe("x 10 m  y 10 m  z 0 m");
+    expect(formatReadout("spherical", pos, tgt)).toBe("θ 45°  φ 0°  r 14 m");
   });
 });
