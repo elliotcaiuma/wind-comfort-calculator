@@ -1,6 +1,7 @@
 # Phase 2 — Pre-bake the tower matrix + grouped selector
 
-Status: **planned (2026-10-31), not started.**
+Status: **in progress (2026-10-31).** P2.0 ✅ `5c89f7e` · P2.1 ✅ `2ccc537` · P2.2 ✅ pilot
+done (results + re-plan in §7/§11). Next: P2.3 full 500-iter batch.
 Follows the repo standing rules: one commit per step, fact-check each step, cases on
 ext4 `~/wind-comfort/cases/`, viewer on :5174 (never 5173), OpenFOAM via
 `scripts/foam_env.sh`.
@@ -125,11 +126,16 @@ re-stage. Final quality pass.
 Results-first README draft + one screenshot + a 10-second viewer GIF (feeds LinkedIn
 post #1/#3). May fold into Phase 4 (deploy/launch) if time is short.
 
-## 7. Compute estimate (refined by P2.2)
+## 7. Compute estimate (measured in P2.2)
 
-Tower ~1.5 M cells, 16 procs. Rough: **~10–15 min/run @ 500 iters** → first pass
-~4–6 h; **~30–45 min/run @ 1500 iters** → supersede ~12–18 h (unattended, resume-safe).
-With mesh reuse (P2.0-A) snappy runs once, not per-azimuth.
+**Measured (pilot, 3 cases, 16 procs, 1.303 M cells):** seed (incl. 92.5 s snappy)
+~20 min; mesh-reuse cases **~15 min each** @ 500 iters. Peak RAM: 7 GB stayed free
+(solve added ~3 GB) — 16 procs is comfortable; no drop to 12 needed.
+- **P2.3 first pass:** 20 new cases (4 of 24 already baked: dc799 az270@10 + pilot
+  az0/90/180@10), reusing the pilot mesh via `--mesh-source` → **~5 h**, ~30 GB disk
+  (1.5 GB/case; 109 GB free on the cases fs — no cleanup needed).
+- **P2.5 supersede:** ~45 min/case @ 1500 iters (≈3× the 500-iter solve) → ~12–13 h for
+  the 23 cases under 1500 (dc799 stays at 3000). Unattended, resume-safe.
 
 ## 8. Risks
 
@@ -156,3 +162,34 @@ With mesh reuse (P2.0-A) snappy runs once, not per-azimuth.
 
 lowrise + block + facades (→ 216/648 runs), el ±45° (3D direction), float showcase
 cases, live-upload server (Phase 3), cloud deploy + launch post (Phase 4).
+
+## 11. Progress log
+
+- **P2.0 ✅ `5c89f7e`** — `make_case.py::wake_box` made direction-independent (symmetric
+  building box + WAKE_MARGIN, clamped to domain); unit-test asserts invariance across all
+  24 (θ,φ). Generated snappyHexMeshDict WAKE tokens byte-identical for az 0 vs 90.
+- **P2.1 ✅ `2ccc537`** — `scripts/prebake.py` batch driver (24-case matrix, skip-by-key
+  resume, inline-seed + `--mesh-source` mesh reuse, `data/prebake_state.json`, 9 headless
+  tests; 74 py total).
+- **P2.2 ✅ (pilot, 2026-10-31)** — 3 cases (az 0/90/180 @ 10 m/s, 500 iters) on one
+  shared **1,303,064-cell** mesh (P2.0 fix confirmed end-to-end; "Finished meshing
+  without any errors", snappy 92.5 s). Results:
+
+  | az | key | Cd | Aref | Fd | cd_drift |
+  |----|-----|-----|------|-----|----------|
+  | 0   | `44473258ba170b25` | 1.397 | 1000 (narrow) | 85.6 kN | 0.43 |
+  | 90  | `266884ad2e4345e7` | 1.577 | 1500 (wide)   | 144.9 kN | 0.70 |
+  | 180 | `eceaea2992ffed92` | 1.400 | 1000 (narrow) | 85.8 kN | 0.43 |
+
+  Direction parameterization **validated**: az 0 vs 180 (opposite dirs, same narrow face)
+  agree to 0.2%; az 90's higher Cd is the wider face (Fd ∝ Cd·Aref matches to <1%). Force
+  frames + Aref correct per azimuth. **Note:** az 90 Cd 1.577 sits marginally above the
+  0.9–1.5 sanity gate — expected (wide face + only 500 unconverged iters, cd_drift 0.70);
+  the **P2.5 1500-iter supersede is the authoritative gate check**. Timings: seed ~20 min,
+  reuse ~15 min, 3-case total ~50 min; peak RAM 7 GB free. Disk: 1.5 GB/case → 20 new
+  cases ≈ 30 GB (109 GB free) → **no case-dir cleanup needed**.
+  - **Known minor inconsistency:** dc799 (az270@10) stays on its original
+    direction-specific mesh (1.51 M cells, 3000 iters); the other 23 use the new
+    symmetric mesh (1.30 M). The per-case cells readout reflects each sidecar, so az270
+    will show 1.51 M. Fine for the demo; re-bake az270 on the symmetric mesh in a later
+    pass if uniformity is wanted.
