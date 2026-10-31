@@ -5,7 +5,15 @@
 // themselves are covered by displayConfig's unit tests; this module is the thin
 // DOM layer (fact-checked on :5174).
 
-import type { GroundFloatMode } from "../data/cases";
+import {
+  caseMode,
+  distinctValues,
+  filterCases,
+  findCaseFor,
+  type CaseEntry,
+  type GroundFloatMode,
+  type GroupedSelection,
+} from "../data/cases";
 import {
   defaultDisplayState,
   setFlow,
@@ -37,13 +45,6 @@ export interface ControlsHandlers {
   onSlice: (s: SliceChange) => void;
   /** a flow sub-control (plane/density/vector size) changed */
   onFlow: (f: FlowChange) => void;
-  /** the Ground/Float placement was switched (load the paired case) */
-  onGroundFloat: (mode: GroundFloatMode) => void;
-}
-
-export interface CaseOption {
-  key: string;
-  label: string;
 }
 
 export interface Controls {
@@ -53,19 +54,14 @@ export interface Controls {
   slice: () => SliceChange;
   /** the current flow sub-control values (plane/density/vector size; live) */
   flow: () => FlowChange;
-  /** populate the case picker */
-  setCases: (cases: CaseOption[]) => void;
+  /** populate the grouped case selector (building/facade/speed/az/placement) */
+  setCases: (cases: CaseEntry[]) => void;
+  /** reflect the loaded case's selection in the grouped selector (no emit) */
+  setCurrentCase: (sel: GroupedSelection) => void;
   /** enable/disable the force-arrows control for the loaded case */
   setForcesAvailable: (ok: boolean) => void;
   /** scale the slice position slider to the current axis's domain (value = centre) */
   setSliceDomain: (min: number, max: number, step: number, value: number) => void;
-  /** reflect the loaded case's placement: check the active radio, enable the
-   *  option only for a mode that has a cached case (else disabled) */
-  setGroundFloat: (
-    active: GroundFloatMode,
-    groundAvailable: boolean,
-    floatAvailable: boolean
-  ) => void;
   /** mirror `s` into the DOM (call after an external state change) */
   sync: (s: DisplayState) => void;
 }
@@ -90,9 +86,9 @@ export function buildControls(
       slice: () => noSlice,
       flow: () => defaultFlow(),
       setCases: () => {},
+      setCurrentCase: () => {},
       setForcesAvailable: () => {},
       setSliceDomain: () => {},
-      setGroundFloat: () => {},
       sync: () => {},
     };
   }
@@ -100,11 +96,103 @@ export function buildControls(
   let state = defaultDisplayState();
   const emit = (changed: DisplayChange) => handlers.onDisplay(state, changed);
 
-  // ---- case picker ----
-  const select = document.createElement("select");
-  select.title = "pre-baked case";
-  select.addEventListener("change", () => handlers.onCaseSelect(select.value));
-  container.appendChild(select);
+  // ---- grouped case selector: building → facade → speed → az → placement ----
+  // Each level lists only values that have a cached case for the levels above
+  // it (data layer: filterCases + distinctValues), so the full selection always
+  // resolves to a baked case. Changing a level clamps the levels below it to the
+  // first available value, then resolves. Thin DOM layer — fact-checked, not
+  // unit-tested (the data primitives carry the unit tests in cases.test.ts).
+  let cases: CaseEntry[] = [];
+  const sel: GroupedSelection = {
+    building: "",
+    facade: "",
+    speed: 0,
+    az: 0,
+    el: 0,
+    mode: "ground",
+  };
+  // keep the current value if still offered, else the first option
+  const firstOr = <T,>(arr: T[], cur: T): T =>
+    arr.includes(cur) ? cur : (arr[0] as T);
+
+  const mkSel = (title: string): HTMLSelectElement => {
+    const s = document.createElement("select");
+    s.title = title;
+    container.appendChild(s);
+    return s;
+  };
+  const bldgSel = mkSel("building");
+  const facadeSel = mkSel("facade");
+  const speedSel = mkSel("speed");
+  const azSel = mkSel("azimuth (wind blows toward)");
+  const placeSel = mkSel("placement (ground / float)");
+
+  // option lists for the current parent selection, in dependency order
+  const bldgs = () => distinctValues(cases, (c) => c.building);
+  const facs = () =>
+    distinctValues(filterCases(cases, { building: sel.building }), (c) => c.facade);
+  const spds = () =>
+    distinctValues(
+      filterCases(cases, { building: sel.building, facade: sel.facade }),
+      (c) => c.speed
+    );
+  const azs = () =>
+    distinctValues(
+      filterCases(cases, { building: sel.building, facade: sel.facade, speed: sel.speed }),
+      (c) => c.az
+    );
+  const mdes = () =>
+    distinctValues(
+      filterCases(cases, {
+        building: sel.building,
+        facade: sel.facade,
+        speed: sel.speed,
+        az: sel.az,
+      }),
+      (c) => caseMode(c)
+    );
+
+  function fill(el: HTMLSelectElement, entries: [string, string][], current: string): void {
+    el.replaceChildren();
+    for (const [value, label] of entries) {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = label;
+      el.appendChild(o);
+    }
+    el.value = current; // falls back to the first option if `current` is absent
+  }
+
+  // re-derive every level from the top, clamping the stored selection to what's
+  // available (first valid option if the current value is no longer offered)
+  function populate(): void {
+    sel.building = firstOr(bldgs(), sel.building);
+    fill(bldgSel, bldgs().map((b) => [b, b]), sel.building);
+    sel.facade = firstOr(facs(), sel.facade);
+    fill(facadeSel, facs().map((f) => [f, f]), sel.facade);
+    sel.speed = firstOr(spds(), sel.speed);
+    fill(speedSel, spds().map((s) => [String(s), `${s} m/s`]), String(sel.speed));
+    sel.az = firstOr(azs(), sel.az);
+    fill(azSel, azs().map((a) => [String(a), `${a}°`]), String(sel.az));
+    sel.mode = firstOr(mdes(), sel.mode);
+    fill(placeSel, mdes().map((m) => [m, m === "ground" ? "Ground" : "Float"]), sel.mode);
+  }
+
+  function resolve(): void {
+    const c = findCaseFor(cases, sel);
+    if (c) handlers.onCaseSelect(c.key);
+  }
+
+  const onLevelChange = (apply: () => void) => () => {
+    apply();
+    populate();
+    resolve();
+  };
+  bldgSel.addEventListener("change", onLevelChange(() => (sel.building = bldgSel.value)));
+  facadeSel.addEventListener("change", onLevelChange(() => (sel.facade = facadeSel.value)));
+  speedSel.addEventListener("change", onLevelChange(() => (sel.speed = Number(speedSel.value))));
+  azSel.addEventListener("change", onLevelChange(() => (sel.az = Number(azSel.value))));
+  placeSel.addEventListener("change", onLevelChange(() => (sel.mode = placeSel.value as GroundFloatMode)));
 
   // ---- Display menu ----
   const details = document.createElement("details");
@@ -209,40 +297,6 @@ export function buildControls(
   }
   syncFlowOptions();
 
-  // Ground / Float: switch between the on-ground and floating case for the same
-  // (building, facade, speed, az, el). Each radio is enabled only when that
-  // placement has a cached case — setGroundFloat does that per loaded case.
-  const gfRow = document.createElement("div");
-  gfRow.className = "display-row";
-  const gfLabel = document.createElement("span");
-  gfLabel.className = "display-rowlabel";
-  gfLabel.textContent = "Placement";
-  const gfWrap = document.createElement("span");
-  gfWrap.className = "radio-group";
-  gfRow.append(gfLabel, gfWrap);
-  const gfInputs = {} as Record<GroundFloatMode, HTMLInputElement>;
-  for (const [mode, label] of [
-    ["ground", "Ground"],
-    ["float", "Float"],
-  ] as const) {
-    const id = `gf-${mode}`;
-    const r = document.createElement("input");
-    r.type = "radio";
-    r.name = "placement";
-    r.id = id;
-    r.value = mode;
-    r.disabled = true; // setGroundFloat enables the cached options per case
-    r.addEventListener("change", () => {
-      if (r.checked) handlers.onGroundFloat(mode);
-    });
-    const l = document.createElement("label");
-    l.htmlFor = id;
-    l.textContent = label;
-    gfWrap.append(r, " ", l, "  ");
-    gfInputs[mode] = r;
-  }
-  panel.appendChild(gfRow);
-
   // overlay checkboxes
   const overlayInputs = new Map<OverlayKey, HTMLInputElement>();
   const overlayRow = document.createElement("div");
@@ -337,14 +391,27 @@ export function buildControls(
     state: () => state,
     slice: readSlice,
     flow: readFlow,
-    setCases: (cases) => {
-      select.replaceChildren();
-      for (const c of cases) {
-        const o = document.createElement("option");
-        o.value = c.key;
-        o.textContent = c.label;
-        select.appendChild(o);
+    setCases: (list) => {
+      cases = list;
+      if (cases.length) {
+        const f = cases[0]!;
+        sel.building = f.building;
+        sel.facade = f.facade;
+        sel.speed = f.speed;
+        sel.az = f.az;
+        sel.el = f.el;
+        sel.mode = caseMode(f);
       }
+      populate();
+    },
+    setCurrentCase: (s) => {
+      sel.building = s.building;
+      sel.facade = s.facade;
+      sel.speed = s.speed;
+      sel.az = s.az;
+      sel.el = s.el ?? 0;
+      sel.mode = s.mode;
+      populate();
     },
     setForcesAvailable: (ok) => {
       const cb = overlayInputs.get("forceArrows");
@@ -355,12 +422,6 @@ export function buildControls(
       posSlider.max = String(max);
       posSlider.step = String(step);
       posSlider.value = String(value);
-    },
-    setGroundFloat: (active, groundAvailable, floatAvailable) => {
-      gfInputs.ground.checked = active === "ground";
-      gfInputs.float.checked = active === "float";
-      gfInputs.ground.disabled = !groundAvailable;
-      gfInputs.float.disabled = !floatAvailable;
     },
     sync: (s) => {
       state = s;

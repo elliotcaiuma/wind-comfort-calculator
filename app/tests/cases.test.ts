@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   caseFromSidecar,
   caseMode,
+  distinctValues,
+  filterCases,
   findCase,
+  findCaseFor,
   findModeKey,
   parseManifest,
   type CaseEntry,
@@ -250,5 +253,112 @@ describe("caseMode / findModeKey (ground ↔ float pairing)", () => {
     // ground → itself (the tower ground key), never the block key
     expect(findModeKey(man, tower, "ground")).toBe("ground_key");
     expect(findModeKey(man, tower, "float")).toBe("float_key");
+  });
+});
+
+describe("grouped selector data layer (P2.4)", () => {
+  const grid = SIDECAR.grid;
+  const mk = (over: Partial<CaseEntry>): CaseEntry =>
+    ({
+      key: "k",
+      building: "tower",
+      facade: "smooth",
+      speed: 10,
+      az: 0,
+      el: 0,
+      grid,
+      ...over,
+    }) as CaseEntry;
+
+  // a small matrix: tower_smooth at 3 speeds x 2 az, a float partner at az 90,
+  // and a different building — enough to exercise every cascade level
+  const cases: CaseEntry[] = [
+    mk({ key: "t_5_0", speed: 5, az: 0 }),
+    mk({ key: "t_10_0", speed: 10, az: 0 }),
+    mk({ key: "t_15_0", speed: 15, az: 0 }),
+    mk({ key: "t_10_90", speed: 10, az: 90 }),
+    mk({ key: "t_10_90_float", speed: 10, az: 90, floatHeight: 15 }),
+    mk({ key: "b_10_0", building: "block", speed: 10, az: 0 }),
+  ];
+
+  it("distinctValues: dedup + ascending (numeric and string)", () => {
+    expect(distinctValues(cases, (c) => c.speed)).toEqual([5, 10, 15]);
+    expect(distinctValues(cases, (c) => c.az)).toEqual([0, 90]);
+    expect(distinctValues(cases, (c) => c.building)).toEqual(["block", "tower"]);
+    expect(distinctValues(cases, (c) => c.facade)).toEqual(["smooth"]);
+  });
+
+  it("filterCases: unset fields match all, set fields constrain", () => {
+    expect(filterCases(cases, {})).toHaveLength(cases.length);
+    expect(
+      filterCases(cases, { building: "tower" }).map((c) => c.key)
+    ).toEqual(["t_5_0", "t_10_0", "t_15_0", "t_10_90", "t_10_90_float"]);
+    expect(
+      filterCases(cases, {
+        building: "tower",
+        facade: "smooth",
+        speed: 10,
+      }).map((c) => c.key)
+    ).toEqual(["t_10_0", "t_10_90", "t_10_90_float"]);
+    expect(
+      filterCases(cases, {
+        building: "tower",
+        facade: "smooth",
+        speed: 10,
+        az: 90,
+      }).map((c) => c.key)
+    ).toEqual(["t_10_90", "t_10_90_float"]);
+    expect(
+      filterCases(cases, {
+        building: "tower",
+        facade: "smooth",
+        speed: 10,
+        az: 90,
+        mode: "float",
+      }).map((c) => c.key)
+    ).toEqual(["t_10_90_float"]);
+  });
+
+  it("findCaseFor: resolves the full selection incl. placement mode", () => {
+    expect(
+      findCaseFor(cases, {
+        building: "tower",
+        facade: "smooth",
+        speed: 10,
+        az: 0,
+        mode: "ground",
+      })?.key
+    ).toBe("t_10_0");
+    expect(
+      findCaseFor(cases, {
+        building: "tower",
+        facade: "smooth",
+        speed: 10,
+        az: 90,
+        mode: "float",
+      })?.key
+    ).toBe("t_10_90_float");
+    // az 0 has a ground case but no float case -> undefined
+    expect(
+      findCaseFor(cases, {
+        building: "tower",
+        facade: "smooth",
+        speed: 10,
+        az: 0,
+        mode: "float",
+      })
+    ).toBeUndefined();
+  });
+
+  it("findCaseFor never crosses into another building", () => {
+    expect(
+      findCaseFor(cases, {
+        building: "block",
+        facade: "smooth",
+        speed: 10,
+        az: 0,
+        mode: "ground",
+      })?.key
+    ).toBe("b_10_0");
   });
 });

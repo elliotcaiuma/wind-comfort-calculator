@@ -4,12 +4,7 @@
 // state to the scene (show/hide + slice build) is inlined here, since it needs
 // the per-case field data.
 import * as THREE from "three";
-import {
-  caseMode,
-  findModeKey,
-  type CaseEntry,
-  type Manifest,
-} from "./data/cases";
+import { caseMode, type CaseEntry, type Manifest } from "./data/cases";
 import {
   facadeCpStats,
   freestreamPRef,
@@ -300,13 +295,8 @@ async function main(): Promise<void> {
       rebuildVectors();
       applyDisplay(controls.state());
     },
-    onGroundFloat: (mode) => {
-      if (!currentEntry) return;
-      const key = findModeKey(man, currentEntry, mode);
-      if (key) void load(key); // null = no cached case in that mode (option disabled)
-    },
   });
-  controls.setCases(man.cases.map((c) => ({ key: c.key, label: caseLabel(c) })));
+  controls.setCases(man.cases);
 
   // ---- load a case: build every scene object, then apply the display state ----
   async function load(key: string): Promise<void> {
@@ -419,14 +409,15 @@ async function main(): Promise<void> {
       // apply the current display state (visibility + slice + legend)
       applyDisplay(controls.state());
 
-      // Ground/Float toggle: check the loaded placement, enable the partner
-      // only if that case is cached for the same (building, facade, speed, az, el)
-      const activeMode = caseMode(entry);
-      controls.setGroundFloat(
-        activeMode,
-        findModeKey(man, entry, "ground") != null,
-        findModeKey(man, entry, "float") != null
-      );
+      // grouped selector: reflect the loaded case's selection (no emit)
+      controls.setCurrentCase({
+        building: entry.building,
+        facade: entry.facade,
+        speed: entry.speed,
+        az: entry.az,
+        el: entry.el,
+        mode: caseMode(entry),
+      });
 
       // metrics panel: forces + Lawson badge + facade Cp + convergence
       if (metricsEl) {

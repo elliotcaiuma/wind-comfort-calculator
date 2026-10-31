@@ -205,3 +205,78 @@ export function findModeKey(
   )?.key;
   return key ?? null;
 }
+
+// ---------------------------------------------------------------------------
+// Grouped case selector (Phase 2 P2.4): building → facade → speed → az →
+// placement. These are the pure data-layer primitives the cascading UI composes;
+// the DOM layer (ui/controls.ts) stays thin and is fact-checked, not unit-tested.
+
+/** The full grouped selection. `el` is 0 for the pre-baked matrix and kept
+ *  explicit so the lookup stays unambiguous if elevation variants land in
+ *  Phase 5. */
+export interface GroupedSelection {
+  building: string;
+  facade: string;
+  speed: number;
+  az: number;
+  el?: number;
+  mode: GroundFloatMode;
+}
+
+/** A partial grouped selection: only the set fields constrain the match (unset
+ *  fields match every case). */
+export interface PartialGroupedSelection {
+  building?: string;
+  facade?: string;
+  speed?: number;
+  az?: number;
+  mode?: GroundFloatMode;
+}
+
+function near(a: number, b: number): boolean {
+  return Math.abs(a - b) < 0.05;
+}
+
+/** Cases matching every field set in `sel` (az/el to 0.05°, speed exact,
+ *  building/facade exact, mode by caseMode). Drives the cascading option lists. */
+export function filterCases(
+  cases: CaseEntry[],
+  sel: PartialGroupedSelection
+): CaseEntry[] {
+  return cases.filter(
+    (c) =>
+      (sel.building === undefined || c.building === sel.building) &&
+      (sel.facade === undefined || c.facade === sel.facade) &&
+      (sel.speed === undefined || Math.abs(c.speed - sel.speed) < 1e-6) &&
+      (sel.az === undefined || near(c.az, sel.az)) &&
+      (sel.mode === undefined || caseMode(c) === sel.mode)
+  );
+}
+
+/** Distinct, ascending values of `pick` across `cases` — the option lists for
+ *  the cascading selects (numbers sort numerically, strings lexicographically). */
+export function distinctValues<T extends string | number>(
+  cases: CaseEntry[],
+  pick: (c: CaseEntry) => T
+): T[] {
+  return [...new Set(cases.map(pick))].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
+}
+
+/** The single case matching the full grouped selection (building, facade,
+ *  speed, az, el, placement) — the selector's load trigger. */
+export function findCaseFor(
+  cases: CaseEntry[],
+  sel: GroupedSelection
+): CaseEntry | undefined {
+  return cases.find(
+    (c) =>
+      c.building === sel.building &&
+      c.facade === sel.facade &&
+      Math.abs(c.speed - sel.speed) < 1e-6 &&
+      near(c.az, sel.az) &&
+      near(c.el, sel.el ?? 0) &&
+      caseMode(c) === sel.mode
+  );
+}
