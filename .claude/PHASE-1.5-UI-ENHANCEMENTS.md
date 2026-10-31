@@ -17,7 +17,8 @@ manual on :5174). Newest work at the bottom.
 | A.3 | `gizmoHud` (axis triad + spherical readout) + scene `onFrame` hook | ✅ 9f7194b |
 | A.4 | `ui/controls.ts` (Display ▾ + slice row) extract; slim `main.ts` | ✅ f4e10d9 |
 | B.1 | Vector quiver `viewer/vectors.ts` (subsampled arrows) + enable Vectors radio | ✅ c3f442d |
-| B.2 | Click-to-probe `viewer/probe.ts` (raycast→view plane→field sample + tooltip/marker) | ⬜ |
+| B.2 | Click-to-probe `viewer/probe.ts` (raycast→view plane→field sample + tooltip/marker) | ✅ 121037a |
+| B.3 | Re + flow-regime + domain-span rows in `ui/metricsPanel.ts` (`reynolds`/`flowRegime`/`gridExtent` + tests) | ⬜ |
 
 ## Why / scope
 

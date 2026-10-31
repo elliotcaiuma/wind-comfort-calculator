@@ -2,7 +2,13 @@
 // coefficients plus comfort, Cp and convergence — matching the tower case
 // sidecar to 3 decimals (the stage's fact-check anchor).
 import { describe, expect, it } from "vitest";
-import { computeMetrics, type MetricRow } from "../src/ui/metricsPanel";
+import {
+  computeMetrics,
+  flowRegime,
+  gridExtent,
+  reynolds,
+  type MetricRow,
+} from "../src/ui/metricsPanel";
 import type { CaseEntry } from "../src/data/cases";
 import type { CpStats, PedestrianStats } from "../src/data/metrics";
 
@@ -87,6 +93,8 @@ describe("computeMetrics: forces to 3-decimal kN + C-coeffs (sidecar match)", ()
     expect(m("q")).toBe("61.250 Pa");
     expect(m("Aref")).toBe("1500 m²");
     expect(m("U∞")).toBe("10.0 m/s");
+    // Re = 10·50/1.5e-5 ≈ 3.3e7 → turbulent
+    expect(m("Re")).toBe("3.3e7 (turbulent)");
     expect(m("θ")).toBe("270°");
     expect(m("φ")).toBe("0°");
   });
@@ -114,6 +122,10 @@ describe("computeMetrics: Lawson badge, Cp stats, momentum diagnostic", () => {
     const m = byLabel(data.rows);
     expect(m("momentum")).toBe("-1.494 (diagnostic)");
   });
+  it("shows the domain span from the grid (dims-1)*spacing", () => {
+    const m = byLabel(data.rows);
+    expect(m("Domain")).toBe("3 × 3 × 3 m");
+  });
 });
 
 describe("computeMetrics: graceful when a case has no forces block", () => {
@@ -124,7 +136,29 @@ describe("computeMetrics: graceful when a case has no forces block", () => {
     expect(labels).not.toContain("Fd");
     expect(labels).not.toContain("Cd");
     expect(labels).not.toContain("momentum");
+    expect(labels).not.toContain("Re"); // no lRef without a forces block
     expect(labels).toContain("Cp max");
+    expect(labels).toContain("Domain"); // grid is always present
     expect(data.badge?.level).toBe("standing");
+  });
+});
+
+describe("reynolds / flowRegime / gridExtent (pure helpers)", () => {
+  it("reynolds = U·l/ν, with an explicit ν override", () => {
+    expect(reynolds(10, 50)).toBeGreaterThan(3.3e7);
+    expect(reynolds(10, 50)).toBeLessThan(3.4e7);
+    expect(reynolds(10, 50, 1e-5)).toBeCloseTo(50_000_000, -4);
+  });
+  it("flowRegime: laminar < 2300 ≤ transitional < 4000 ≤ turbulent", () => {
+    expect(flowRegime(1000)).toBe("laminar");
+    expect(flowRegime(2300)).toBe("transitional");
+    expect(flowRegime(3999)).toBe("transitional");
+    expect(flowRegime(4000)).toBe("turbulent");
+    expect(flowRegime(3.3e7)).toBe("turbulent");
+  });
+  it("gridExtent = (dims-1)*spacing per axis", () => {
+    expect(gridExtent({ origin: [0, 0, 0], spacing: [2, 3, 4], dims: [10, 5, 1] })).toEqual([
+      18, 12, 0,
+    ]);
   });
 });

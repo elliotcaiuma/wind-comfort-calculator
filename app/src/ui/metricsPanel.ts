@@ -3,7 +3,7 @@
 // case sidecar to 3 decimals); `renderMetricsPanel` is the thin DOM assembly
 // and is only called from the browser entry point.
 
-import type { CaseEntry } from "../data/cases";
+import type { CaseEntry, GridInfo } from "../data/cases";
 import type { CpStats, LawsonCategory, PedestrianStats } from "../data/metrics";
 
 export interface MetricRow {
@@ -19,6 +19,39 @@ export interface MetricsData {
 
 const kN = (n: number): string => `${(n / 1000).toFixed(3)} kN`;
 
+// Kinematic viscosity of air (~15 °C). Used only for the Re *readout*; the
+// regime label below is a generic indicator. Building-scale Re
+// (U∞·l/ν ≈ 10·50/1.5e-5 ≈ 3e7) is unambiguously turbulent regardless of the
+// exact threshold — the band boundaries only matter for sub-critical toy cases.
+const NU_AIR = 1.5e-5;
+
+/** Reynolds number Re = U∞·l/ν. */
+export function reynolds(uInf: number, lRef: number, nu: number = NU_AIR): number {
+  return (uInf * lRef) / nu;
+}
+
+export type FlowRegime = "laminar" | "transitional" | "turbulent";
+
+/** Canonical internal-flow bands, used here as a generic flow-regime label. */
+export function flowRegime(re: number): FlowRegime {
+  if (re < 2300) return "laminar";
+  if (re < 4000) return "transitional";
+  return "turbulent";
+}
+
+/** Physical span (first → last voxel centre) per axis, in metres. */
+export function gridExtent(g: GridInfo): [number, number, number] {
+  return [
+    (g.dims[0] - 1) * g.spacing[0],
+    (g.dims[1] - 1) * g.spacing[1],
+    (g.dims[2] - 1) * g.spacing[2],
+  ];
+}
+
+/** Compact Re formatting: 3.3e7 for 3.3e7, plain integer below 1e6. */
+const fmtRe = (re: number): string =>
+  re >= 1e6 ? re.toExponential(1).replace("e+", "e") : re.toFixed(0);
+
 export function computeMetrics(
   entry: CaseEntry,
   ped: PedestrianStats,
@@ -29,6 +62,7 @@ export function computeMetrics(
   const f = entry.forces;
 
   if (f) {
+    const re = reynolds(f.U_inf_mps, f.lRef_m);
     rows.push(
       { label: "Fd", value: kN(f.Fd_N) },
       { label: "Fl", value: kN(f.Fl_N) },
@@ -40,6 +74,7 @@ export function computeMetrics(
       { label: "q", value: `${f.q_Pa.toFixed(3)} Pa` },
       { label: "Aref", value: `${f.Aref_m2.toFixed(0)} m²` },
       { label: "U∞", value: `${f.U_inf_mps.toFixed(1)} m/s` },
+      { label: "Re", value: `${fmtRe(re)} (${flowRegime(re)})` },
       { label: "θ", value: `${f.theta_deg}°` },
       { label: "φ", value: `${f.phi_deg}°` },
       { label: "iters", value: `${f.iterations_averaged}` },
@@ -63,6 +98,14 @@ export function computeMetrics(
     { label: "Cp std", value: cp.std.toFixed(3) },
     { label: "Cp p95", value: cp.p95.toFixed(3) },
   );
+
+  // Domain span — always available from the grid. Readout-only: the viewer
+  // cannot resize the domain without a new simulation.
+  const [ex, ey, ez] = gridExtent(entry.grid);
+  rows.push({
+    label: "Domain",
+    value: `${ex.toFixed(0)} × ${ey.toFixed(0)} × ${ez.toFixed(0)} m`,
+  });
 
   const badge = {
     label: "Lawson",
