@@ -19,6 +19,7 @@ import {
   type UniformField,
 } from "./viewer/geometry";
 import { buildForceArrows } from "./viewer/forceArrows";
+import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
 import { createScene } from "./viewer/scene";
 import { sliceField } from "./viewer/slice";
 import { buildSlicePlane } from "./viewer/slicePlane";
@@ -57,6 +58,11 @@ function disposeGroup(g: THREE.Group): void {
 
 async function main(): Promise<void> {
   const handles = createScene(viewport);
+  // colorbar overlay (top-right); hidden until a case loads (A.2). The Display
+  // dropdown drives the speed<->cp swap and visibility in A.4.
+  const legendEl = createLegend();
+  legendEl.style.display = "none";
+  viewport.appendChild(legendEl);
   let building: BuildingMesh | null = null;
   let stream: THREE.LineSegments | null = null;
   let windInd: THREE.Group | null = null;
@@ -253,6 +259,10 @@ async function main(): Promise<void> {
       }
       stream = buildStreamlines(lines, entry.speed);
       handles.scene.add(stream);
+      // colorbar for the active (speed) mode — matches the streamline LUT
+      // (both normalise |U| by entry.speed); A.4 wires the speed<->cp swap
+      renderLegend(legendEl, scaleForMode("speed", entry.speed), "|U| (m/s)");
+      legendEl.style.display = "";
 
       // wind indicator: freestream arrow upstream + ground compass at the
       // case's az/el, centered on the building's bbox center (FOAM)

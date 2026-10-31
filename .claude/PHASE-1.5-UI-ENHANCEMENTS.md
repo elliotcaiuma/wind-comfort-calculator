@@ -12,7 +12,7 @@ manual on :5174). Newest work at the bottom.
 | Step | What | Status |
 |---|---|---|
 | A.0 | Plan refined + doc under `.claude/` | ✅ 2026-10-31 |
-| A.1 | Pure core: `displayConfig` / `cameraSpherical` / `colorScale` + vitest | ⬜ |
+| A.1 | Pure core: `displayConfig` / `cameraSpherical` / `colorScale` + vitest | ✅ 7e20555 |
 | A.2 | `legend.ts` colorbar (gradient + min/max + units) + test | ⬜ |
 | A.3 | `gizmoHud` (axis triad + spherical readout) + scene `onFrame` hook | ⬜ |
 | A.4 | `ui/controls.ts` (Display ▾ + slice row) extract; slim `main.ts` | ⬜ |
