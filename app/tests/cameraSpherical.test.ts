@@ -84,16 +84,28 @@ describe("formatPolarReadout / formatCartesianReadout / formatReadout", () => {
     ).toBe("θ 45°  φ -90°  r 210 m");
   });
 
-  it("formats cartesian as the offset from the target in metres", () => {
-    expect(formatCartesianReadout([150, 65, 150], [0, 25, 0])).toBe(
-      "x 150 m  y 40 m  z 150 m"
+  it("formats cartesian as the camera's world position in metres", () => {
+    expect(formatCartesianReadout([150, 65, 150])).toBe(
+      "x 150 m  y 65 m  z 150 m"
     );
   });
 
-  it("formatReadout dispatches on the mode", () => {
+  it("formatReadout dispatches on the mode (world-anchored)", () => {
     const pos: [number, number, number] = [10, 10, 0];
-    const tgt: [number, number, number] = [0, 0, 0];
-    expect(formatReadout("cartesian", pos, tgt)).toBe("x 10 m  y 10 m  z 0 m");
-    expect(formatReadout("spherical", pos, tgt)).toBe("θ 45°  φ 0°  r 14 m");
+    expect(formatReadout("cartesian", pos)).toBe("x 10 m  y 10 m  z 0 m");
+    expect(formatReadout("spherical", pos)).toBe("θ 45°  φ 0°  r 14 m");
+  });
+
+  it("tracks the camera as it PANS (world-anchored, not target-relative)", () => {
+    // A pan moves the camera through the world; the readout must follow.
+    expect(formatReadout("cartesian", [100, 40, 60])).toBe(
+      "x 100 m  y 40 m  z 60 m"
+    );
+    expect(formatReadout("cartesian", [112, 40, 60])).toBe(
+      "x 112 m  y 40 m  z 60 m"
+    );
+    // Spherical is anchored to the scene origin, so a lateral pan shifts it too.
+    expect(formatReadout("spherical", [100, 0, 0])).toContain("φ 0°");
+    expect(formatReadout("spherical", [0, 0, 100])).toContain("φ 90°");
   });
 });

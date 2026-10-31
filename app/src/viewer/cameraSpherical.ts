@@ -50,19 +50,26 @@ export function formatPolarReadout(p: Polar): string {
   return `θ ${Math.round(p.thetaDeg)}°  φ ${Math.round(p.phiDeg)}°  r ${p.r.toFixed(0)} m`;
 }
 
-/** Readout text for the camera position as a Cartesian offset from the target. */
-export function formatCartesianReadout(pos: Vec3, target: Vec3): string {
-  const dx = pos[0]! - target[0]!;
-  const dy = pos[1]! - target[1]!;
-  const dz = pos[2]! - target[2]!;
-  return `x ${dx.toFixed(0)} m  y ${dy.toFixed(0)} m  z ${dz.toFixed(0)} m`;
+/** Readout text for the camera's world position as Cartesian (x/y/z, metres).
+ *  Absolute world coordinates — this is what makes the readout move when you
+ *  pan (a target-relative offset would not, since a pan shifts the camera and
+ *  the target together). */
+export function formatCartesianReadout(pos: Vec3): string {
+  return `x ${pos[0]!.toFixed(0)} m  y ${pos[1]!.toFixed(0)} m  z ${pos[2]!.toFixed(0)} m`;
 }
 
 export type CoordMode = "cartesian" | "spherical";
 
-/** Dispatch the camera-position readout for the selected coordinate mode. */
-export function formatReadout(mode: CoordMode, pos: Vec3, target: Vec3): string {
+/** Fixed world anchor for the position readout: the scene origin. Anchoring to
+ *  a fixed point (not the orbit target) makes the readout track the camera as
+ *  it PANS — a pan moves camera and target by the same delta, so a target-
+ *  relative quantity is invariant under a pan and would never update. */
+const ORIGIN: Vec3 = [0, 0, 0];
+
+/** Dispatch the camera *world-position* readout for the selected coordinate
+ *  mode (spherical is anchored to the scene origin). */
+export function formatReadout(mode: CoordMode, pos: Vec3): string {
   return mode === "cartesian"
-    ? formatCartesianReadout(pos, target)
-    : formatPolarReadout(cameraPolar(pos, target));
+    ? formatCartesianReadout(pos)
+    : formatPolarReadout(cameraPolar(pos, ORIGIN));
 }

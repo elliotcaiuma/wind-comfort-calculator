@@ -135,8 +135,7 @@ async function main(): Promise<void> {
     gizmo.position.copy(gizmoLocalPosition(handles.camera, -0.78, -0.78, 20));
     gizmo.quaternion.copy(handles.camera.quaternion).invert();
     const pos = handles.camera.position.toArray() as Vec3;
-    const tgt = handles.controls.target.toArray() as Vec3;
-    gizmoReadout.textContent = formatReadout(coordMode, pos, tgt);
+    gizmoReadout.textContent = formatReadout(coordMode, pos);
   };
 
   // per-case scene objects
