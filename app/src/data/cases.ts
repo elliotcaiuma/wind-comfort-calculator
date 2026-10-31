@@ -131,19 +131,22 @@ export interface CaseSelection {
 }
 
 /** Exact building/facade/speed; az/el matched to 0.05 deg (live runs carry
- *  one-decimal angles). */
+ *  one-decimal angles). Shared by findCase and findModeKey. */
+function sameCase(c: CaseEntry, sel: CaseSelection): boolean {
+  return (
+    c.building === sel.building &&
+    c.facade === sel.facade &&
+    Math.abs(c.speed - sel.speed) < 1e-6 &&
+    Math.abs(c.az - sel.az) < 0.05 &&
+    Math.abs(c.el - sel.el) < 0.05
+  );
+}
+
 export function findCase(
   man: Manifest,
   sel: CaseSelection
 ): CaseEntry | undefined {
-  return man.cases.find(
-    (c) =>
-      c.building === sel.building &&
-      c.facade === sel.facade &&
-      Math.abs(c.speed - sel.speed) < 1e-6 &&
-      Math.abs(c.az - sel.az) < 0.05 &&
-      Math.abs(c.el - sel.el) < 0.05
-  );
+  return man.cases.find((c) => sameCase(c, sel));
 }
 
 /** Ground/float placement of a case: "float" when the building is raised off
@@ -163,13 +166,7 @@ export function findModeKey(
   mode: GroundFloatMode
 ): string | null {
   const key = man.cases.find(
-    (c) =>
-      c.building === entry.building &&
-      c.facade === entry.facade &&
-      Math.abs(c.speed - entry.speed) < 1e-6 &&
-      Math.abs(c.az - entry.az) < 0.05 &&
-      Math.abs(c.el - entry.el) < 0.05 &&
-      caseMode(c) === mode
+    (c) => sameCase(c, entry) && caseMode(c) === mode
   )?.key;
   return key ?? null;
 }

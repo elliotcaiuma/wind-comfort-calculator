@@ -315,6 +315,22 @@ def prepare(args: argparse.Namespace) -> Path:
     aref = projected_area(d, Lx, Ly, Lz)
     cofr = (0.0, 0.0, h + Lz / 2.0)  # force CoR follows the (raised) body
     dom = domain_box(Lx, Ly, Lz, args.domain_factor)
+    if args.float < 0:
+        sys.exit(
+            f"--float must be >= 0 (got {args.float}); a negative base height "
+            f"would place the solid below the ground plane"
+        )
+    if args.float > 0 and abs(args.el) > 1e-9:
+        sys.exit(
+            f"--float {args.float} requires el=0: the free-slip floor under a "
+            f"floating building is exact only for horizontal flow "
+            f"(got el={args.el})"
+        )
+    if h + Lz > dom["z"][1] + 1e-9:
+        sys.exit(
+            f"--float {h} is too high: the building top (z={h + Lz}) exceeds "
+            f"the domain (z={dom['z'][1]}); raise --domain-factor"
+        )
     base = args.base_cell
     wmin, wmax = wake_box(d, dom, Lx, Ly, Lz, h)
     loc = location_in_mesh(d, dom, h + Lz)

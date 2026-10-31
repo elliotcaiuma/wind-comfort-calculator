@@ -252,6 +252,19 @@ def test_prepare_float_case_slip_floor_and_raised_cofr(tmp_path):
     assert info["CofR"] == [0.0, 0.0, 40.0]
 
 
+def test_prepare_float_rejects_nonzero_el_and_bad_height(tmp_path):
+    import pytest
+
+    # the free-slip floor under a floating building is exact only at el=0
+    with pytest.raises(SystemExit):
+        _prepare(tmp_path, float=15.0, el=30.0)
+    # a negative base height would sink the solid below the ground plane
+    with pytest.raises(SystemExit):
+        _prepare(tmp_path, float=-5.0)
+    # an on-ground case (h=0) is unaffected by the el restriction
+    assert _prepare(tmp_path / "ok", el=30.0) is not None
+
+
 def test_prepare_rejects_unknown_building(tmp_path):
     import pytest
 

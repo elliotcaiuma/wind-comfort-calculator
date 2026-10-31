@@ -222,6 +222,10 @@ async function main(): Promise<void> {
   async function load(key: string): Promise<void> {
     const myGen = ++gen;
     const current = () => myGen === gen; // false once a newer load starts
+    // stale-read guard: the Ground/Float toggle reads currentEntry to resolve
+    // the paired key; clear it while this load is in flight so a toggle click
+    // mid-load can't act on the previous case (repopulated on resolve).
+    currentEntry = null;
     try {
       setStatus(`loading ${key} …`);
       const { entry, npz } = await loadCase(man, key);
