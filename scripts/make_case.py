@@ -169,39 +169,31 @@ def wake_box(
     Lx: float, Ly: float, Lz: float,
     z_base: float = 0.0,
 ) -> tuple[tuple, tuple]:
-    """Downstream refinement box: building bbox -> domain boundary along d.
+    """Direction-INDEPENDENT refinement box: the building bbox extended by
+    WAKE_MARGIN on every face, clamped to the domain. Returns
+    ((minx,miny,minz), (maxx,maxy,maxz)).
 
-    Axes perpendicular to d extend the building bbox by WAKE_MARGIN (clamped
-    to the domain). Returns ((minx,miny,minz), (maxx,maxy,maxz)). `z_base` is
-    the building's base height (0 on the ground; the float clearance when a
-    floating building is requested).
+    `d` (the flow direction) is deliberately UNUSED. P2.0 makes the mesh
+    direction-independent so ONE snappy run serves every azimuth (reused across
+    cases via run_case.sh --mesh-from). The old downstream-facing box put the
+    (1 1) wake refinement only where the wake was for a single direction, which
+    silently mis-located it for a reused mesh. A symmetric near-wake box refines
+    the region around the building for any flow direction; the (1 1) refinement
+    is a coarse second-order effect for the demo (PLAN Phase 2, §4). `z_base` is
+    the building's base height (0 on the ground; the float clearance when
+    floating).
     """
-    bld = {
-        "x": (-Lx / 2, Lx / 2),
-        "y": (-Ly / 2, Ly / 2),
-        "z": (z_base, z_base + Lz),
-    }
-    lo: dict[str, float] = {}
-    hi: dict[str, float] = {}
-    for ax, da in zip("xyz", d, strict=True):
-        dlo, dhi = dom[ax]
-        blo, bhi = bld[ax]
-        if da > 0:
-            lo[ax], hi[ax] = bhi, dhi
-        elif da < 0:
-            lo[ax], hi[ax] = dlo, blo
-        else:
-            lo[ax] = max(dlo, blo - WAKE_MARGIN)
-            hi[ax] = min(dhi, bhi + WAKE_MARGIN)
-        # A zero-extent dimension — e.g. el = -45 deg, where the downstream
-        # z range collapses onto the ground plane — would make the
-        # searchableBox degenerate; extend it to a minimum of WAKE_MARGIN.
-        if hi[ax] - lo[ax] < WAKE_MARGIN:
-            if hi[ax] == dhi:
-                lo[ax] = max(dlo, hi[ax] - WAKE_MARGIN)
-            else:
-                hi[ax] = min(dhi, lo[ax] + WAKE_MARGIN)
-    return (lo["x"], lo["y"], lo["z"]), (hi["x"], hi["y"], hi["z"])
+    lo = (
+        max(dom["x"][0], -Lx / 2.0 - WAKE_MARGIN),
+        max(dom["y"][0], -Ly / 2.0 - WAKE_MARGIN),
+        max(dom["z"][0], z_base - WAKE_MARGIN),
+    )
+    hi = (
+        min(dom["x"][1], Lx / 2.0 + WAKE_MARGIN),
+        min(dom["y"][1], Ly / 2.0 + WAKE_MARGIN),
+        min(dom["z"][1], z_base + Lz + WAKE_MARGIN),
+    )
+    return lo, hi
 
 
 def location_in_mesh(

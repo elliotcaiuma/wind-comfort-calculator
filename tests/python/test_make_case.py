@@ -93,21 +93,32 @@ def test_domain_box_other_buildings_and_factors():
     }
 
 
-def test_wake_box_inside_domain_all_24_directions():
+def test_wake_box_symmetric_and_direction_independent():
+    # P2.0: the refinement box is the building bbox + WAKE_MARGIN on every
+    # face, clamped to the domain — identical for every flow direction, so ONE
+    # snappy run (mesh) serves all azimuths via run_case.sh --mesh-from.
     dom = mk.domain_box(30.0, 20.0, 50.0, 2.0)
+    # tower 30x20x50 -> box (-15,-10,0)..(15,10,50) +/- 15 m, clamped at z=0
+    assert mk.wake_box((1, 0, 0), dom, **TOWER) == (
+        (-30.0, -25.0, 0.0), (30.0, 25.0, 65.0),
+    )
+    ref = mk.wake_box((1, 0, 0), dom, **TOWER)
     bounds = [dom["x"], dom["y"], dom["z"]]
     for th, ph in _dirs24():
         d, _, _ = mk.reference_frame(th, ph)
         lo, hi = mk.wake_box(d, dom, **TOWER)
+        assert (lo, hi) == ref, (th, ph)  # invariant under azimuth/elevation
         for i in range(3):
             assert lo[i] >= bounds[i][0] - 1e-9, (th, ph)
             assert hi[i] <= bounds[i][1] + 1e-9, (th, ph)
             assert hi[i] > lo[i], (th, ph)
-        # the building face perpendicular to the dominant flow axis bounds it
-        if th == 0:
-            assert lo[0] == 15.0
-        elif th == 180:
-            assert hi[0] == -15.0
+
+
+def test_wake_box_float_base_follows_raised_solid():
+    dom = mk.domain_box(30.0, 20.0, 50.0, 2.0)
+    lo, hi = mk.wake_box((0, -1, 0), dom, **TOWER, z_base=15.0)
+    assert lo == (-30.0, -25.0, 0.0)  # z clamped at the ground plane
+    assert hi == (30.0, 25.0, 80.0)   # z_base + Lz + WAKE_MARGIN = 15+50+15
 
 
 def test_location_in_mesh_fluid_all_24_directions():
