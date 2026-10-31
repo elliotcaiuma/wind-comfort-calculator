@@ -1,6 +1,387 @@
 {
   "cases": [
     {
+      "key": "44473258ba170b25",
+      "building": "tower",
+      "facade": "smooth",
+      "speed": 10.0,
+      "az": 0.0,
+      "el": 0.0,
+      "grid": {
+        "origin": [
+          -113.802083,
+          -108.854167,
+          1.171875
+        ],
+        "spacing": [
+          2.3958333263157896,
+          2.2916666736842104,
+          2.34375
+        ],
+        "dims": [
+          96,
+          96,
+          64
+        ]
+      },
+      "forces": {
+        "Fd_N": 85562.409625,
+        "Fl_N": 30754.4237,
+        "Fside_N": -5275.198187874999,
+        "Ftotal_N": 91074.63002327691,
+        "F_pressure": null,
+        "F_viscous": null,
+        "Cd": 1.3969373,
+        "Cl": 0.50211304,
+        "Cs": -0.08612568469999998,
+        "q_Pa": 61.25,
+        "rho_kgm3": 1.225,
+        "U_inf_mps": 10.0,
+        "Aref_m2": 1000.0,
+        "lRef_m": 50.0,
+        "CofR": [
+          0.0,
+          0.0,
+          25.0
+        ],
+        "dragDir": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "liftDir": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "sideDir": [
+          0.0,
+          -1.0,
+          0.0
+        ],
+        "iterations_total": 500,
+        "iterations_averaged": 500,
+        "convergence": {
+          "cd_drift": 0.4327667390655256,
+          "residuals": {
+            "Ux": {
+              "start": 1.0,
+              "final": 0.00178413,
+              "min": 0.00102811
+            },
+            "Uy": {
+              "start": 1.0,
+              "final": 0.0109693,
+              "min": 0.00539837
+            },
+            "Uz": {
+              "start": 1.0,
+              "final": 0.00926312,
+              "min": 0.00426457
+            },
+            "p": {
+              "start": 0.0121212,
+              "final": 0.000882011,
+              "min": 0.000528026
+            },
+            "omega": {
+              "start": 0.908813,
+              "final": 0.000374018,
+              "min": 0.000195542
+            },
+            "k": {
+              "start": 1.0,
+              "final": 0.00475237,
+              "min": 0.00219458
+            }
+          }
+        },
+        "momentum_balance": {
+          "deficit_N": -52467.241150386624,
+          "ratio": -0.6132043426586308,
+          "valid": true,
+          "n_points": 6144,
+          "passed": false,
+          "note": "single-face momentum-flux deficit on the outflow plane; a passing drag cross-check requires a fully recovered wake. This outflow plane (~2 body-heights downstream) still carries corner jets, so the ratio is a diagnostic, not a validation; the forceCoeffs surface integral (Cd) is the drag authority."
+        }
+      },
+      "mesh_quality": {
+        "points": 1430825,
+        "faces": 4036452,
+        "internal_faces": 3885072,
+        "cells": 1303064,
+        "faces_per_cell": 6.07915,
+        "boundary_patches": 7,
+        "hexahedra": 1267522,
+        "polyhedra": 35542,
+        "max_cell_openness": 3.32831e-16,
+        "max_aspect_ratio": 1.16783,
+        "min_face_area": 0.0513307,
+        "max_face_area": 4.001,
+        "min_volume": 0.0136084,
+        "max_volume": 8.00198,
+        "total_volume": 7560000.0,
+        "max_non_orthogonality": 40.5912,
+        "avg_non_orthogonality": 4.76283,
+        "max_skewness": 0.468267,
+        "mesh_ok": true
+      }
+    },
+    {
+      "key": "266884ad2e4345e7",
+      "building": "tower",
+      "facade": "smooth",
+      "speed": 10.0,
+      "az": 90.0,
+      "el": 0.0,
+      "grid": {
+        "origin": [
+          -113.802083,
+          -108.854167,
+          1.171875
+        ],
+        "spacing": [
+          2.3958333263157896,
+          2.2916666736842104,
+          2.34375
+        ],
+        "dims": [
+          96,
+          96,
+          64
+        ]
+      },
+      "forces": {
+        "Fd_N": 144899.95156875,
+        "Fl_N": 52087.16690624999,
+        "Fside_N": 1235.7547190624998,
+        "Ftotal_N": 153982.45358050158,
+        "F_pressure": null,
+        "F_viscous": null,
+        "Cd": 1.57714233,
+        "Cl": 0.5669351499999999,
+        "Cs": 0.013450391499999999,
+        "q_Pa": 61.25,
+        "rho_kgm3": 1.225,
+        "U_inf_mps": 10.0,
+        "Aref_m2": 1500.0,
+        "lRef_m": 50.0,
+        "CofR": [
+          0.0,
+          0.0,
+          25.0
+        ],
+        "dragDir": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "liftDir": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "sideDir": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "iterations_total": 500,
+        "iterations_averaged": 500,
+        "convergence": {
+          "cd_drift": 0.6965089193947384,
+          "residuals": {
+            "Ux": {
+              "start": 1.0,
+              "final": 0.00547553,
+              "min": 0.00547553
+            },
+            "Uy": {
+              "start": 1.0,
+              "final": 0.00117095,
+              "min": 0.00117095
+            },
+            "Uz": {
+              "start": 1.0,
+              "final": 0.00584925,
+              "min": 0.00451045
+            },
+            "p": {
+              "start": 0.0144213,
+              "final": 0.000527629,
+              "min": 0.000526304
+            },
+            "omega": {
+              "start": 0.898823,
+              "final": 0.000238907,
+              "min": 0.000238907
+            },
+            "k": {
+              "start": 1.0,
+              "final": 0.00251696,
+              "min": 0.00251696
+            }
+          }
+        },
+        "momentum_balance": {
+          "deficit_N": 3870.1105094074046,
+          "ratio": 0.026708846121119453,
+          "valid": true,
+          "n_points": 6144,
+          "passed": false,
+          "note": "single-face momentum-flux deficit on the outflow plane; a passing drag cross-check requires a fully recovered wake. This outflow plane (~2 body-heights downstream) still carries corner jets, so the ratio is a diagnostic, not a validation; the forceCoeffs surface integral (Cd) is the drag authority."
+        }
+      },
+      "mesh_quality": {
+        "points": 1430825,
+        "faces": 4036452,
+        "internal_faces": 3885072,
+        "cells": 1303064,
+        "faces_per_cell": 6.07915,
+        "boundary_patches": 7,
+        "hexahedra": 1267522,
+        "polyhedra": 35542,
+        "max_cell_openness": 3.32831e-16,
+        "max_aspect_ratio": 1.16783,
+        "min_face_area": 0.0513307,
+        "max_face_area": 4.001,
+        "min_volume": 0.0136084,
+        "max_volume": 8.00198,
+        "total_volume": 7560000.0,
+        "max_non_orthogonality": 40.5912,
+        "avg_non_orthogonality": 4.76283,
+        "max_skewness": 0.468267,
+        "mesh_ok": true
+      }
+    },
+    {
+      "key": "eceaea2992ffed92",
+      "building": "tower",
+      "facade": "smooth",
+      "speed": 10.0,
+      "az": 180.0,
+      "el": 0.0,
+      "grid": {
+        "origin": [
+          -113.802083,
+          -108.854167,
+          1.171875
+        ],
+        "spacing": [
+          2.3958333263157896,
+          2.2916666736842104,
+          2.34375
+        ],
+        "dims": [
+          96,
+          96,
+          64
+        ]
+      },
+      "forces": {
+        "Fd_N": 85768.90175,
+        "Fl_N": 30770.452824999997,
+        "Fside_N": 1290.205555625,
+        "Ftotal_N": 91130.62001782095,
+        "F_pressure": null,
+        "F_viscous": null,
+        "Cd": 1.4003086,
+        "Cl": 0.5023747399999999,
+        "Cs": 0.0210645805,
+        "q_Pa": 61.25,
+        "rho_kgm3": 1.225,
+        "U_inf_mps": 10.0,
+        "Aref_m2": 1000.0,
+        "lRef_m": 50.0,
+        "CofR": [
+          0.0,
+          0.0,
+          25.0
+        ],
+        "dragDir": [
+          -1.0,
+          0.0,
+          0.0
+        ],
+        "liftDir": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "sideDir": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "iterations_total": 500,
+        "iterations_averaged": 500,
+        "convergence": {
+          "cd_drift": 0.42872335426633806,
+          "residuals": {
+            "Ux": {
+              "start": 1.0,
+              "final": 0.00140064,
+              "min": 0.00103346
+            },
+            "Uy": {
+              "start": 1.0,
+              "final": 0.00930345,
+              "min": 0.00547382
+            },
+            "Uz": {
+              "start": 1.0,
+              "final": 0.0073244,
+              "min": 0.00424221
+            },
+            "p": {
+              "start": 0.0119336,
+              "final": 0.000838856,
+              "min": 0.000505006
+            },
+            "omega": {
+              "start": 0.908959,
+              "final": 0.000266771,
+              "min": 0.000201647
+            },
+            "k": {
+              "start": 1.0,
+              "final": 0.0037858,
+              "min": 0.00220332
+            }
+          }
+        },
+        "momentum_balance": {
+          "deficit_N": -28437.77547939543,
+          "ratio": -0.3315627797390495,
+          "valid": true,
+          "n_points": 6144,
+          "passed": false,
+          "note": "single-face momentum-flux deficit on the outflow plane; a passing drag cross-check requires a fully recovered wake. This outflow plane (~2 body-heights downstream) still carries corner jets, so the ratio is a diagnostic, not a validation; the forceCoeffs surface integral (Cd) is the drag authority."
+        }
+      },
+      "mesh_quality": {
+        "points": 1430825,
+        "faces": 4036452,
+        "internal_faces": 3885072,
+        "cells": 1303064,
+        "faces_per_cell": 6.07915,
+        "boundary_patches": 7,
+        "hexahedra": 1267522,
+        "polyhedra": 35542,
+        "max_cell_openness": 3.32831e-16,
+        "max_aspect_ratio": 1.16783,
+        "min_face_area": 0.0513307,
+        "max_face_area": 4.001,
+        "min_volume": 0.0136084,
+        "max_volume": 8.00198,
+        "total_volume": 7560000.0,
+        "max_non_orthogonality": 40.5912,
+        "avg_non_orthogonality": 4.76283,
+        "max_skewness": 0.468267,
+        "mesh_ok": true
+      }
+    },
+    {
       "key": "dc799526c5707992",
       "building": "tower",
       "facade": "smooth",
