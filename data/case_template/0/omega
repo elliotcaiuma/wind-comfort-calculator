@@ -61,8 +61,7 @@ boundaryField
 
     ground
     {
-        type        omegaWallFunction;
-        value       uniform @OMEGA_IN@;
+@GROUND_OMEGA@
     }
 
     // Building wall patches: filled by make_case.py `finalise`.

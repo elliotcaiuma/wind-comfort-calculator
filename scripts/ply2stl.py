@@ -53,9 +53,15 @@ def read_simple_ply(path: Path):
     return verts, faces
 
 
-def ply_to_stl(ply_path, stl_path) -> int:
-    """Write a binary little-endian STL; return the triangle count."""
+def ply_to_stl(ply_path, stl_path, z_offset: float = 0.0) -> int:
+    """Write a binary little-endian STL; return the triangle count.
+
+    `z_offset` translates every vertex up in z (used to float a building off
+    the ground plane). Normals are unchanged under a pure translation.
+    """
     verts, faces = read_simple_ply(Path(ply_path))
+    if z_offset:
+        verts = [(x, y, z + z_offset) for (x, y, z) in verts]
     out = Path(stl_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "wb") as f:

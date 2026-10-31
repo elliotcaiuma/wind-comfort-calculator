@@ -167,13 +167,20 @@ def wake_box(
     d: tuple,
     dom: dict[str, tuple[float, float]],
     Lx: float, Ly: float, Lz: float,
+    z_base: float = 0.0,
 ) -> tuple[tuple, tuple]:
     """Downstream refinement box: building bbox -> domain boundary along d.
 
     Axes perpendicular to d extend the building bbox by WAKE_MARGIN (clamped
-    to the domain). Returns ((minx,miny,minz), (maxx,maxy,maxz)).
+    to the domain). Returns ((minx,miny,minz), (maxx,maxy,maxz)). `z_base` is
+    the building's base height (0 on the ground; the float clearance when a
+    floating building is requested).
     """
-    bld = {"x": (-Lx / 2, Lx / 2), "y": (-Ly / 2, Ly / 2), "z": (0.0, Lz)}
+    bld = {
+        "x": (-Lx / 2, Lx / 2),
+        "y": (-Ly / 2, Ly / 2),
+        "z": (z_base, z_base + Lz),
+    }
     lo: dict[str, float] = {}
     hi: dict[str, float] = {}
     for ax, da in zip("xyz", d, strict=True):
@@ -198,7 +205,7 @@ def wake_box(
 
 
 def location_in_mesh(
-    d: tuple, dom: dict[str, tuple[float, float]], Lz: float
+    d: tuple, dom: dict[str, tuple[float, float]], z_top: float
 ) -> tuple[float, float, float]:
     """A point ~0.7 x the domain margin upstream of the domain center,
     clamped 2 m inside the domain.
@@ -206,10 +213,11 @@ def location_in_mesh(
     Always fluid: the displacement from the domain center is 0.7*margin
     while the building's farthest corner is at most ~0.9*margin from it
     (for factor >= 2), and the point is at least ~0.6*Lz from any building
-    face along the dominant axis.
+    face along the dominant axis. `z_top` is the building's top height
+    (= Lz on the ground, = z_base + Lz when floating).
     """
     center = tuple((dom[ax][0] + dom[ax][1]) / 2.0 for ax in "xyz")
-    margin = dom["z"][1] - Lz  # = domain_factor * Lz
+    margin = dom["z"][1] - z_top  # free space above the building top
     dist = 0.7 * margin
     raw = tuple(center[i] - dist * d[i] for i in range(3))
     out = []
@@ -300,15 +308,16 @@ def prepare(args: argparse.Namespace) -> Path:
     b = reg["buildings"][args.building]
     Lx, Ly, Lz = float(b["Lx"]), float(b["Ly"]), float(b["Lz"])
 
+    h = args.float  # base height above the ground plane (0 = on the ground)
     d, lift, side = reference_frame(args.az, args.el)
     u_vec = tuple(args.speed * c for c in d)
     k, omega, nut = turbulence(args.speed)
     aref = projected_area(d, Lx, Ly, Lz)
-    cofr = (0.0, 0.0, Lz / 2.0)
+    cofr = (0.0, 0.0, h + Lz / 2.0)  # force CoR follows the (raised) body
     dom = domain_box(Lx, Ly, Lz, args.domain_factor)
     base = args.base_cell
-    wmin, wmax = wake_box(d, dom, Lx, Ly, Lz)
-    loc = location_in_mesh(d, dom, Lz)
+    wmin, wmax = wake_box(d, dom, Lx, Ly, Lz, h)
+    loc = location_in_mesh(d, dom, h + Lz)
     anchor = pressure_anchor(d)
 
     case = Path(args.case_dir).expanduser()
@@ -319,6 +328,26 @@ def prepare(args: argparse.Namespace) -> Path:
 
     p_zero = "type        zeroGradient;\n        value       uniform 0;"
     p_pin = "type        fixedValue;\n        value       uniform 0;"
+    # Ground-plane BC: noSlip floor (on the ground) or a free-slip floor with
+    # fluid below the base (floating). Values are inlined here (no nested
+    # @TOKEN@) because fill() does a single non-recursive replacement pass.
+    # A slip floor is exact only for horizontal flow (el = 0), where the
+    # freestream is parallel to it.
+    if h > 0:
+        ground_u = (
+            "        type        slip;\n"
+            "        value       uniform ("
+            f"{fnum(u_vec[0])} {fnum(u_vec[1])} {fnum(u_vec[2])});"
+        )
+        ground_k = f"        type        zeroGradient;\n        value       uniform {fnum(k)};"
+        ground_omega = f"        type        zeroGradient;\n        value       uniform {fnum(omega)};"
+        ground_nut = f"        type        zeroGradient;\n        value       uniform {fnum(nut)};"
+    else:
+        ground_u = "        type        noSlip;\n        value       uniform (0 0 0);"
+        ground_k = "        type        kqRWallFunction;\n        value       uniform 0;"
+        ground_omega = f"        type        omegaWallFunction;\n        value       uniform {fnum(omega)};"
+        ground_nut = f"        type        nutkWallFunction;\n        value       uniform {fnum(nut)};"
+    ground_p = "        type        zeroGradient;\n        value       uniform 0;"
     subs: dict[str, str] = {
         "END_TIME": str(args.iters),
         "WRITE_INTERVAL": str(WRITE_INTERVAL),
@@ -349,6 +378,11 @@ def prepare(args: argparse.Namespace) -> Path:
         "WAKE_MAX": fvec(wmax),
         "LOC": fvec(loc),
         "PROCS": str(args.procs),
+        "GROUND_U": ground_u,
+        "GROUND_P": ground_p,
+        "GROUND_K": ground_k,
+        "GROUND_OMEGA": ground_omega,
+        "GROUND_NUT": ground_nut,
     }
     for face in OPEN_FACE_NORMALS:
         subs[face.upper() + "_P"] = p_pin if face == anchor else p_zero
@@ -363,7 +397,7 @@ def prepare(args: argparse.Namespace) -> Path:
     ply = MESH_DIR / f"{args.building}_{args.facade}.ply"
     if not ply.exists():
         sys.exit(f"missing mesh {ply} — run scripts/generate_building_ply.py first")
-    ntri = ply_to_stl(ply, case / "constant" / "triSurface" / "bldg.stl")
+    ntri = ply_to_stl(ply, case / "constant" / "triSurface" / "bldg.stl", z_offset=h)
 
     info = {
         "building": args.building,
@@ -371,6 +405,7 @@ def prepare(args: argparse.Namespace) -> Path:
         "speed_mps": args.speed,
         "az_deg": args.az,
         "el_deg": args.el,
+        "float_height": h,
         "direction": list(d),
         "liftDir": list(lift),
         "sideDir": list(side),
@@ -395,10 +430,12 @@ def prepare(args: argparse.Namespace) -> Path:
     }
     (case / "case_info.json").write_text(json.dumps(info, indent=2) + "\n")
 
-    print(f"prepared case: {case}")
+    mode = f"float h={h} m (slip floor)" if h > 0 else "on-ground"
+    print(f"prepared case: {case}  [{mode}]")
     print(
         f"  {args.building}/{args.facade}  U={args.speed} m/s  "
         f"az={args.az} el={args.el}  d={d}  Aref={aref} m^2  "
+        f"CofR=({cofr[0]} {cofr[1]} {cofr[2]})  "
         f"p-anchor={anchor}  iters={args.iters}  procs={args.procs}"
     )
     print(
@@ -448,6 +485,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--speed", type=float, help="freestream speed, m/s")
     ap.add_argument("--az", type=float, help="azimuth theta, deg (flow blows toward)")
     ap.add_argument("--el", type=float, default=0.0, help="elevation phi, deg (+ up)")
+    ap.add_argument("--float", type=float, default=0.0,
+                    help="building base height above the ground plane, m "
+                         "(0 = on the ground; >0 = floating: solid raised +z, "
+                         "slip floor, distinct cache key via floatHeight). "
+                         "The slip floor is exact for horizontal flow (el=0).")
     ap.add_argument("--iters", type=int, default=500)
     ap.add_argument("--procs", type=int, default=16)
     ap.add_argument("--build-level", type=int, default=3,

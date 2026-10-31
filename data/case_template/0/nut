@@ -57,8 +57,7 @@ boundaryField
 
     ground
     {
-        type        nutkWallFunction;
-        value       uniform @NUT_IN@;
+@GROUND_NUT@
     }
 
     // Building wall patches: filled by make_case.py `finalise`.

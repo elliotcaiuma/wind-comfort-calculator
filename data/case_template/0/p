@@ -52,8 +52,7 @@ boundaryField
 
     ground
     {
-        type        zeroGradient;
-        value       uniform 0;
+@GROUND_P@
     }
 
     // Building wall patches: filled by make_case.py `finalise`.

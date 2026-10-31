@@ -61,8 +61,7 @@ boundaryField
 
     ground
     {
-        type        kqRWallFunction;
-        value       uniform 0;
+@GROUND_K@
     }
 
     // Building wall patches: filled by make_case.py `finalise`.
