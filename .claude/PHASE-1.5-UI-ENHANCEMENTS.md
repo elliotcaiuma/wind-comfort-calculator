@@ -1,0 +1,113 @@
+# Phase 1.5 — Viewer UI enhancements
+
+Status: **in progress** — Stage A scaffolding (started 2026-10-31). One commit per
+stage; fact-check each stage before the next (standing rule). Viewer runs on **:5174**
+(never 5173 — RTWT).
+
+## Progress log
+
+Step-by-step record — tick + note the commit SHA when a step is green (tsc + tests +
+manual on :5174). Newest work at the bottom.
+
+| Step | What | Status |
+|---|---|---|
+| A.0 | Plan refined + doc under `.claude/` | ✅ 2026-10-31 |
+| A.1 | Pure core: `displayConfig` / `cameraSpherical` / `colorScale` + vitest | ⬜ |
+| A.2 | `legend.ts` colorbar (gradient + min/max + units) + test | ⬜ |
+| A.3 | `gizmoHud` (axis triad + spherical readout) + scene `onFrame` hook | ⬜ |
+| A.4 | `ui/controls.ts` (Display ▾ + slice row) extract; slim `main.ts` | ⬜ |
+
+## Why / scope
+
+The user wants a more capable, ParaView-style UI. The six asks split cleanly by
+whether the data already exists in the cache:
+
+| Feature | Viewer-only? |
+|---|---|
+| Vectors ↔ streamlines | ✅ (velocity grid is in the `.npz`) |
+| Domain size readout | ✅ (grid origin/spacing/dims) |
+| Reynolds number | ✅ (U∞, lRef in sidecar; ν = air 1.5e-5) |
+| Click-to-probe velocity | ✅ (`sampleField` exists) |
+| Axes / direction HUD | ✅ (pure view math) |
+| Legend / colorbar | ✅ (LUTs in `color.ts`) |
+| **Ground vs float** | ❌ physics change → new baked case |
+| **Mesh quality** | ❌ not in cache → `checkMesh` → sidecar |
+
+**Decisions (user, 2026-10-31):** ship **scaffolding first** (the chrome — control
+panel + legend + axes gizmo — then layer features); ground/float is a **real baked
+case** (not a cosmetic translate); "display flow velocity" = **click-to-probe**.
+
+Sequencing note: **launch the float simulation early** so it cooks in the background
+while the viewer stages (A, B) are built; wire the ground/float toggle (C) last.
+
+---
+
+## Stage A — viewer scaffolding (viewer-only) · FIRST
+
+The structural win. Today `main.ts` builds the case picker, force toggle, and slice
+controls as inline `document.createElement`. Six new features would make that pile
+unmanageable, so extract a controls module and add the two HUD elements.
+
+- `ui/controls.ts` — owns the top bar: case picker + one **Display ▾** dropdown that
+  groups the visual overlays (Streamlines/Vectors · Slice · Force arrows · Wind
+  indicator · Ground plane) with the slice sub-controls (axis/pos/mode/opacity) as a
+  row. `main.ts` shrinks to: scene + case load + hand objects to the controls module.
+- `viewer/legend.ts` — colorbar: render the active LUT (from `color.ts`) as a gradient
+  bar with min/max + units (|U| 0–U∞ m/s, or Cp −1…+1). Refreshes on mode change.
+- `viewer/axesGizmo.ts` — bottom-left screen-space HUD: a view-aligned x/y/z triad
+  (small corner ortho scene or `AxesHelper`, re-oriented each frame from the camera)
+  + a text readout of the camera's spherical coords around the building center
+  (azimuth, elevation, distance). View-locked; complements the in-scene wind compass.
+
+**Acceptance:** `tsc` clean + tests; on :5174 the triad rotates as the camera orbits,
+the legend shows the current scale and swaps with the slice/color mode, and the
+Display dropdown toggles the existing overlays. `main.ts` is measurably slimmer.
+**Commit: `Phase 1.5 A: controls panel + legend + axes/direction gizmo`.**
+
+## Stage B — viewer features (viewer-only)
+
+Layer the data features onto the Stage A shell.
+
+- `viewer/vectors.ts` — **vector mode**: a slice-locked quiver (2D arrow field drawn
+  in the current slice, colored by |U|) as the primary; optional sparse 3D quiver
+  (every ~4th node, `LineSegments`, length ∝ |U|, capped). Radio **Streamlines/Vectors**
+  in the Display dropdown.
+- `viewer/probe.ts` — **click-to-probe**: click a scene point → floating readout of
+  (x, y, z), U=(Ux,Uy,Uz), |U|, local Re (= |U|·lRef/ν), Cp. Uses `sampleField`.
+- `ui/metricsPanel.ts` — add rows: **Reynolds number** (Re = U∞·lRef/ν ≈ 3.3e7 for the
+  tower, with a regime tag) and **Domain size** (extent from grid, "2× body").
+
+Honest-physics note: at building scale Re ~ 1e7 → **always turbulent**; the tag is a
+regime readout, not a meaningful laminar/turbulent switch.
+
+**Acceptance:** on :5174 — switching to Vectors shows the quiver; clicking a point
+reads a sane U/|U|/Re/Cp (cross-check a far point → |U| ≈ U∞); Re and domain rows are
+correct. **Commit: `Phase 1.5 B: vector mode + click-to-probe + Re/domain readouts`.**
+
+## Stage C — floating building (pipeline, launched early)
+
+A **real** "in the air" case so ground/float is a physical comparison, not cosmetic.
+
+- **Case design:** same tower, but the building base is elevated (default
+  **z = 15 m**, confirm at build) and the bottom boundary is **`slip`** (free stream)
+  instead of `noSlip` (ground), with fluid below the base — so the body is in free
+  stream, no ground effect. Domain/forceCoeffs/sampling grid unchanged (still cover
+  the raised building). New `app_state` attr (e.g. `groundEffect=Off` /
+  `floatHeight=15`) so the cache **key is distinct** from the on-ground case.
+  `make_case.py` gains a `--float <h>` (or `--ground-effect off`) flag.
+- **Run** (background, resume-safe, ~tower runtime) → `postprocess_forces.py` →
+  `convert_building_cfd.py` → `stage_public.py`.
+- **Viewer:** ground/float switch that swaps between the paired keys for the same
+  (building, speed, az, el); until then both cases simply appear in the picker.
+
+**Acceptance:** float case shows the building in air with **no ground-bound wake**;
+Cd/wake visibly differ from the on-ground case (expected — ground effect removed);
+toggle switches ground ↔ float. **Commit: `Phase 1.5 C: floating building case + toggle`.**
+
+---
+
+## Deferred (not this round)
+- **Mesh quality** — needs `postprocess_forces.py` to parse `checkMesh` (max skewness,
+  min y+, cell count) into a sidecar block, then the viewer reads it. Separate small
+  pipeline task.
+- Changing domain size (fixed in the cache at 2× body; only a readout here).
