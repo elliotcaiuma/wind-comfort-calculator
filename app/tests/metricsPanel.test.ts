@@ -9,7 +9,7 @@ import {
   reynolds,
   type MetricRow,
 } from "../src/ui/metricsPanel";
-import type { CaseEntry } from "../src/data/cases";
+import type { CaseEntry, MeshQuality } from "../src/data/cases";
 import type { CpStats, PedestrianStats } from "../src/data/metrics";
 
 // Real tower sidecar values (dc799526c5707992).
@@ -68,6 +68,29 @@ const cp: CpStats = {
   p95: 0.79,
   n: 256,
   pRef: -0.087,
+};
+
+// Real checkMesh values for the floating-tower case (a259bd795ce5ff75).
+const meshQuality: MeshQuality = {
+  cells: 506009,
+  faces: 1583659,
+  points: 571878,
+  internal_faces: 1509353,
+  boundary_patches: 7,
+  faces_per_cell: 6.11256,
+  hexahedra: 486116,
+  polyhedra: 19893,
+  min_face_area: 0.07771,
+  max_face_area: 9.18609,
+  min_volume: 0.04472,
+  max_volume: 27.4794,
+  total_volume: 7560010.0,
+  max_cell_openness: 3.92825e-16,
+  max_aspect_ratio: 1.56244,
+  max_non_orthogonality: 35.3001,
+  avg_non_orthogonality: 5.70626,
+  max_skewness: 0.705893,
+  mesh_ok: true,
 };
 
 const byLabel = (rows: MetricRow[]) => {
@@ -160,5 +183,36 @@ describe("reynolds / flowRegime / gridExtent (pure helpers)", () => {
     expect(gridExtent({ origin: [0, 0, 0], spacing: [2, 3, 4], dims: [10, 5, 1] })).toEqual([
       18, 12, 0,
     ]);
+  });
+});
+
+describe("computeMetrics: mesh-quality block (from checkMesh)", () => {
+  const m = byLabel(computeMetrics({ ...entry, mesh_quality: meshQuality }, ped, cp).rows);
+  it("shows the checkMesh summary rows", () => {
+    expect(m("cells")).toBe("506,009");
+    expect(m("max skew")).toBe("0.706");
+    expect(m("max non-orth")).toBe("35.3");
+    expect(m("max aspect")).toBe("1.562");
+    expect(m("mesh")).toBe("OK");
+  });
+  it("flags a broken mesh", () => {
+    const broken = byLabel(
+      computeMetrics({ ...entry, mesh_quality: { ...meshQuality, mesh_ok: false } }, ped, cp).rows
+    );
+    expect(broken("mesh")).toBe("broken");
+  });
+});
+
+describe("computeMetrics: no mesh block -> no mesh rows", () => {
+  const labels = new Set(computeMetrics(entry, ped, cp).rows.map((r) => r.label));
+  it("omits the mesh rows when the block is absent", () => {
+    expect(labels.has("max skew")).toBe(false);
+    expect(labels.has("max non-orth")).toBe(false);
+    expect(labels.has("max aspect")).toBe(false);
+    expect(labels.has("cells")).toBe(false);
+    expect(labels.has("mesh")).toBe(false);
+    // the non-mesh rows are still there
+    expect(labels.has("Domain")).toBe(true);
+    expect(labels.has("Cp max")).toBe(true);
   });
 });

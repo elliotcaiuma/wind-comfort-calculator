@@ -8,6 +8,7 @@ import {
   type CaseEntry,
   type ForcesInfo,
   type Manifest,
+  type MeshQuality,
   type Sidecar,
 } from "../src/data/cases";
 
@@ -44,6 +45,29 @@ const FORCES: ForcesInfo = {
   momentum_balance: { deficit_N: 43000.0, ratio: 0.953, valid: true },
 };
 
+// Mirrors the mesh_quality block written by scripts/check_mesh.py (checkMesh).
+const MESH_QUALITY: MeshQuality = {
+  cells: 506009,
+  faces: 1583659,
+  points: 571878,
+  internal_faces: 1509353,
+  boundary_patches: 7,
+  faces_per_cell: 6.11256,
+  hexahedra: 486116,
+  polyhedra: 19893,
+  min_face_area: 0.07771,
+  max_face_area: 9.18609,
+  min_volume: 0.04472,
+  max_volume: 27.4794,
+  total_volume: 7560010.0,
+  max_cell_openness: 3.92825e-16,
+  max_aspect_ratio: 1.56244,
+  max_non_orthogonality: 35.3001,
+  avg_non_orthogonality: 5.70626,
+  max_skewness: 0.705893,
+  mesh_ok: true,
+};
+
 const SIDECAR: Sidecar = {
   prim_path: "/World/Inference",
   requested_outputs: [
@@ -68,6 +92,7 @@ const SIDECAR: Sidecar = {
     dims: [96, 96, 64],
   },
   forces: FORCES,
+  mesh_quality: MESH_QUALITY,
 };
 
 describe("caseFromSidecar", () => {
@@ -89,6 +114,19 @@ describe("caseFromSidecar", () => {
     expect(c.grid).toEqual(SIDECAR.grid);
     expect(c.forces?.Cd).toBe(1.128);
     expect(c.forces?.CofR).toEqual([0, 0, 25]);
+  });
+
+  it("carries the mesh_quality block through", () => {
+    expect(c.mesh_quality).toEqual(MESH_QUALITY);
+    expect(c.mesh_quality?.cells).toBe(506009);
+    expect(c.mesh_quality?.mesh_ok).toBe(true);
+  });
+});
+
+describe("caseFromSidecar: without a mesh_quality block", () => {
+  it("leaves mesh_quality undefined (older sidecars)", () => {
+    const c = caseFromSidecar({ ...SIDECAR, mesh_quality: undefined });
+    expect(c.mesh_quality).toBeUndefined();
   });
 });
 

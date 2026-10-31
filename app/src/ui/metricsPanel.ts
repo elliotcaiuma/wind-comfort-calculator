@@ -107,6 +107,20 @@ export function computeMetrics(
     value: `${ex.toFixed(0)} × ${ey.toFixed(0)} × ${ez.toFixed(0)} m`,
   });
 
+  // Mesh quality (from checkMesh, via the sidecar block): a compact summary of
+  // the snappyHexMesh the solve ran on. Absent on cases converted before the
+  // mesh_quality block existed — omit the rows rather than show blanks.
+  const mq = entry.mesh_quality;
+  if (mq) {
+    rows.push(
+      { label: "cells", value: mq.cells.toLocaleString("en-US") },
+      { label: "max skew", value: mq.max_skewness.toFixed(3) },
+      { label: "max non-orth", value: mq.max_non_orthogonality.toFixed(1) },
+      { label: "max aspect", value: mq.max_aspect_ratio.toFixed(3) },
+      { label: "mesh", value: mq.mesh_ok === false ? "broken" : "OK" },
+    );
+  }
+
   const badge = {
     label: "Lawson",
     value: `${ped.category} (p10 ${ped.p10.toFixed(2)} m/s)`,

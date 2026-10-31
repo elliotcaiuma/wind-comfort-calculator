@@ -59,6 +59,33 @@ export interface ForcesInfo {
   momentum_balance: MomentumBalance;
 }
 
+/** Mesh-quality summary from OpenFOAM checkMesh (scripts/check_mesh.py).
+ *  Absent on cases converted before the mesh_quality block existed. checkMesh
+ *  reports cell/face-quality bounds only — no per-face y+ (that needs a solved
+ *  boundary layer). */
+export interface MeshQuality {
+  cells: number;
+  faces: number;
+  points: number;
+  internal_faces: number;
+  boundary_patches: number;
+  faces_per_cell: number;
+  hexahedra: number;
+  polyhedra: number;
+  min_face_area: number;
+  max_face_area: number;
+  min_volume: number;
+  max_volume: number;
+  total_volume: number;
+  max_cell_openness: number;
+  max_aspect_ratio: number;
+  max_non_orthogonality: number;
+  avg_non_orthogonality: number;
+  max_skewness: number;
+  /** checkMesh verdict; absent when no verdict line was parsed. */
+  mesh_ok?: boolean;
+}
+
 export interface CaseEntry {
   key: string;
   building: string;
@@ -68,6 +95,8 @@ export interface CaseEntry {
   el: number;
   grid: GridInfo;
   forces?: ForcesInfo;
+  /** checkMesh quality of the snappyHexMesh the solve ran on. */
+  mesh_quality?: MeshQuality;
   /** Building base height above the ground plane, m. Present (> 0) only for
    *  floating cases; the mesh is lifted by this in three coords to match the
    *  field, and the cache key is distinct from the on-ground counterpart. */
@@ -85,6 +114,7 @@ export interface Sidecar {
   created: string;
   grid: GridInfo;
   forces?: ForcesInfo;
+  mesh_quality?: MeshQuality;
 }
 
 const PREFIX = "omni:rtwt:app_state:";
@@ -111,6 +141,7 @@ export function caseFromSidecar(s: Sidecar): CaseEntry {
     el: m ? Number(m[2]) : 0,
     grid: s.grid,
     forces: s.forces,
+    mesh_quality: s.mesh_quality,
     ...(fh != null ? { floatHeight: Number(fh) } : {}),
   };
 }

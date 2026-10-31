@@ -1,8 +1,8 @@
 # Phase 1.5 — Viewer UI enhancements
 
-Status: **Stages A, B, C complete** (2026-10-31). **Stage M (mesh quality)** in
-progress — the last deferred item. One commit per step; fact-check each step
-before the next (standing rule). Viewer runs on **:5174** (never 5173 — RTWT).
+Status: **Phase 1.5 complete** (Stages A, B, C + M mesh quality — 2026-10-31).
+One commit per step; fact-checked each step before the next (standing rule).
+Viewer runs on **:5174** (never 5173 — RTWT).
 
 ## Progress log
 
@@ -22,10 +22,10 @@ manual on :5174). Newest work at the bottom.
 | C.1 | Float case design: `make_case.py --float <h>` (raise solid +z, CofR up, `ground` BC noSlip→slip via `@GROUND_*@` tokens, `ply2stl` z_offset, `float_height` in case_info) | ✅ 84f10c1 |
 | C.2 | Float run + convert: `convert_building_cfd.py --float-height` (`floatHeight` app_state attr → distinct key) + `run_case.sh` threads it; run tower h=15 end-to-end | ✅ f64af86 |
 | C.3 | Viewer: `floatHeight` through manifest/cases/building (mesh+bbox lift) + case labels + Ground/Float toggle | ✅ 2026-10-31 (tsc + 144 tests; :5174 fact-check: toggle swaps ground↔float, building renders elevated, Cd 1.463↔1.401) |
-| M.1 | `scripts/check_mesh.py` — pure `parse_checkmesh(text)` + CLI (runs `checkMesh` or reads a log) → `mesh_quality.json`; `tests/python/test_check_mesh.py` fixture | ⬜ |
-| M.2 | Pipeline wiring: `run_case.sh` captures the checkMesh log (reused for the cell guard) + calls `check_mesh.py`; `convert_building_cfd.py --mesh-quality` (mirrors `--forces`); `stage_public.py` carries `mesh_quality` into the manifest | ⬜ |
-| M.3 | Backfill the 2 existing cases (on-ground `dc79…` + float `a259…`): `checkMesh` → `mesh_quality.json` → patch sidecar → re-stage | ⬜ |
-| M.4 | Viewer: `MeshQuality` in `cases.ts` + `caseFromSidecar` decode; a Mesh block in `ui/metricsPanel.ts`; tests + :5174 fact-check | ⬜ |
+| M.1 | `scripts/check_mesh.py` — pure `parse_checkmesh(text)` + CLI (runs `checkMesh` or reads a log) → `mesh_quality.json`; `tests/python/test_check_mesh.py` fixture | ✅ 6dc5e4f |
+| M.2 | Pipeline wiring: `run_case.sh` captures the checkMesh log (reused for the cell guard) + calls `check_mesh.py`; `convert_building_cfd.py --mesh-quality` (mirrors `--forces`); `stage_public.py` carries `mesh_quality` into the manifest | ✅ 15d66af |
+| M.3 | Backfill the 2 existing cases (on-ground `dc79…` 1.51M cells + float `a259…` 0.51M cells): `checkMesh` → `mesh_quality.json` → patch sidecar (npz untouched) → re-stage | ✅ d0a4f08 |
+| M.4 | Viewer: `MeshQuality` in `cases.ts` + `caseFromSidecar` decode; a Mesh block in `ui/metricsPanel.ts`; tests + :5174 fact-check | ✅ 2026-10-31 (tsc + 149 app + 64 py; :5174 shows the Mesh block — on-ground case renders cells 1,508,962 / max skew 0.468 / mesh OK, matching the checkMesh count) |
 
 ## Why / scope
 
