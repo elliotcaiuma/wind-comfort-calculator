@@ -1,6 +1,10 @@
-// Entry point: scene + building + case picker (Phase 1 S4). Streamlines
-// (S5), indicators, force arrows and slices land in S6-S8.
+// Entry point: scene + case load. The top-bar control UI (case picker + the
+// Display ▾ menu) lives in ui/controls.ts; the legend (top-right) and the
+// axes/direction gizmo (bottom-left) are viewport overlays. Applying a display
+// state to the scene (show/hide + slice build) is inlined here, since it needs
+// the per-case field data.
 import * as THREE from "three";
+import type { Manifest } from "./data/cases";
 import {
   facadeCpStats,
   freestreamPRef,
@@ -9,6 +13,8 @@ import {
   RHO,
 } from "./data/metrics";
 import { caseLabel, loadCase, loadManifest } from "./ui/casePicker";
+import { buildControls, type Controls } from "./ui/controls";
+import type { DisplayState } from "./ui/displayConfig";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
@@ -65,13 +71,13 @@ function disposeGroup(g: THREE.Group): void {
 
 async function main(): Promise<void> {
   const handles = createScene(viewport);
-  // colorbar overlay (top-right); hidden until a case loads (A.2). The Display
-  // dropdown drives the speed<->cp swap and visibility in A.4.
+
+  // colour legend (top-right); its mode follows the active slice / streamline LUT
   const legendEl = createLegend();
   legendEl.style.display = "none";
   viewport.appendChild(legendEl);
-  // axis/direction gizmo (bottom-left): a view-aligned XYZ triad parented to
-  // the camera + a per-frame readout of the camera's spherical position
+
+  // axes/direction gizmo (bottom-left): camera-parented triad + spherical readout
   const gizmo = buildAxisGizmo();
   handles.camera.add(gizmo);
   handles.scene.add(handles.camera); // required for camera-parented children
@@ -85,15 +91,28 @@ async function main(): Promise<void> {
     const tgt = handles.controls.target.toArray() as Vec3;
     gizmoReadout.textContent = formatSphericalReadout(cameraSpherical(pos, tgt));
   };
+
+  // per-case scene objects
   let building: BuildingMesh | null = null;
   let stream: THREE.LineSegments | null = null;
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
-  // case-load generation: a load is superseded if a newer one started after it,
-  // so a slow earlier fetch can't clobber a newer case's scene
+  let sliceMesh: THREE.Mesh | null = null;
+  // case-load generation: a load is superseded if a newer one started after it
   let gen = 0;
 
-  let man;
+  // per-case slice state (set in load)
+  let slVel: UniformField | null = null;
+  let slPres: UniformField | null = null;
+  let slPRef = 0;
+  let slQ = 1;
+  let slVMax: number | null = null;
+  let slMode: "speed" | "cp" = "speed";
+  let slBBox: BBox | null = null;
+  let slGrid: { origin: Vec3; spacing: Vec3; dims: [number, number, number] } | null =
+    null;
+
+  let man: Manifest;
   try {
     man = await loadManifest();
   } catch (e) {
@@ -105,109 +124,26 @@ async function main(): Promise<void> {
     return;
   }
 
-  const controlsDiv = document.getElementById("controls");
-  const select = document.createElement("select");
-  for (const c of man.cases) {
-    const o = document.createElement("option");
-    o.value = c.key;
-    o.textContent = caseLabel(c);
-    select.appendChild(o);
+  // ---- slice build / teardown (needs the per-case fields) ----
+  function removeSlice(): void {
+    if (!sliceMesh) return;
+    handles.scene.remove(sliceMesh);
+    sliceMesh.geometry.dispose();
+    (sliceMesh.material as THREE.Material).dispose();
+    sliceMesh = null;
   }
-  controlsDiv?.appendChild(select);
-
-  // force-arrow toggle (enabled once a case with a forces block loads)
-  const forceToggle = document.createElement("label");
-  forceToggle.className = "toggle";
-  const forceCb = document.createElement("input");
-  forceCb.type = "checkbox";
-  forceCb.checked = true;
-  forceCb.disabled = true;
-  forceCb.addEventListener("change", () => {
-    if (forces) forces.visible = forceCb.checked;
-  });
-  forceToggle.append(forceCb, " Force arrows");
-  controlsDiv?.appendChild(forceToggle);
-
-  // ---- slice-plane controls (S8) ----
-  let sliceMesh: THREE.Mesh | null = null;
-  // per-case state, set in load()
-  let slVel: UniformField | null = null;
-  let slPres: UniformField | null = null;
-  let slPRef = 0;
-  let slQ = 1;
-  let slVMax = 10;
-  let slBBox: BBox | null = null;
-  let slGrid:
-    | { origin: [number, number, number]; spacing: [number, number, number]; dims: [number, number, number] }
-    | null = null;
-
-  const sliceBox = document.createElement("span");
-  sliceBox.className = "slice-controls";
-  const axisSel = document.createElement("select");
-  axisSel.title = "slice axis";
-  for (const [a, lab] of [
-    [0, "x"],
-    [1, "y"],
-    [2, "z"],
-  ] as const) {
-    const o = document.createElement("option");
-    o.value = String(a);
-    o.textContent = lab;
-    axisSel.appendChild(o);
-  }
-  const posSlider = document.createElement("input");
-  posSlider.type = "range";
-  const modeSel = document.createElement("select");
-  modeSel.title = "slice colour";
-  const mSpeed = document.createElement("option");
-  mSpeed.value = "speed";
-  mSpeed.textContent = "|U|";
-  const mCp = document.createElement("option");
-  mCp.value = "cp";
-  mCp.textContent = "Cp";
-  modeSel.append(mSpeed, mCp);
-  const opSlider = document.createElement("input");
-  opSlider.type = "range";
-  opSlider.min = "0.1";
-  opSlider.max = "1";
-  opSlider.step = "0.05";
-  opSlider.value = "0.75";
-  opSlider.title = "slice opacity";
-  sliceBox.append(" slice ", axisSel, posSlider, modeSel, opSlider);
-  controlsDiv?.appendChild(sliceBox);
-
-  /** Scale the position slider to the current axis's domain and centre it on
-   *  the building (falls back to the domain mid when no bbox). */
-  function setAxis(a: number): void {
-    if (!slGrid) return;
-    const o = slGrid.origin[a]!;
-    const sp = slGrid.spacing[a]!;
-    const n = slGrid.dims[a]!;
-    posSlider.min = String(o);
-    posSlider.max = String(o + (n - 1) * sp);
-    posSlider.step = String(sp);
-    posSlider.value = String(
-      slBBox ? 0.5 * (slBBox.min[a]! + slBBox.max[a]!) : o + ((n - 1) / 2) * sp
-    );
-  }
-
   function updateSlice(): void {
     if (!slVel || !slPres || !slGrid) return;
-    if (sliceMesh) {
-      handles.scene.remove(sliceMesh);
-      sliceMesh.geometry.dispose();
-      (sliceMesh.material as THREE.Material).dispose();
-      sliceMesh = null;
-    }
-    const axis = Number(axisSel.value) as 0 | 1 | 2;
-    const mode = modeSel.value as "speed" | "cp";
-    const field = mode === "speed" ? slVel : slPres;
-    const s = sliceField(field, { axis, value: Number(posSlider.value) });
+    removeSlice();
+    const sc = controls.slice();
+    const field = sc.mode === "speed" ? slVel : slPres;
+    const s = sliceField(field, { axis: sc.axis, value: sc.value });
     if (!s) return;
+    slMode = sc.mode;
     sliceMesh = buildSlicePlane(s, {
-      mode,
-      opacity: Number(opSlider.value),
-      vMax: slVMax,
+      mode: sc.mode,
+      opacity: sc.opacity,
+      vMax: slVMax ?? 10,
       q: slQ,
       pRef: slPRef,
       bbox: slBBox ?? undefined,
@@ -215,15 +151,48 @@ async function main(): Promise<void> {
     handles.scene.add(sliceMesh);
   }
 
-  axisSel.addEventListener("change", () => {
-    setAxis(Number(axisSel.value));
-    updateSlice();
-  });
-  posSlider.addEventListener("input", updateSlice);
-  modeSel.addEventListener("change", updateSlice);
-  opSlider.addEventListener("input", updateSlice);
+  // ---- legend: follow the active colour mode (slice mode if slicing, else |U|) ----
+  function refreshLegend(state: DisplayState): void {
+    if (slVMax == null) return; // no case loaded yet
+    const mode = state.slice ? slMode : "speed";
+    renderLegend(
+      legendEl,
+      scaleForMode(mode, slVMax),
+      mode === "speed" ? "|U| (m/s)" : "Cp"
+    );
+    legendEl.style.display = "";
+  }
 
-  const load = async (key: string) => {
+  // ---- apply a display state to the scene ----
+  function applyDisplay(state: DisplayState): void {
+    if (stream) stream.visible = state.flowVisible && state.flow === "streamlines";
+    if (windInd) windInd.visible = state.windIndicator;
+    if (forces) forces.visible = state.forceArrows;
+    handles.grid.visible = state.groundPlane;
+    if (state.slice) updateSlice();
+    else removeSlice();
+    refreshLegend(state);
+  }
+
+  // slice sub-control changed: rebuild the slice (no-op while the overlay is off)
+  function onSliceChanged(): void {
+    if (!controls.state().slice) return;
+    updateSlice();
+    refreshLegend(controls.state());
+  }
+
+  // ---- top-bar controls (DOM in ui/controls.ts) ----
+  // The hoisted functions above (updateSlice / onSliceChanged) and `load` read
+  // `controls`; that is safe — a function body only runs once `controls` is set.
+  const controls: Controls = buildControls(document.getElementById("controls"), {
+    onCaseSelect: (key) => void load(key),
+    onDisplay: (state) => applyDisplay(state),
+    onSlice: () => onSliceChanged(),
+  });
+  controls.setCases(man.cases.map((c) => ({ key: c.key, label: caseLabel(c) })));
+
+  // ---- load a case: build every scene object, then apply the display state ----
+  async function load(key: string): Promise<void> {
     const myGen = ++gen;
     const current = () => myGen === gen; // false once a newer load starts
     try {
@@ -248,7 +217,6 @@ async function main(): Promise<void> {
       const { x, y, z } = gridCoordArrays(entry.grid);
       const uInf = f?.U_inf_mps ?? entry.speed;
 
-      // streamlines: seed plane 30 m upstream, RK2 through the velocity field
       const field: UniformField = {
         origin: entry.grid.origin,
         spacing: entry.grid.spacing,
@@ -256,7 +224,6 @@ async function main(): Promise<void> {
         values: npz.velocity,
         channels: 3,
       };
-      // slice-plane state (S8): velocity + pressure fields, Cp normalisation
       slVel = field;
       slPres = { ...field, values: npz.pressure, channels: 1 };
       slGrid = {
@@ -268,9 +235,8 @@ async function main(): Promise<void> {
       slQ = 0.5 * RHO * uInf * uInf;
       slVMax = entry.speed;
       slPRef = freestreamPRef(npz.pressure, x, y, z);
-      setAxis(Number(axisSel.value));
-      updateSlice();
 
+      // streamlines: seed plane 30 m upstream, RK2 through the velocity field
       const d = flowDirection(entry.az, entry.el);
       const seeds = seedPlaneForBuilding(d, b.bbox, entry.grid, 10);
       // solid=b.bbox stops each path before it can dip through the mesh
@@ -281,14 +247,9 @@ async function main(): Promise<void> {
       }
       stream = buildStreamlines(lines, entry.speed);
       handles.scene.add(stream);
-      // colorbar for the active (speed) mode — matches the streamline LUT
-      // (both normalise |U| by entry.speed); A.4 wires the speed<->cp swap
-      renderLegend(legendEl, scaleForMode("speed", entry.speed), "|U| (m/s)");
-      legendEl.style.display = "";
 
-      // wind indicator: freestream arrow upstream + ground compass at the
-      // case's az/el, centered on the building's bbox center (FOAM)
-      const bc: [number, number, number] = [
+      // wind indicator: freestream arrow upstream + ground compass at az/el
+      const bc: Vec3 = [
         0.5 * (b.bbox.min[0]! + b.bbox.max[0]!),
         0.5 * (b.bbox.min[1]! + b.bbox.max[1]!),
         0.5 * (b.bbox.min[2]! + b.bbox.max[2]!),
@@ -308,11 +269,29 @@ async function main(): Promise<void> {
         }
         forces = buildForceArrows(f);
         handles.scene.add(forces);
-        forceCb.checked = true;
-        forceCb.disabled = false;
+        controls.setForcesAvailable(true);
       } else {
-        forceCb.disabled = true;
+        if (forces) {
+          handles.scene.remove(forces);
+          disposeGroup(forces);
+          forces = null;
+        }
+        controls.setForcesAvailable(false);
       }
+
+      // scale the slice position slider to this case's current axis, centred on
+      // the building (falls back to the domain mid when no bbox)
+      const axis = controls.slice().axis;
+      const o = slGrid!.origin[axis]!;
+      const sp = slGrid!.spacing[axis]!;
+      const n = slGrid!.dims[axis]!;
+      const centre = slBBox
+        ? 0.5 * (slBBox.min[axis]! + slBBox.max[axis]!)
+        : o + ((n - 1) / 2) * sp;
+      controls.setSliceDomain(o, o + (n - 1) * sp, sp, centre);
+
+      // apply the current display state (visibility + slice + legend)
+      applyDisplay(controls.state());
 
       // metrics panel: forces + Lawson badge + facade Cp + convergence
       if (metricsEl) {
@@ -334,9 +313,8 @@ async function main(): Promise<void> {
       if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);
     }
-  };
+  }
 
-  select.addEventListener("change", () => void load(select.value));
   await load(man.cases[0]!.key);
 }
 

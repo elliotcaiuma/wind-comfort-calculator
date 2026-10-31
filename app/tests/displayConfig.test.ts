@@ -10,7 +10,7 @@ describe("defaultDisplayState", () => {
     expect(defaultDisplayState()).toEqual({
       flow: "streamlines",
       flowVisible: true,
-      slice: false,
+      slice: true, // S8 shipped with a slice visible on load
       forceArrows: true,
       windIndicator: true,
       groundPlane: true,

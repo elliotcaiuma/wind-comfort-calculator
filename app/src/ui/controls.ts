@@ -1,0 +1,262 @@
+// Top-bar controls (Phase 1.5 A.4): the case picker plus a "Display ▾" menu
+// grouping the visual overlays (flow mode, slice, force arrows, wind indicator,
+// ground plane) and the slice sub-controls. Pure DOM + displayConfig state; it
+// emits events and main.ts applies them to the scene. The state transitions
+// themselves are covered by displayConfig's unit tests; this module is the thin
+// DOM layer (fact-checked on :5174).
+
+import {
+  defaultDisplayState,
+  setFlow,
+  toggleOverlay,
+  type DisplayState,
+  type FlowMode,
+  type OverlayKey,
+} from "./displayConfig";
+
+export type Axis = 0 | 1 | 2;
+export type SliceMode = "speed" | "cp";
+
+export interface SliceChange {
+  axis: Axis;
+  value: number;
+  mode: SliceMode;
+  opacity: number;
+}
+
+/** What changed when a display-state mutation is emitted. */
+export type DisplayChange = OverlayKey | "flow" | "flowVisible";
+
+export interface ControlsHandlers {
+  onCaseSelect: (key: string) => void;
+  /** a display-state overlay / flow-mode change */
+  onDisplay: (state: DisplayState, changed: DisplayChange) => void;
+  /** a slice sub-control (axis/position/mode/opacity) changed */
+  onSlice: (s: SliceChange) => void;
+}
+
+export interface CaseOption {
+  key: string;
+  label: string;
+}
+
+export interface Controls {
+  /** the current display state (live) */
+  state: () => DisplayState;
+  /** the current slice sub-control values (live) */
+  slice: () => SliceChange;
+  /** populate the case picker */
+  setCases: (cases: CaseOption[]) => void;
+  /** enable/disable the force-arrows control for the loaded case */
+  setForcesAvailable: (ok: boolean) => void;
+  /** scale the slice position slider to the current axis's domain (value = centre) */
+  setSliceDomain: (min: number, max: number, step: number, value: number) => void;
+  /** mirror `s` into the DOM (call after an external state change) */
+  sync: (s: DisplayState) => void;
+}
+
+const OVERLAYS: { key: OverlayKey; label: string }[] = [
+  { key: "slice", label: "Slice" },
+  { key: "forceArrows", label: "Force arrows" },
+  { key: "windIndicator", label: "Wind indicator" },
+  { key: "groundPlane", label: "Ground plane" },
+];
+
+export function buildControls(
+  container: HTMLElement | null,
+  handlers: ControlsHandlers
+): Controls {
+  // no #controls: a no-op handle so callers needn't branch
+  if (!container) {
+    const s = defaultDisplayState();
+    const noSlice: SliceChange = { axis: 0, value: 0, mode: "speed", opacity: 0.75 };
+    return {
+      state: () => s,
+      slice: () => noSlice,
+      setCases: () => {},
+      setForcesAvailable: () => {},
+      setSliceDomain: () => {},
+      sync: () => {},
+    };
+  }
+
+  let state = defaultDisplayState();
+  const emit = (changed: DisplayChange) => handlers.onDisplay(state, changed);
+
+  // ---- case picker ----
+  const select = document.createElement("select");
+  select.title = "pre-baked case";
+  select.addEventListener("change", () => handlers.onCaseSelect(select.value));
+  container.appendChild(select);
+
+  // ---- Display menu ----
+  const details = document.createElement("details");
+  details.className = "display-menu";
+  const summary = document.createElement("summary");
+  summary.textContent = "Display";
+  details.appendChild(summary);
+  const panel = document.createElement("div");
+  panel.className = "display-panel";
+  details.appendChild(panel);
+  container.appendChild(details);
+
+  // flow radio: streamlines now; vectors is the Stage B placeholder
+  const flowRow = document.createElement("div");
+  flowRow.className = "display-row";
+  const flowLabel = document.createElement("span");
+  flowLabel.className = "display-rowlabel";
+  flowLabel.textContent = "Flow";
+  const radioWrap = document.createElement("span");
+  radioWrap.className = "radio-group";
+  flowRow.append(flowLabel, radioWrap);
+  for (const [mode, label] of [
+    ["streamlines", "Streamlines"],
+    ["vectors", "Vectors"],
+  ] as const) {
+    const id = `flow-${mode}`;
+    const r = document.createElement("input");
+    r.type = "radio";
+    r.name = "flow";
+    r.id = id;
+    r.value = mode;
+    r.checked = mode === state.flow;
+    if (mode === "vectors") {
+      r.disabled = true; // vector quiver arrives in Stage B
+      r.title = "vector quiver — arrives in Stage B";
+    }
+    r.addEventListener("change", () => {
+      if (!r.checked) return;
+      state = setFlow(state, mode as FlowMode);
+      emit("flow");
+    });
+    const l = document.createElement("label");
+    l.htmlFor = id;
+    l.textContent = label;
+    if (r.disabled) l.className = "disabled";
+    radioWrap.append(r, " ", l, "  ");
+  }
+  panel.appendChild(flowRow);
+
+  // overlay checkboxes
+  const overlayInputs = new Map<OverlayKey, HTMLInputElement>();
+  const overlayRow = document.createElement("div");
+  overlayRow.className = "display-row";
+  const overlayLabel = document.createElement("span");
+  overlayLabel.className = "display-rowlabel";
+  overlayLabel.textContent = "Show";
+  const checkboxWrap = document.createElement("span");
+  checkboxWrap.className = "check-group";
+  overlayRow.append(overlayLabel, checkboxWrap);
+  panel.appendChild(overlayRow);
+
+  // slice sub-controls row (revealed when the Slice overlay is on)
+  const sliceRow = document.createElement("div");
+  sliceRow.className = "display-row slice-row";
+  if (!state.slice) sliceRow.style.display = "none";
+  const sliceLabel = document.createElement("span");
+  sliceLabel.className = "display-rowlabel";
+  sliceLabel.textContent = "Plane";
+  sliceRow.appendChild(sliceLabel);
+
+  const axisSel = document.createElement("select");
+  axisSel.title = "slice axis";
+  for (const [a, lab] of [
+    [0, "x"],
+    [1, "y"],
+    [2, "z"],
+  ] as const) {
+    const o = document.createElement("option");
+    o.value = String(a);
+    o.textContent = lab;
+    axisSel.appendChild(o);
+  }
+  const posSlider = document.createElement("input");
+  posSlider.type = "range";
+  posSlider.min = "0";
+  posSlider.max = "1";
+  posSlider.step = "0.1";
+  posSlider.value = "0.5";
+  const modeSel = document.createElement("select");
+  modeSel.title = "slice colour";
+  const mSpeed = document.createElement("option");
+  mSpeed.value = "speed";
+  mSpeed.textContent = "|U|";
+  const mCp = document.createElement("option");
+  mCp.value = "cp";
+  mCp.textContent = "Cp";
+  modeSel.append(mSpeed, mCp);
+  const opSlider = document.createElement("input");
+  opSlider.type = "range";
+  opSlider.min = "0.1";
+  opSlider.max = "1";
+  opSlider.step = "0.05";
+  opSlider.value = "0.75";
+  opSlider.title = "slice opacity";
+  sliceRow.append(sliceLabel, axisSel, posSlider, modeSel, opSlider);
+
+  const readSlice = (): SliceChange => ({
+    axis: Number(axisSel.value) as Axis,
+    value: Number(posSlider.value),
+    mode: modeSel.value as SliceMode,
+    opacity: Number(opSlider.value),
+  });
+  for (const el of [axisSel, modeSel] as const)
+    el.addEventListener("change", () => handlers.onSlice(readSlice()));
+  for (const el of [posSlider, opSlider] as const)
+    el.addEventListener("input", () => handlers.onSlice(readSlice()));
+
+  // (build the checkbox listeners after sliceRow exists so they can reveal it)
+  for (const { key, label } of OVERLAYS) {
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.id = `ov-${key}`;
+    cb.checked = state[key];
+    cb.addEventListener("change", () => {
+      state = toggleOverlay(state, key);
+      for (const [k, input] of overlayInputs)
+        input.checked = state[k];
+      sliceRow.style.display = state.slice ? "" : "none";
+      emit(key);
+    });
+    const l = document.createElement("label");
+    l.htmlFor = cb.id;
+    l.textContent = label;
+    checkboxWrap.append(cb, " ", l, "  ");
+    overlayInputs.set(key, cb);
+  }
+
+  panel.appendChild(sliceRow);
+
+  return {
+    state: () => state,
+    slice: readSlice,
+    setCases: (cases) => {
+      select.replaceChildren();
+      for (const c of cases) {
+        const o = document.createElement("option");
+        o.value = c.key;
+        o.textContent = c.label;
+        select.appendChild(o);
+      }
+    },
+    setForcesAvailable: (ok) => {
+      const cb = overlayInputs.get("forceArrows");
+      if (cb) cb.disabled = !ok;
+    },
+    setSliceDomain: (min, max, step, value) => {
+      posSlider.min = String(min);
+      posSlider.max = String(max);
+      posSlider.step = String(step);
+      posSlider.value = String(value);
+    },
+    sync: (s) => {
+      state = s;
+      for (const [k, input] of overlayInputs) input.checked = s[k];
+      sliceRow.style.display = s.slice ? "" : "none";
+      radioWrap.querySelectorAll("input").forEach((i) => {
+        (i as HTMLInputElement).checked =
+          (i as HTMLInputElement).value === s.flow;
+      });
+    },
+  };
+}

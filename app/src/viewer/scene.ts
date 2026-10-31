@@ -10,6 +10,8 @@ export interface SceneHandles {
   camera: THREE.PerspectiveCamera;
   renderer: THREE.WebGLRenderer;
   controls: OrbitControls;
+  /** the ground GridHelper (toggled by the Display "Ground plane" overlay) */
+  grid: THREE.GridHelper;
   /** called each frame after controls.update(), before render (the gizmo HUD) */
   onFrame: (() => void) | null;
   resize: () => void;
@@ -71,6 +73,7 @@ export function createScene(container: HTMLElement): SceneHandles {
     camera,
     renderer,
     controls,
+    grid,
     onFrame: null,
     resize,
     dispose,
