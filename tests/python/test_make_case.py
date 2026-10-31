@@ -151,6 +151,7 @@ def _prepare(tmp_path: Path, **kw) -> Path:
         build_level=3,
         domain_factor=2.0,
         base_cell=2.0,
+        float=0.0,  # on the ground by default; pass float=<h> for a raised base
     )
     args.update(kw)
     return mk.prepare(argparse.Namespace(**args))
@@ -217,6 +218,38 @@ def test_prepare_domain_factor_selectable(tmp_path):
     info = json.loads((case / "case_info.json").read_text())
     assert info["domain_factor"] == 3.0
     assert info["domain"]["z"] == [0.0, 200.0]
+
+
+def _stl_vertex_zs(stl: Path) -> list:
+    """All vertex z coords from a binary little-endian STL (base 0, roof Lz)."""
+    data = stl.read_bytes()
+    n = struct.unpack_from("<I", data, 80)[0]
+    zs, off = [], 84
+    for _ in range(n):
+        for i in range(3):
+            zs.append(struct.unpack_from("<fff", data, off + 12 + i * 12)[2])
+        off += 50
+    return zs
+
+
+def test_prepare_float_case_slip_floor_and_raised_cofr(tmp_path):
+    h = 15.0
+    case = _prepare(tmp_path, float=h)
+    u = (case / "0" / "U").read_text()
+    # ground BC flips to a free-slip floor (fluid below the raised base);
+    # the value is the freestream, parallel to the floor (az=270 -> -y).
+    assert re.search(r"ground\n    \{\n        type        slip", u)
+    k = (case / "0" / "k").read_text()
+    assert re.search(r"ground\n    \{\n        type        zeroGradient", k)
+    # force CofR follows the raised body: z = h + Lz/2 = 15 + 25
+    cd = (case / "system" / "controlDict").read_text()
+    assert "CofR            (0 0 40)" in cd
+    # the solid is lifted to z in [h, h+Lz] = [15, 65]
+    zs = _stl_vertex_zs(case / "constant" / "triSurface" / "bldg.stl")
+    assert min(zs) == 15.0 and max(zs) == 65.0
+    info = json.loads((case / "case_info.json").read_text())
+    assert info["float_height"] == 15.0
+    assert info["CofR"] == [0.0, 0.0, 40.0]
 
 
 def test_prepare_rejects_unknown_building(tmp_path):
