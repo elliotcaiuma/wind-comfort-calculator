@@ -100,7 +100,7 @@ export function buildControls(
   details.appendChild(panel);
   container.appendChild(details);
 
-  // flow radio: streamlines now; vectors is the Stage B placeholder
+  // flow radio: streamlines (default) or the vector quiver
   const flowRow = document.createElement("div");
   flowRow.className = "display-row";
   const flowLabel = document.createElement("span");
@@ -120,10 +120,6 @@ export function buildControls(
     r.id = id;
     r.value = mode;
     r.checked = mode === state.flow;
-    if (mode === "vectors") {
-      r.disabled = true; // vector quiver arrives in Stage B
-      r.title = "vector quiver — arrives in Stage B";
-    }
     r.addEventListener("change", () => {
       if (!r.checked) return;
       state = setFlow(state, mode as FlowMode);
@@ -132,7 +128,6 @@ export function buildControls(
     const l = document.createElement("label");
     l.htmlFor = id;
     l.textContent = label;
-    if (r.disabled) l.className = "disabled";
     radioWrap.append(r, " ", l, "  ");
   }
   panel.appendChild(flowRow);

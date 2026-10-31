@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import type { BBox, UniformField } from "../src/viewer/geometry";
+import { quiverSamples } from "../src/viewer/vectors";
+
+/** Build a UniformField whose voxel (i,j,k) has velocity fill(i,j,k). */
+function field(
+  dims: [number, number, number],
+  fill: (i: number, j: number, k: number) => [number, number, number]
+): UniformField {
+  const [nx, ny, nz] = dims;
+  const values = new Float32Array(nx * ny * nz * 3);
+  for (let k = 0; k < nz; k++)
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++) {
+        const [ux, uy, uz] = fill(i, j, k);
+        const b = (k * ny + j) * nx + i;
+        values[b * 3] = ux;
+        values[b * 3 + 1] = uy;
+        values[b * 3 + 2] = uz;
+      }
+  return { origin: [0, 0, 0], spacing: [1, 1, 1], dims, values, channels: 3 };
+}
+
+describe("quiverSamples", () => {
+  it("subsamples a regular grid by `step` and reports pos/vel/speed", () => {
+    const f = field([4, 3, 2], () => [5, 2, 1]);
+    const out = quiverSamples(f, { step: 2 });
+    // i in {0,2}, j in {0,2}, k in {0}
+    expect(out.length).toBe(4);
+    const xs = out
+      .map((s) => s.pos)
+      .sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!);
+    expect(xs).toEqual([
+      [0, 0, 0],
+      [0, 2, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+    ]);
+    for (const s of out) {
+      expect(s.vel).toEqual([5, 2, 1]);
+      expect(s.speed).toBeCloseTo(Math.hypot(5, 2, 1), 5);
+    }
+  });
+
+  it("drops near-stagnant points below minSpeed", () => {
+    const f = field([3, 1, 1], (i) => (i === 1 ? [0, 0, 0] : [3, 0, 0]));
+    const out = quiverSamples(f, { step: 1, minSpeed: 0.5 });
+    expect(out.map((s) => s.pos[0]!)).toEqual([0, 2]);
+  });
+
+  it("drops building-interior voxels (strictly inside the bbox)", () => {
+    const f = field([4, 1, 1], () => [5, 0, 0]);
+    const solid: BBox = { min: [0.5, -0.5, -0.5], max: [2.5, 0.5, 0.5] };
+    const out = quiverSamples(f, { step: 1, solid });
+    expect(out.map((s) => s.pos[0]!)).toEqual([0, 3]);
+  });
+});

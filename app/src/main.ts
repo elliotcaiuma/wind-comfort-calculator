@@ -37,6 +37,7 @@ import { createScene } from "./viewer/scene";
 import { sliceField } from "./viewer/slice";
 import { buildSlicePlane } from "./viewer/slicePlane";
 import { buildStreamlines } from "./viewer/streamlines";
+import { buildVectorQuiver, quiverSamples } from "./viewer/vectors";
 import { buildWindIndicator } from "./viewer/windIndicator";
 
 const app = document.getElementById("app");
@@ -54,8 +55,11 @@ function setStatus(t: string): void {
 /** Dispose a group's geometry + materials (arrows/sprites/lines). */
 function disposeGroup(g: THREE.Group): void {
   g.traverse((o) => {
-    const obj = o as THREE.Mesh;
+    const obj = o as THREE.Mesh & {
+      instanceColor?: THREE.InstancedBufferAttribute | null;
+    };
     if (obj.geometry) obj.geometry.dispose();
+    obj.instanceColor?.dispose();
     const mat = obj.material as
       | THREE.Material
       | THREE.Material[]
@@ -95,6 +99,7 @@ async function main(): Promise<void> {
   // per-case scene objects
   let building: BuildingMesh | null = null;
   let stream: THREE.LineSegments | null = null;
+  let vectors: THREE.Group | null = null;
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
   let sliceMesh: THREE.Mesh | null = null;
@@ -166,6 +171,7 @@ async function main(): Promise<void> {
   // ---- apply a display state to the scene ----
   function applyDisplay(state: DisplayState): void {
     if (stream) stream.visible = state.flowVisible && state.flow === "streamlines";
+    if (vectors) vectors.visible = state.flowVisible && state.flow === "vectors";
     if (windInd) windInd.visible = state.windIndicator;
     if (forces) forces.visible = state.forceArrows;
     handles.grid.visible = state.groundPlane;
@@ -247,6 +253,15 @@ async function main(): Promise<void> {
       }
       stream = buildStreamlines(lines, entry.speed);
       handles.scene.add(stream);
+
+      // vector quiver: the velocity grid as a field of arrows ("Vectors" mode)
+      const vsamples = quiverSamples(field, { solid: b.bbox });
+      if (vectors) {
+        handles.scene.remove(vectors);
+        disposeGroup(vectors);
+      }
+      vectors = buildVectorQuiver(vsamples, entry.speed);
+      handles.scene.add(vectors);
 
       // wind indicator: freestream arrow upstream + ground compass at az/el
       const bc: Vec3 = [

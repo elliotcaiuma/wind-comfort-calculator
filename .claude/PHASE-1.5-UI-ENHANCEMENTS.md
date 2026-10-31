@@ -1,8 +1,8 @@
 # Phase 1.5 — Viewer UI enhancements
 
-Status: **in progress** — Stage A scaffolding (started 2026-10-31). One commit per
-stage; fact-check each stage before the next (standing rule). Viewer runs on **:5174**
-(never 5173 — RTWT).
+Status: **in progress** — Stage A (scaffolding) done 2026-10-31; **Stage B**
+(viewer features) in progress. One commit per step; fact-check each step before
+the next (standing rule). Viewer runs on **:5174** (never 5173 — RTWT).
 
 ## Progress log
 
@@ -15,7 +15,8 @@ manual on :5174). Newest work at the bottom.
 | A.1 | Pure core: `displayConfig` / `cameraSpherical` / `colorScale` + vitest | ✅ 7e20555 |
 | A.2 | `legend.ts` colorbar (gradient + min/max + units) + test | ✅ b449f0f |
 | A.3 | `gizmoHud` (axis triad + spherical readout) + scene `onFrame` hook | ✅ 9f7194b |
-| A.4 | `ui/controls.ts` (Display ▾ + slice row) extract; slim `main.ts` | ⬜ |
+| A.4 | `ui/controls.ts` (Display ▾ + slice row) extract; slim `main.ts` | ✅ f4e10d9 |
+| B.1 | Vector quiver `viewer/vectors.ts` (subsampled arrows) + enable Vectors radio | ⬜ |
 
 ## Why / scope
 
