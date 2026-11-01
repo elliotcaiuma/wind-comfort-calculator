@@ -260,6 +260,19 @@ export function buildControls(
     slot.appendChild(v);
     return v;
   };
+  // a labelled row holding a range slider + its live value readout (the
+  // Density/Position/Opacity shape). Returns the readout span so a caller can
+  // refresh it after a programmatic value change.
+  const liveSliderRow = (
+    label: string,
+    slider: HTMLInputElement,
+    fmt: (v: string) => string,
+    parent: HTMLElement = panel
+  ): HTMLElement => {
+    const { slot } = labelledRow(label, parent);
+    slot.appendChild(slider);
+    return liveValue(slot, slider, fmt);
+  };
 
   // ── FLOW ──
   const dfl = defaultFlow();
@@ -290,7 +303,7 @@ export function buildControls(
     const l = document.createElement("label");
     l.htmlFor = id;
     l.textContent = label;
-    radioWrap.append(r, " ", l, "   ");
+    radioWrap.append(r, l); // spacing between pairs comes from .radio-group gap
   }
 
   // flow plane (3D volume or an axis-aligned slice)
@@ -318,13 +331,11 @@ export function buildControls(
     String(dfl.density),
     "flow density (more = denser)"
   );
-  {
-    const { slot } = labelledRow("Density");
-    slot.appendChild(densitySlider);
-    liveValue(slot, densitySlider, (v) => Number(v).toFixed(2));
-  }
+  liveSliderRow("Density", densitySlider, (v) => Number(v).toFixed(2));
 
-  // vector arrow length (vectors mode only) + live value
+  // vector arrow length (vectors mode only) + live value. Kept on labelledRow
+  // (not liveSliderRow) because syncFlowOptions must hide the whole ROW in
+  // streamlines mode, so it needs `vectorRow.row`, not just the readout span.
   const sizeSlider = mkRange(
     "0.5",
     "3",
@@ -334,8 +345,11 @@ export function buildControls(
   );
   const vectorRow = labelledRow("Vector");
   vectorRow.slot.appendChild(sizeSlider);
-  liveValue(vectorRow.slot, sizeSlider, (v) => Number(v).toFixed(1));
+  liveValue(vectorRow.slot, sizeSlider, (v) => Number(v).toFixed(2));
 
+  // A function declaration: hoisted to the top of buildControls, so the
+  // flow-mode radio handler above (defined earlier in this function) can call
+  // it — that handler runs only after `vectorRow` is initialised.
   function syncFlowOptions(): void {
     vectorRow.row.style.display = state.flow === "vectors" ? "" : "none";
   }
@@ -372,12 +386,15 @@ export function buildControls(
     "0.5",
     "slice position (metres along the axis)"
   );
-  let posVal: HTMLElement;
-  {
-    const { slot } = labelledRow("Position", sliceGroup);
-    slot.appendChild(posSlider);
-    posVal = liveValue(slot, posSlider, (v) => `${Number(v).toFixed(1)} m`);
-  }
+  const posVal = liveSliderRow(
+    "Position",
+    posSlider,
+    (v) => `${Number(v).toFixed(1)} m`,
+    sliceGroup
+  );
+  // until setSliceDomain rescales this slider to the case's world metres, its
+  // 0–1 default is meaningless — show nothing rather than a wrong unit.
+  posVal.textContent = "";
 
   // slice colour mode (|U| = speed, Cp = pressure coefficient)
   const modeSel = document.createElement("select");
@@ -393,11 +410,7 @@ export function buildControls(
 
   // slice opacity + live value
   const opSlider = mkRange("0.1", "1", "0.05", "0.75", "slice opacity");
-  {
-    const { slot } = labelledRow("Opacity", sliceGroup);
-    slot.appendChild(opSlider);
-    liveValue(slot, opSlider, (v) => Number(v).toFixed(2));
-  }
+  liveSliderRow("Opacity", opSlider, (v) => Number(v).toFixed(2), sliceGroup);
 
   const readSlice = (): SliceChange => ({
     axis: Number(axisSel.value) as Axis,

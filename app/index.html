@@ -103,11 +103,14 @@
         padding-top: 0.35rem;
         margin-top: 0.15rem;
       }
-      .display-row {
+      .display-row,
+      .display-checkrow {
         display: flex;
         align-items: center;
-        gap: 0.4rem;
         font-size: 0.85rem;
+      }
+      .display-row {
+        gap: 0.4rem;
       }
       .display-rowlabel {
         min-width: 74px;
@@ -134,19 +137,18 @@
         display: inline-flex;
         align-items: center;
         flex-wrap: wrap;
+        gap: .6rem;
       }
       .display-checkrow {
-        display: flex;
-        align-items: center;
-        gap: 0.35rem;
-        font-size: 0.85rem;
         padding-left: 0.15rem;
       }
       .display-row input[type="radio"],
       .display-checkrow input[type="checkbox"] {
         accent-color: #2a9df4;
-        margin: 0 0.2rem 0 0;
         vertical-align: middle;
+      }
+      .display-checkrow input[type="checkbox"] {
+        margin: 0 0.3rem 0 0;
       }
       .display-row label,
       .display-checkrow label {
