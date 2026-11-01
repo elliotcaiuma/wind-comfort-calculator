@@ -17,7 +17,7 @@ import { buildControls, type Controls } from "./ui/controls";
 import { buildPointInspector, type PointInspector } from "./ui/pointInspector";
 import type { DisplayState } from "./ui/displayConfig";
 import { planeToAxis, quiverStep, seedCount } from "./ui/flowConfig";
-import { planeLayer, regionBox, resolvePlane } from "./ui/flowPlane";
+import { planeLayer, regionBox } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
@@ -242,38 +242,18 @@ async function main(): Promise<void> {
   }
 
   // ---- flow rebuild (needs the per-case field + the flow sub-controls) ----
-  // Read `controls`/`currentEntry`/`sl*` — set before these are ever called (the
-  // same deferred-read pattern as `updateSlice`). Rebuilds only the flow objects;
-  // visibility is re-applied by the caller via `applyDisplay`.
-  function rebuildStreamlines(): void {
-    if (!slVel || !slBBox || !slGrid || !currentEntry) return;
+  // Shared flow-plane view, resolved ONCE per rebuild so the streamline seeder
+  // and the vector quiver draw the SAME neighbourhood and the SAME held
+  // coordinate (they must not drift apart). Reads `controls`/`currentEntry`/`sl*`
+  // — set before these are ever called (the same deferred-read pattern as
+  // `updateSlice`). Returns null when no field is loaded; rebuilders re-apply
+  // visibility via `applyDisplay`.
+  function flowView() {
     const vel = slVel;
     const bbox = slBBox;
     const grid = slGrid;
     const entry = currentEntry;
-    const f = controls.flow();
-    const axis = planeToAxis(f.plane);
-    const n = seedCount(f.density);
-    const dInf = flowDirection(entry.az, entry.el);
-    const seeds =
-      axis != null
-        ? axisSeedPlane(axis, bbox, grid, n)
-        : seedPlaneForBuilding(dInf, bbox, grid, n);
-    const lines = seeds.map((s) => integrateStreamline(vel, s, { solid: bbox }));
-    if (stream) {
-      handles.scene.remove(stream);
-      stream.geometry.dispose();
-    }
-    stream = buildStreamlines(lines, entry.speed, dInf);
-    handles.scene.add(stream);
-  }
-
-  function rebuildVectors(): void {
-    if (!slVel || !slBBox || !slGrid || !currentEntry) return;
-    const vel = slVel;
-    const bbox = slBBox;
-    const grid = slGrid;
-    const entry = currentEntry;
+    if (!vel || !bbox || !grid || !entry) return null;
     const f = controls.flow();
     const axis = planeToAxis(f.plane);
     const center: Vec3 = [
@@ -281,40 +261,58 @@ async function main(): Promise<void> {
       0.5 * (bbox.min[1]! + bbox.max[1]!),
       0.5 * (bbox.min[2]! + bbox.max[2]!),
     ];
-    // the flow-plane seam: one plane + one region for both renderers. In this
-    // stage the held position is the building centre (the Position/sweep slider
-    // lands it at a user value in Phase 1.9 stage 3).
-    const spec = axis == null ? null : resolvePlane(f.plane, center[axis]!);
+    // held coordinate: the building centre for now; the Position slider (stage 3)
+    // replaces this with the user's value. Snapped to the nearest voxel layer so
+    // BOTH renderers sit on the same physical layer (not one exact + one snapped).
+    const pos = axis == null ? 0 : center[axis]!;
+    const spec = axis == null ? null : { axis, pos };
+    const layer = spec ? planeLayer(spec, grid) : null;
     const region = regionBox(bbox, grid);
-    let vsamples: ReturnType<typeof quiverSamples>;
-    if (spec) {
-      const layer = planeLayer(spec, grid);
-      vsamples = quiverSamples(vel, {
-        solid: bbox,
-        step: quiverStep(f.density),
-        region,
-        planeAxis: spec.axis,
-        planeIndex: layer.index,
-      });
-    } else {
-      // 3D: bound the quiver to the building neighbourhood (regionBox), where
-      // the disturbed flow lives. (The 3D streamline rake is seeded upstream of
-      // the building, so it need not share this exact box.)
-      vsamples = quiverSamples(vel, {
-        solid: bbox,
-        step: quiverStep(f.density),
-        region,
-      });
+    return { vel, bbox, grid, entry, f, axis, spec, layer, region };
+  }
+
+  function rebuildStreamlines(): void {
+    const v = flowView();
+    if (!v) return;
+    const n = seedCount(v.f.density);
+    const dInf = flowDirection(v.entry.az, v.entry.el);
+    const seeds =
+      v.spec
+        // seed ON the snapped layer (v.layer.pos) so the streamlines sit on the
+        // same plane as the vector quiver, not half a voxel off it.
+        ? axisSeedPlane(v.spec.axis, v.bbox, v.grid, n, {
+            position: v.layer!.pos,
+          })
+        : seedPlaneForBuilding(dInf, v.bbox, v.grid, n);
+    const lines = seeds.map((s) => integrateStreamline(v.vel, s, { solid: v.bbox }));
+    if (stream) {
+      handles.scene.remove(stream);
+      stream.geometry.dispose();
     }
+    stream = buildStreamlines(lines, v.entry.speed, dInf);
+    handles.scene.add(stream);
+  }
+
+  function rebuildVectors(): void {
+    const v = flowView();
+    if (!v) return;
+    const vsamples = quiverSamples(v.vel, {
+      solid: v.bbox,
+      step: quiverStep(v.f.density),
+      // bound to the building neighbourhood (regionBox); on a plane, pin the
+      // held axis to the snapped layer so it is always sampled.
+      region: v.region,
+      ...(v.spec && v.layer ? { planeAxis: v.spec.axis, planeIndex: v.layer.index } : {}),
+    });
     if (vectors) {
       handles.scene.remove(vectors);
       disposeGroup(vectors);
     }
     vectors = buildVectorQuiver(
       vsamples,
-      entry.speed,
-      f.vectorScale,
-      flowDirection(entry.az, entry.el)
+      v.entry.speed,
+      v.f.vectorScale,
+      flowDirection(v.entry.az, v.entry.el)
     );
     handles.scene.add(vectors);
   }

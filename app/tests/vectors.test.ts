@@ -80,6 +80,22 @@ describe("quiverSamples", () => {
     expect(out.map((s) => s.pos[0]!).sort((a, b) => a - b)).toEqual([1, 2, 3]);
   });
 
+  it("pins the nearest voxel when the region is narrower than the step grid", () => {
+    const f = field([10, 1, 1], () => [5, 0, 0]); // x 0..9
+    const region: BBox = { min: [1, -1, -1], max: [3, 1, 1] }; // x 1..3
+    // step 4 -> the x subgrid is {0,4,8}, none inside [1,3]; the fallback pins the
+    // voxel nearest the region centre (x=2) so the quiver is never empty in-region.
+    const out = quiverSamples(f, { step: 4, region });
+    expect(out.map((s) => s.pos[0]!)).toEqual([2]);
+  });
+
+  it("drops a non-finite speed (a NaN voxel) instead of baking NaN into three.js", () => {
+    const f = field([3, 1, 1], (i) => (i === 1 ? [NaN, 0, 0] : [5, 0, 0]));
+    const out = quiverSamples(f, { step: 1 });
+    expect(out.map((s) => s.pos[0]!)).toEqual([0, 2]); // the NaN voxel (x=1) is dropped
+    for (const s of out) expect(Number.isFinite(s.speed)).toBe(true);
+  });
+
   it("without a plane keeps the full volume", () => {
     const f = field([4, 4, 4], () => [5, 0, 0]);
     const out = quiverSamples(f, { step: 2 });

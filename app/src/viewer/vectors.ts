@@ -54,20 +54,47 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
   const [nx, ny, nz] = f.dims;
   const [ox, oy, oz] = f.origin;
   const [sx, sy, sz] = f.spacing;
-  const hasPlane = planeAxis != null && planeIndex != null;
+  // the plane is active only for a valid held axis (0..2) AND a finite index —
+  // an out-of-range axis or a NaN index must not silently fall through to the
+  // full-volume path (both would mis-render a "single layer" request).
+  const hasPlane =
+    planeIndex != null &&
+    Number.isFinite(planeIndex) &&
+    (planeAxis === 0 || planeAxis === 1 || planeAxis === 2);
+  const oOf = [ox, oy, oz];
+  const sOf = [sx, sy, sz];
+  // clamp an index into [0, n-1]; a non-finite index (NaN/±∞) clamps to 0 so a
+  // stale or slider-sourced value can never read the flat buffer out of bounds.
+  const clampIdx = (t: number, n: number): number =>
+    Number.isFinite(t) ? Math.max(0, Math.min(n - 1, Math.trunc(t))) : 0;
   // index iterator per axis: when a plane is active, the plane axis is pinned to
   // the single snapped layer (not step-subsampled) so it is ALWAYS visited; the
   // other two axes stay on the usual `step` subgrid. This is what makes a plane
   // quiver reliably populated — the target layer is sampled directly rather than
-  // relying on a step-spaced layer coinciding with it (the old B2 bug).
+  // relying on a step-spaced layer coinciding with it (the old B2 bug). The other
+  // axes are additionally region-aware: if the region is narrower than one step
+  // (low density + a small building) the subgrid can miss it entirely, so pin the
+  // single voxel nearest the region centre instead of drawing nothing.
   const idxFor = (axis: 0 | 1 | 2): number[] => {
     const n = axis === 0 ? nx : axis === 1 ? ny : nz;
-    if (hasPlane && planeAxis === axis)
-      // clamp so a bypassed/stale index can never read the flat buffer out of
-      // bounds (planeLayer already clamps; this makes the contract local).
-      return [Math.max(0, Math.min(n - 1, planeIndex!))];
+    if (hasPlane && planeAxis === axis) return [clampIdx(planeIndex!, n)];
+    const o = oOf[axis]!;
+    const s = sOf[axis]!;
     const r: number[] = [];
     for (let t = 0; t < n; t += step) r.push(t);
+    if (region) {
+      const lo = region.min[axis]!;
+      const hi = region.max[axis]!;
+      const hits = r.some((t) => {
+        const w = o + t * s;
+        return w >= lo && w <= hi;
+      });
+      if (!hits) {
+        const mid = (lo + hi) / 2;
+        r.length = 0;
+        r.push(clampIdx(Math.round((mid - o) / s), n));
+      }
+    }
     return r;
   };
   // precompute the per-axis index lists once — idxFor allocates an array each
@@ -102,7 +129,9 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
         const uy = f.values[base * 3 + 1]!;
         const uz = f.values[base * 3 + 2]!;
         const speed = Math.hypot(ux, uy, uz);
-        if (speed < minSpeed) continue;
+        // `!(speed >= minSpeed)` (not `speed < minSpeed`) also drops a NaN speed,
+        // which `< minSpeed` would pass straight into three.js.
+        if (!(speed >= minSpeed)) continue;
         out.push({ pos: [x, y, z], vel: [ux, uy, uz], speed });
       }
     }

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { axisSeedPlane, foamToThree, type BBox } from "../src/viewer/geometry";
+import {
+  axisSeedPlane,
+  foamToThree,
+  growAxis,
+  type BBox,
+  type GridBox,
+} from "../src/viewer/geometry";
 
 const eq = (a: number[], b: number[]) =>
   a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 12)); // toBeCloseTo: -0 == 0
@@ -86,5 +92,18 @@ describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", (
     for (const s of swept) expect(s[2]).toBeCloseTo(10, 12);
     const def = axisSeedPlane(2, bbox, grid, 3);
     for (const s of def) expect(s[2]).toBeCloseTo(25, 12);
+  });
+});
+
+describe("growAxis", () => {
+  it("degenerate clip (<2 m span) re-centres on the clipped mid and may overhang a bound", () => {
+    const g: GridBox = { origin: [0, 0, 0], spacing: [1, 1, 1], dims: [5, 5, 5] }; // z 0..4
+    const sliver: BBox = { min: [0, 0, 3], max: [0, 0, 4] }; // 1 m tall, at the z top
+    const [lo, hi] = growAxis(sliver, g, 2, 1.0, 0);
+    // clipped to [2.5, 4] (span 1.5 < 2) -> re-centred on mid 3.25 to [2.25, 4.25];
+    // hi overhangs the domain top (4) by 0.25 — the documented degenerate behaviour
+    // that the shared regionBox / axisSeedPlane seam relies on.
+    expect(lo).toBeCloseTo(2.25, 6);
+    expect(hi).toBeCloseTo(4.25, 6);
   });
 });
