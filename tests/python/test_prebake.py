@@ -183,6 +183,23 @@ def test_mesh_source_ok_rejects_source_that_is_a_run_case(tmp_path):
     assert pb.mesh_source_ok(case_dir, other, cases_root) is None
 
 
+def test_mesh_source_ok_exempts_inline_seed(tmp_path):
+    # no explicit --mesh-source: resolve_mesh points mesh_source at runs[0] (the
+    # inline seed), which snaps FIRST and thereby *creates* the shared mesh — the
+    # guard must not reject it. The same source passed WITHOUT the seed (i.e. as
+    # an explicit --mesh-source that would be rmtree'd before re-running) still is.
+    cases_root = tmp_path / "cases"
+    seed = pb.Case("tower", "smooth", 5.0, 0.0, 0.0)
+    rest = pb.Case("tower", "smooth", 5.0, 45.0, 0.0)
+    runs = [seed, rest]
+    src, s = pb.resolve_mesh(runs, cases_root, None)
+    assert s is seed and src == cases_root / seed.name
+    _mesh_with_poly(src)
+    assert pb.mesh_source_ok(src, runs, cases_root, seed) is None
+    err = pb.mesh_source_ok(src, runs, cases_root)  # no seed -> external source
+    assert err is not None and "itself a case in this run" in err
+
+
 def test_assert_single_mesh():
     uni = [pb.Case("tower", "smooth", s, a, 0.0)
            for a in (0.0, 90.0) for s in (5.0, 10.0)]

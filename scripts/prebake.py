@@ -149,14 +149,17 @@ def resolve_mesh(runs: list[Case], cases_root: Path,
 
 
 def mesh_source_ok(mesh_source: Path | None, runs: list[Case],
-                   cases_root: Path) -> str | None:
-    """Validate an explicit --mesh-source before the loop (return an error
-    string, or None if safe). Guards the one-mesh-serves-all reuse: the source
-    must exist, carry a snapped mesh, and must NOT be a case this run is about
-    to rebuild — that case's stale dir is rmtree'd before re-running, which would
-    delete the very polyMesh every later case copies. Bites on supersede:
-    --min-iters puts a low-iter baked case back into `runs` while it is still the
-    mesh source."""
+                   cases_root: Path, seed: Case | None = None) -> str | None:
+    """Validate --mesh-source before the loop (return an error string, or None
+    if safe). Guards the one-mesh-serves-all reuse: the source must exist, carry
+    a snapped mesh, and must NOT be a case this run is about to rebuild — that
+    case's stale dir is rmtree'd before re-running, which would delete the very
+    polyMesh every later case copies. Bites on supersede: --min-iters puts a
+    low-iter baked case back into `runs` while it is still the mesh source.
+
+    The `seed` is exempt: with no explicit --mesh-source, resolve_mesh points
+    mesh_source at the inline seed (runs[0]), which snaps FIRST and thereby
+    *creates* the shared mesh rather than copying one — safe by construction."""
     if mesh_source is None:
         return None
     if not mesh_source.exists():
@@ -167,6 +170,8 @@ def mesh_source_ok(mesh_source: Path | None, runs: list[Case],
                 f"(no constant/polyMesh or <time>/polyMesh)")
     src = mesh_source.resolve()
     for c in runs:
+        if c is seed:
+            continue
         if (cases_root / c.name).resolve() == src:
             return (f"mesh-source {mesh_source} is itself a case in this run "
                     f"({c.name}); rebuilding it would delete the shared mesh "
@@ -279,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
 
     runs, skipped = classify(cases, cache_dir, args.min_iters)
     mesh_source, seed = resolve_mesh(runs, cases_root, args.mesh_source)
-    err = mesh_source_ok(mesh_source, runs, cases_root)
+    err = mesh_source_ok(mesh_source, runs, cases_root, seed)
     if err:
         ap.error(err)
 
