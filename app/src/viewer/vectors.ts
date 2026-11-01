@@ -9,7 +9,8 @@
 // the heads.
 
 import * as THREE from "three";
-import { speedLut } from "./color";
+import { SCENE_BG, speedLut } from "./color";
+import { flowEmphasis } from "./flowEmphasis";
 import { foamToThree, type BBox, type UniformField, type Vec3 } from "./geometry";
 
 export interface QuiverSample {
@@ -81,12 +82,17 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
 }
 
 /** Build a quiver Group (shaft LineSegments + head InstancedMesh) from samples.
- *  Arrow length = min(|U|·lenScale, 1.5·U∞·lenScale); color = speed LUT at U∞
- *  so it matches the streamlines and the legend. */
+ *  Arrow length = min(|U|·lenScale, 1.5·U∞·lenScale); color = the speed LUT
+ *  baked against the scene background by the flowEmphasis weight, so — like the
+ *  streamlines — the freestream washes out and the building-disturbed flow reads
+ *  at full strength. `dInf` (unit freestream direction, FOAM coords) drives the
+ *  weight; pass null to disable the fade (pure LUT colour). */
 export function buildVectorQuiver(
   samples: QuiverSample[],
   uInf: number,
-  lenScale = 1.0
+  lenScale = 1.0,
+  dInf: Vec3 | null = null,
+  bg: [number, number, number] = SCENE_BG
 ): THREE.Group {
   const group = new THREE.Group();
   const n = samples.length;
@@ -109,6 +115,14 @@ export function buildVectorQuiver(
   const pos = new THREE.Vector3();
   const col = new THREE.Color();
 
+  // bake a 0-255 LUT colour by the emphasis weight w against the bg (the same
+  // fake-alpha as the streamlines): w=1 keeps it, w->0 washes it to the bg.
+  const bake = (c: [number, number, number], w: number): [number, number, number] => [
+    bg[0]! + w * (c[0]! - bg[0]!),
+    bg[1]! + w * (c[1]! - bg[1]!),
+    bg[2]! + w * (c[2]! - bg[2]!),
+  ];
+
   for (let idx = 0; idx < n; idx++) {
     const { pos: sp, vel, speed } = samples[idx]!;
     const L = Math.min(speed * lenScale, maxLen);
@@ -118,13 +132,20 @@ export function buildVectorQuiver(
     dir.set(d[0]! / dLen, d[1]! / dLen, d[2]! / dLen);
     const tip: Vec3 = [t0[0]! + dir.x * L, t0[1]! + dir.y * L, t0[2]! + dir.z * L];
 
-    const c = speedLut(speed, uInf);
+    // freestream (right speed, along the wind) -> faint; disturbed -> full.
+    const align =
+      dInf != null
+        ? (vel[0]! * dInf[0]! + vel[1]! * dInf[1]! + vel[2]! * dInf[2]!) / speed
+        : 1;
+    const w = dInf != null ? flowEmphasis(speed, uInf, align) : 1;
+    const c = bake(speedLut(speed, uInf), w);
     const r = c[0] / 255, g = c[1] / 255, b = c[2] / 255;
     positions.push(t0[0]!, t0[1]!, t0[2]!, tip[0]!, tip[1]!, tip[2]!);
     colors.push(r, g, b, r, g, b);
 
-    const headLen = Math.min(3, Math.max(0.5, 0.35 * L));
-    const headRad = 0.32 * headLen;
+    // slim needle-like head: ≤ 40% of the shaft, up to 1.5 m, thin radius.
+    const headLen = Math.min(1.5, 0.4 * L);
+    const headRad = 0.26 * headLen;
     q.setFromUnitVectors(up, dir);
     scl.set(headRad, headLen, headRad);
     pos.set(tip[0]! - dir.x * headLen, tip[1]! - dir.y * headLen, tip[2]! - dir.z * headLen);

@@ -15,9 +15,11 @@ export interface FlowChange {
   vectorScale: number;
 }
 
-/** The defaults the viewer opens with (≈ today's n=10 seeds / step=6 quiver). */
+/** The defaults the viewer opens with. Density 0.4 (≈ n=10 seeds / step=7
+ *  quiver) — a touch sparser than the old 0.5 so the freestream stays airy; the
+ *  emphasis fade already hides the far field, so less combing reads cleaner. */
 export function defaultFlow(): FlowChange {
-  return { plane: "3d", density: 0.5, vectorScale: 1.0 };
+  return { plane: "3d", density: 0.4, vectorScale: 1.0 };
 }
 
 /** Streamline seed count from the normalized density: 4 at 0 → 20 at 1. */

@@ -2,6 +2,12 @@
 // PHASE-1-VIEWER.md). All LUTs return UNROUNDED floats in 0..255 (divide by
 // 255 before feeding three.js setRGB; PLY vertex colors use 0-255 ints).
 
+/** Scene background (0-255). The streamline + vector renderers bake a per-point
+ *  draw weight against this (fake alpha — three.js line/cone materials have no
+ *  per-vertex alpha), so the freestream washes out to the background while the
+ *  building-disturbed flow reads at full strength. Shared so both agree. */
+export const SCENE_BG: [number, number, number] = [16, 20, 24]; // #101418
+
 type Stop = [number, [number, number, number]];
 
 const hex = (h: string): [number, number, number] => [

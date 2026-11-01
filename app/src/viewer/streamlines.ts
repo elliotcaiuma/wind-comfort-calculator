@@ -10,11 +10,10 @@
 // so the paths are smooth rather than faceted.
 
 import * as THREE from "three";
-import { speedLut } from "./color";
+import { SCENE_BG, speedLut } from "./color";
 import { flowEmphasis } from "./flowEmphasis";
 import { catmullRomPoint, foamToThree, type Streamline, type Vec3 } from "./geometry";
 
-const DEFAULT_BG: [number, number, number] = [16, 20, 24]; // #101418
 /** extra Catmull-Rom points per integrated segment (2 -> ~0.17 m spacing). */
 const RESAMPLE = 2;
 
@@ -22,7 +21,7 @@ export function buildStreamlines(
   lines: Streamline[],
   uInf: number,
   dInf: Vec3,
-  bg: [number, number, number] = DEFAULT_BG
+  bg: [number, number, number] = SCENE_BG
 ): THREE.LineSegments {
   const positions: number[] = [];
   const colors: number[] = [];

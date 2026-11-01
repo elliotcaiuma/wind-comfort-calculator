@@ -288,7 +288,12 @@ async function main(): Promise<void> {
       handles.scene.remove(vectors);
       disposeGroup(vectors);
     }
-    vectors = buildVectorQuiver(vsamples, entry.speed, f.vectorScale);
+    vectors = buildVectorQuiver(
+      vsamples,
+      entry.speed,
+      f.vectorScale,
+      flowDirection(entry.az, entry.el)
+    );
     handles.scene.add(vectors);
   }
 
