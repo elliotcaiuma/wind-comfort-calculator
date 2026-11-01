@@ -179,8 +179,12 @@ export function computeMetrics(
   return { badge, sections, notes };
 }
 
-/** Sections open on first render (the rest start collapsed). */
-const OPEN_BY_DEFAULT = new Set(["forces", "pressure"]);
+/**
+ * Sections open on first render — empty, so every metrics section starts
+ * collapsed (the user's open/closed choice still persists across reloads via
+ * `priorOpen` below, so a section they expand stays open when they switch cases).
+ */
+const OPEN_BY_DEFAULT = new Set<string>();
 
 /** Render into a container element (browser-only; not exercised in node). */
 export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
