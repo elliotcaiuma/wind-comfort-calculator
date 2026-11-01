@@ -253,21 +253,17 @@ async function main(): Promise<void> {
     const f = controls.flow();
     const axis = planeToAxis(f.plane);
     const n = seedCount(f.density);
+    const dInf = flowDirection(entry.az, entry.el);
     const seeds =
       axis != null
         ? axisSeedPlane(axis, bbox, grid, n)
-        : seedPlaneForBuilding(
-            flowDirection(entry.az, entry.el),
-            bbox,
-            grid,
-            n
-          );
+        : seedPlaneForBuilding(dInf, bbox, grid, n);
     const lines = seeds.map((s) => integrateStreamline(vel, s, { solid: bbox }));
     if (stream) {
       handles.scene.remove(stream);
       stream.geometry.dispose();
     }
-    stream = buildStreamlines(lines, entry.speed);
+    stream = buildStreamlines(lines, entry.speed, dInf);
     handles.scene.add(stream);
   }
 

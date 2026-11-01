@@ -302,6 +302,10 @@ export interface Streamline {
   points: Vec3[];
   /** |U| (m/s) at each point */
   speeds: number[];
+  /** unit velocity direction (FOAM) at each point — parallel to `points`.
+   *  [0,0,0] where the field is undefined (e.g. a seed outside the domain).
+   *  Used by the renderers to fade freestream vs. building-disturbed flow. */
+  dirs: Vec3[];
 }
 
 /** Integrate one streamline: p' = U(p)/|U(p)| (arc-length parameterization),
@@ -324,11 +328,13 @@ export function integrateStreamline(
     q[2]! > solid.min[2]! && q[2]! < solid.max[2]!;
   const points: Vec3[] = [[seed[0], seed[1], seed[2]]];
   const speeds: number[] = [];
-  let v = sampleField(f, seed);
-  if (!v) return { points, speeds: [0] };
+  const dirs: Vec3[] = [];
   const sp = (a: number[]) => Math.hypot(a[0]!, a[1]!, a[2]!);
+  let v = sampleField(f, seed);
+  if (!v) return { points, speeds: [0], dirs: [[0, 0, 0]] };
   speeds.push(sp(v));
-  if (speeds[0]! < minSpeed) return { points, speeds };
+  dirs.push(normalize(v) ?? [0, 0, 0]);
+  if (speeds[0]! < minSpeed) return { points, speeds, dirs };
   let p: Vec3 = [seed[0], seed[1], seed[2]];
   for (let s = 0; s < maxSteps; s++) {
     const v1 = normalize(v);
@@ -349,12 +355,32 @@ export function integrateStreamline(
     if (inSolid(p2)) break; // no path point inside the building
     const v2s = sampleField(f, p2);
     if (!v2s) break;
-    const sp2 = sp(v2s);
     points.push(p2);
-    speeds.push(sp2);
-    if (sp2 < minSpeed) break;
+    speeds.push(sp(v2s));
+    dirs.push(normalize(v2s) ?? [0, 0, 0]);
+    if (speeds[speeds.length - 1]! < minSpeed) break;
     p = p2;
     v = v2s;
   }
-  return { points, speeds };
+  return { points, speeds, dirs };
+}
+
+/** One Catmull-Rom position: the point at fraction `t` between `p1` and `p2`
+ *  on the (uniform) curve through (p0, p1, p2, p3). t=0 → p1, t=1 → p2; for
+ *  four collinear equally-spaced points the curve is that straight segment.
+ *  Used by the streamline renderer to smooth the 0.5 m integrated polyline. */
+export function catmullRomPoint(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: number): Vec3 {
+  const t2 = t * t,
+    t3 = t2 * t;
+  const comp = (a: number, b: number, c: number, d: number): number =>
+    0.5 *
+    (2 * b +
+      (c - a) * t +
+      (2 * a - 5 * b + 4 * c - d) * t2 +
+      (-a + 3 * b - 3 * c + d) * t3);
+  return [
+    comp(p0[0]!, p1[0]!, p2[0]!, p3[0]!),
+    comp(p0[1]!, p1[1]!, p2[1]!, p3[1]!),
+    comp(p0[2]!, p1[2]!, p2[2]!, p3[2]!),
+  ];
 }

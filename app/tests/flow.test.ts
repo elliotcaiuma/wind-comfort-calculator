@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GridInfo, Vec3 } from "../src/data/cases";
 import {
+  catmullRomPoint,
   flowDirection,
   integrateStreamline,
   makeSeedPlane,
@@ -127,6 +128,22 @@ describe("integrateStreamline (RK2 midpoint, arc-length steps)", () => {
     for (const s of sl.speeds) expect(s).toBeCloseTo(2, 12);
   });
 
+  it("records a unit direction at each point (dirs parallel to points)", () => {
+    const sl = integrateStreamline(U, [10, 10, 10], { step: 0.5 });
+    expect(sl.dirs.length).toBe(sl.points.length);
+    for (const d of sl.dirs) {
+      // uniform (0,-2,0) field → every unit direction is (0,-1,0)
+      eq(d, [0, -1, 0]);
+    }
+  });
+
+  it("marks an out-of-domain seed with a zero direction (points, speeds, dirs stay parallel)", () => {
+    const sl = integrateStreamline(U, [1000, 1000, 1000]); // far outside the box
+    expect(sl.points).toHaveLength(1);
+    expect(sl.dirs).toHaveLength(1);
+    eq(sl.dirs[0]!, [0, 0, 0]);
+  });
+
   it("stops immediately when the seed is below minSpeed", () => {
     const slow = makeField([4, 4, 4], [1, 1, 1], () => [0.05, 0, 0], 3);
     const sl = integrateStreamline(slow, [2, 2, 2]);
@@ -197,5 +214,24 @@ describe("seedPlaneForBuilding", () => {
     expect(Math.max(...xs)).toBeGreaterThan(15);
     expect(Math.min(...zs)).toBeGreaterThanOrEqual(0); // ground clip
     expect(Math.max(...zs)).toBeGreaterThan(50); // above the roof
+  });
+});
+
+describe("catmullRomPoint (uniform Catmull-Rom, t between p1 and p2)", () => {
+  it("t=0 → p1, t=1 → p2", () => {
+    const p0: Vec3 = [0, 0, 0],
+      p1: Vec3 = [1, 0, 0],
+      p2: Vec3 = [2, 0, 0],
+      p3: Vec3 = [3, 0, 0];
+    eq(catmullRomPoint(p0, p1, p2, p3, 0), [1, 0, 0]);
+    eq(catmullRomPoint(p0, p1, p2, p3, 1), [2, 0, 0]);
+  });
+
+  it("is the straight segment for four collinear, equally-spaced points", () => {
+    const p0: Vec3 = [0, 0, 0],
+      p1: Vec3 = [1, 1, 0],
+      p2: Vec3 = [2, 2, 0],
+      p3: Vec3 = [3, 3, 0];
+    eq(catmullRomPoint(p0, p1, p2, p3, 0.5), [1.5, 1.5, 0]); // midpoint
   });
 });
