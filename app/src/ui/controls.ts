@@ -22,7 +22,12 @@ import {
   type FlowMode,
   type OverlayKey,
 } from "./displayConfig";
-import { defaultFlow, type FlowChange, type FlowPlane } from "./flowConfig";
+import {
+  defaultFlow,
+  planeToAxis,
+  type FlowChange,
+  type FlowPlane,
+} from "./flowConfig";
 
 export type Axis = 0 | 1 | 2;
 export type SliceMode = "speed" | "cp";
@@ -62,6 +67,9 @@ export interface Controls {
   setForcesAvailable: (ok: boolean) => void;
   /** scale the slice position slider to the current axis's domain (value = centre) */
   setSliceDomain: (min: number, max: number, step: number, value: number) => void;
+  /** scale the flow-plane Position slider to the held axis's domain (value = centre).
+   *  No-op from main.ts when the plane is "3d" (nothing to sweep). */
+  setPlaneDomain: (min: number, max: number, step: number, value: number) => void;
   /** mirror `s` into the DOM (call after an external state change) */
   sync: (s: DisplayState) => void;
 }
@@ -89,6 +97,7 @@ export function buildControls(
       setCurrentCase: () => {},
       setForcesAvailable: () => {},
       setSliceDomain: () => {},
+      setPlaneDomain: () => {},
       sync: () => {},
     };
   }
@@ -329,6 +338,38 @@ export function buildControls(
   planeSel.value = dfl.plane;
   labelledRow("Plane").slot.appendChild(planeSel);
 
+  // flow-plane position (the held coordinate sweep) — the z of the XY plane,
+  // etc. Shown only while a plane (not "3d") is selected; syncPlaneOptions
+  // toggles the row. setPlaneDomain rescales this 0–1 placeholder to the case's
+  // world metres along the held axis and defaults it to the building centre.
+  // Kept on labelledRow (not liveSliderRow) because syncPlaneOptions must hide
+  // the whole ROW in 3D, so it needs `planePosRow.row`, not just the readout.
+  const planePosSlider = mkRange(
+    "0",
+    "1",
+    "0.1",
+    "0.5",
+    "flow plane position (metres along the plane's normal axis)"
+  );
+  const planePosRow = labelledRow("Position");
+  planePosRow.slot.appendChild(planePosSlider);
+  const planePosVal = liveValue(
+    planePosRow.slot,
+    planePosSlider,
+    (v) => `${Number(v).toFixed(1)} m`
+  );
+  // until setPlaneDomain rescales this slider to the case's world metres, its
+  // 0–1 default is meaningless — show nothing rather than a wrong unit.
+  planePosVal.textContent = "";
+
+  // a function declaration: hoisted, so the planeSel handler below can call it.
+  // The Position row is only meaningful for a cut plane (xy/yz/xz), not "3d".
+  function syncPlaneOptions(): void {
+    planePosRow.row.style.display =
+      planeToAxis(planeSel.value as FlowPlane) != null ? "" : "none";
+  }
+  syncPlaneOptions();
+
   // flow density (normalized 0..1) + live value
   const densitySlider = mkRange(
     "0",
@@ -433,10 +474,15 @@ export function buildControls(
     plane: planeSel.value as FlowPlane,
     density: Number(densitySlider.value),
     vectorScale: Number(sizeSlider.value),
+    position: Number(planePosSlider.value),
   });
-  planeSel.addEventListener("change", () => handlers.onFlow(readFlow()));
+  planeSel.addEventListener("change", () => {
+    syncPlaneOptions();
+    handlers.onFlow(readFlow());
+  });
   densitySlider.addEventListener("input", () => handlers.onFlow(readFlow()));
   sizeSlider.addEventListener("input", () => handlers.onFlow(readFlow()));
+  planePosSlider.addEventListener("input", () => handlers.onFlow(readFlow()));
 
   // ── OVERLAYS ──
   section("Overlays");
@@ -505,6 +551,13 @@ export function buildControls(
       posSlider.step = String(step);
       posSlider.value = String(value);
       posVal.textContent = `${Number(value).toFixed(1)} m`;
+    },
+    setPlaneDomain: (min, max, step, value) => {
+      planePosSlider.min = String(min);
+      planePosSlider.max = String(max);
+      planePosSlider.step = String(step);
+      planePosSlider.value = String(value);
+      planePosVal.textContent = `${Number(value).toFixed(1)} m`;
     },
     sync: (s) => {
       state = s;

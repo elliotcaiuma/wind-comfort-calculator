@@ -19,13 +19,19 @@ export interface FlowChange {
   density: number;
   /** arrow length scale for the vector quiver (dimensionless). */
   vectorScale: number;
+  /** the held coordinate of the plane, world metres along the plane's normal
+   *  axis (the sweep). Ignored for "3d". A placeholder here — the DOM slider is
+   *  rescaled to the case's real domain (and defaulted to the building centre)
+   *  by controls.setPlaneDomain on load / plane change. */
+  position: number;
 }
 
 /** The defaults the viewer opens with. Density 0.4 (≈ n=10 seeds / step=7
  *  quiver) — a touch sparser than the old 0.5 so the freestream stays airy; the
- *  emphasis fade already hides the far field, so less combing reads cleaner. */
+ *  emphasis fade already hides the far field, so less combing reads cleaner.
+ *  `position` is a placeholder (0) until setPlaneDomain rescales the slider. */
 export function defaultFlow(): FlowChange {
-  return { plane: "3d", density: 0.4, vectorScale: 1.0 };
+  return { plane: "3d", density: 0.4, vectorScale: 1.0, position: 0 };
 }
 
 /** Streamline seed count from the normalized density: 4 at 0 → 20 at 1. */

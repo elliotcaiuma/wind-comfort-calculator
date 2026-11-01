@@ -40,7 +40,12 @@ describe("planeToAxis re-export", () => {
 });
 
 describe("defaultFlow", () => {
-  it("opens on full 3D at density 0.4 and unit vector scale", () => {
-    expect(defaultFlow()).toEqual({ plane: "3d", density: 0.4, vectorScale: 1.0 });
+  it("opens on full 3D at density 0.4, unit vector scale, and a placeholder position", () => {
+    expect(defaultFlow()).toEqual({
+      plane: "3d",
+      density: 0.4,
+      vectorScale: 1.0,
+      position: 0,
+    });
   });
 });
