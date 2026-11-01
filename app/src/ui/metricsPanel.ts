@@ -184,17 +184,39 @@ const OPEN_BY_DEFAULT = new Set(["forces", "pressure"]);
 
 /** Render into a container element (browser-only; not exercised in node). */
 export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
-  el.innerHTML = "";
+  // Rebuild ONLY the metrics content, inside a dedicated .metrics-body child
+  // that is created once and reused. Persistent controls the caller appends
+  // directly to `el` (the coordinate + point-inspection blocks) are siblings of
+  // .metrics-body and are never touched here — so a case reload neither
+  // collapses their state nor forces a re-append.
+  let body = el.querySelector<HTMLElement>(".metrics-body");
+  if (!body) {
+    body = document.createElement("div");
+    body.className = "metrics-body";
+    el.prepend(body); // first render: land above any persistent controls
+  }
+  // Preserve the user's open/closed choice per section across a reload: the
+  // panel is rebuilt from scratch on every load, so without this a section the
+  // user had expanded (e.g. Convergence) would snap back to its default when
+  // they pick a new speed. On the first render there is no prior state, so the
+  // defaults below apply.
+  const priorOpen = new Map<string, boolean>();
+  for (const d of body.querySelectorAll<HTMLDetailsElement>("details.metrics-section")) {
+    const id = d.dataset.id;
+    if (id) priorOpen.set(id, d.open);
+  }
+  body.innerHTML = "";
   if (data.badge) {
     const b = document.createElement("div");
     b.className = `badge badge-${data.badge.level}`;
     b.textContent = data.badge.value;
-    el.appendChild(b);
+    body.appendChild(b);
   }
   for (const s of data.sections) {
     const details = document.createElement("details");
     details.className = "metrics-section";
-    if (OPEN_BY_DEFAULT.has(s.id)) details.open = true;
+    details.dataset.id = s.id;
+    details.open = priorOpen.get(s.id) ?? OPEN_BY_DEFAULT.has(s.id);
     const summary = document.createElement("summary");
     summary.textContent = s.title;
     details.appendChild(summary);
@@ -208,12 +230,12 @@ export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
       list.append(dt, dd);
     }
     details.appendChild(list);
-    el.appendChild(details);
+    body.appendChild(details);
   }
   for (const n of data.notes) {
     const p = document.createElement("p");
     p.className = "note";
     p.textContent = n;
-    el.appendChild(p);
+    body.appendChild(p);
   }
 }

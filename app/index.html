@@ -286,7 +286,8 @@
         padding-top: 0.5rem;
         border-top: 1px solid #22303c;
       }
-      .coord-control .coord-label {
+      .coord-control .coord-label,
+      .point-header .coord-label {
         font-size: 0.74rem;
         text-transform: uppercase;
         letter-spacing: 0.06em;
@@ -294,6 +295,59 @@
       }
       .coord-control select {
         font-size: 0.8rem;
+      }
+      /* point-inspection block (below the coordinate readout) */
+      .point-inspector {
+        margin-top: 0.6rem;
+        padding-top: 0.5rem;
+        border-top: 1px solid #22303c;
+      }
+      .point-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin-bottom: 0.45rem;
+      }
+      .point-header select {
+        font-size: 0.8rem;
+        background: #1a2027;
+        color: #e6edf3;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        padding: 0.2rem 0.4rem;
+      }
+      .point-inputs {
+        display: flex;
+        gap: 0.4rem;
+        margin-bottom: 0.45rem;
+      }
+      .point-input {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 0.25rem;
+        min-width: 0;
+      }
+      .point-input span {
+        font-size: 0.78rem;
+        opacity: 0.72;
+        min-width: 0.75em;
+        text-align: center;
+      }
+      .point-input input {
+        width: 100%;
+        min-width: 0;
+        background: #1a2027;
+        color: #e6edf3;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        padding: 0.2rem 0.3rem;
+        font-size: 0.8rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .point-readout {
+        margin-top: 0.1rem;
       }
       .note {
         font-size: 0.72rem;

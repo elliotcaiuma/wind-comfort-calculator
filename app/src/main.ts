@@ -14,6 +14,7 @@ import {
 } from "./data/metrics";
 import { caseLabel, loadCase, loadManifest } from "./ui/casePicker";
 import { buildControls, type Controls } from "./ui/controls";
+import { buildPointInspector, type PointInspector } from "./ui/pointInspector";
 import type { DisplayState } from "./ui/displayConfig";
 import { planeToAxis, quiverStep, seedCount } from "./ui/flowConfig";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
@@ -93,8 +94,9 @@ async function main(): Promise<void> {
   viewport.appendChild(gizmoReadout);
 
   // coordinate readout mode (Cartesian / Spherical) + its dropdown. The dropdown
-  // lives in the metrics aside, below the metrics sections, and is re-appended
-  // after each render so it survives case reloads (appendChild moves the element).
+  // lives in the metrics aside, below the metrics sections. renderMetricsPanel
+  // rebuilds only its .metrics-body child, so this block (appended once here)
+  // is left untouched across case reloads.
   let coordMode: CoordMode = "spherical";
   const coordControl = document.createElement("div");
   coordControl.className = "coord-control";
@@ -117,6 +119,13 @@ async function main(): Promise<void> {
   });
   coordControl.append(coordLabel, coordSelect);
   metricsEl?.appendChild(coordControl);
+
+  // point-inspection block (below the coordinate readout): enter a point in
+  // Cartesian or spherical coords and read Ux/Uy/Uz/|U|/p/Cp there. Built once
+  // and appended to the aside here; renderMetricsPanel never touches it, so it
+  // persists across case reloads. null when there is no #metrics aside.
+  let pointInspector: PointInspector | null = null;
+  if (metricsEl) pointInspector = buildPointInspector(metricsEl);
 
   // click-to-probe readout (tooltip; hidden until the first successful probe)
   const probeEl = document.createElement("div");
@@ -349,6 +358,16 @@ async function main(): Promise<void> {
       slVMax = entry.speed;
       slPRef = freestreamPRef(npz.pressure, x, y, z);
 
+      // point-inspection: sample the same fields. Keeps the user's chosen point
+      // across the reload, so |U| at one spot can be compared across speeds.
+      pointInspector?.setField(
+        slVel,
+        slPres,
+        slPRef,
+        slQ,
+        flowDirection(entry.az, entry.el)
+      );
+
       // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
       rebuildStreamlines();
       rebuildVectors();
@@ -393,6 +412,7 @@ async function main(): Promise<void> {
         field: slVel!,
         target: foamToThree(bc),
         readout: probeEl,
+        onProbe: (f) => pointInspector?.setFromFoam(f[0]!, f[1]!, f[2]!),
       });
 
       // scale the slice position slider to this case's current axis, centred on
@@ -428,10 +448,10 @@ async function main(): Promise<void> {
           [b.bbox.min[2]!, b.bbox.max[2]!],
         ];
         const cp = facadeCpStats(npz.pressure, x, y, z, entry.grid, bBbox, uInf);
+        // renderMetricsPanel rebuilds only its .metrics-body child, so the
+        // coordinate + point-inspection blocks (appended to the aside at init)
+        // are left untouched — no re-append needed.
         renderMetricsPanel(metricsEl, computeMetrics(entry, ped, cp));
-        // keep the coordinates dropdown below the metrics sections (survives the
-        // innerHTML wipe above — appendChild re-mounts the same live element)
-        metricsEl.appendChild(coordControl);
       }
 
       setStatus(

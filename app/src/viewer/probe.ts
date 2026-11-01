@@ -46,8 +46,11 @@ export function attachProbe(opts: {
   /** three-coords point the probe plane passes through (building center) */
   target: Vec3;
   readout: HTMLElement;
+  /** called with the clicked point in FOAM coords (even out of domain) so an
+   *  external readout (the point-inspection panel) can fill from the click */
+  onProbe?: (foam: Vec3) => void;
 }): ProbeHandles {
-  const { canvas, camera, scene, field, target, readout } = opts;
+  const { canvas, camera, scene, field, target, readout, onProbe } = opts;
   const raycaster = new THREE.Raycaster();
   const plane = new THREE.Plane();
   const marker = new THREE.Mesh(
@@ -88,7 +91,9 @@ export function attachProbe(opts: {
       hide();
       return;
     }
-    const res = probeAt(field, threeToFoam([hit.x, hit.y, hit.z]));
+    const foam = threeToFoam([hit.x, hit.y, hit.z]);
+    onProbe?.(foam); // the point-inspection panel fills from this clicked point
+    const res = probeAt(field, foam);
     if (!res) {
       hide();
       return;
