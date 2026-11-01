@@ -176,6 +176,21 @@ describe("integrateStreamline (RK2 midpoint, arc-length steps)", () => {
     expect(free.points.some(inside)).toBe(true);
   });
 
+  it("stops when the path would leave the region (the ROI edge, D2)", () => {
+    // uniform -y flow; the region's y starts at 5, so the path from (10,15,10)
+    // in 0.5 m steps ends exactly at the y=5 box face (step 20), not past it.
+    const region: BBox = { min: [0, 5, 0], max: [20, 20, 20] };
+    const sl = integrateStreamline(U, [10, 15, 10], { step: 0.5, region });
+    const last = sl.points[sl.points.length - 1]!;
+    expect(last[1]!).toBeCloseTo(5.0, 12); // ends AT the region face
+    expect(sl.points.length).toBe(21); // seed + 20 steps
+    expect(sl.points.every((p) => p[1]! >= 5)).toBe(true);
+    // without the region the same path keeps flowing past the box edge
+    const free = integrateStreamline(U, [10, 15, 10], { step: 0.5 });
+    expect(free.points.length).toBeGreaterThan(21);
+    expect(free.points.some((p) => p[1]! < 5)).toBe(true);
+  });
+
   it("is second-order accurate on a turning field (RK2, not Euler)", () => {
     // U = (1, x, 0): direction turns with x. Arc-length ODE:
     //   x' = 1/√(1+x²), y' = x/√(1+x²)  =>  dy/dx = x  =>  y(x) = (x² − x₀²)/2

@@ -22,13 +22,14 @@ import {
   seedCount,
   type FlowPlane,
 } from "./ui/flowConfig";
-import { planeLayer, regionBox, resolvePlane } from "./ui/flowPlane";
+import { planeLayer, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
   axisSeedPlane,
   foamToThree,
   flowDirection,
+  inRegion,
   integrateStreamline,
   seedPlaneForBuilding,
   type BBox,
@@ -275,7 +276,17 @@ async function main(): Promise<void> {
     // physical layer (not one exact + one snapped).
     const spec = resolvePlane(f.plane, f.position);
     const layer = spec ? planeLayer(spec, grid) : null;
-    const region = regionBox(bbox, grid);
+    // The region both flow renderers honour = the ROI, defaulting to the FULL
+    // domain the CFD was solved on (roiDefaults) so the arrows already reach as
+    // far as the streamlines. Building-centre-relative: offsets from the bbox
+    // centre to each domain edge. (Stage 2 swaps roiDefaults for the ROI panel's
+    // live offsets; the region is otherwise unchanged.)
+    const centre: Vec3 = [
+      0.5 * (bbox.min[0]! + bbox.max[0]!),
+      0.5 * (bbox.min[1]! + bbox.max[1]!),
+      0.5 * (bbox.min[2]! + bbox.max[2]!),
+    ];
+    const region = roiBox(centre, grid, roiDefaults(centre, grid));
     return { vel, bbox, grid, entry, f, axis: spec?.axis ?? null, spec, layer, region };
   }
 
@@ -284,15 +295,22 @@ async function main(): Promise<void> {
     if (!v) return;
     const n = seedCount(v.f.density);
     const dInf = flowDirection(v.entry.az, v.entry.el);
-    const seeds =
+    const baseSeeds =
       v.spec
         // seed ON the snapped layer (v.layer.pos) so the streamlines sit on the
-        // same plane as the vector quiver, not half a voxel off it.
+        // same plane as the vector quiver, not half a voxel off it; span the
+        // region's in-plane extent (not the grown footprint) so they match it.
         ? axisSeedPlane(v.spec.axis, v.bbox, v.grid, n, {
             position: v.layer!.pos,
+            region: v.region,
           })
         : seedPlaneForBuilding(dInf, v.bbox, v.grid, n);
-    const lines = seeds.map((s) => integrateStreamline(v.vel, s, { solid: v.bbox }));
+    // Drop seeds outside the region (the rake can extend past a narrowed ROI;
+    // at the full-domain default every seed is inside, so this is a no-op).
+    const seeds = baseSeeds.filter((s) => inRegion(s, v.region));
+    const lines = seeds.map((s) =>
+      integrateStreamline(v.vel, s, { solid: v.bbox, region: v.region })
+    );
     if (stream) {
       handles.scene.remove(stream);
       stream.geometry.dispose();
@@ -307,8 +325,8 @@ async function main(): Promise<void> {
     const vsamples = quiverSamples(v.vel, {
       solid: v.bbox,
       step: quiverStep(v.f.density),
-      // bound to the building neighbourhood (regionBox); on a plane, pin the
-      // held axis to the snapped layer so it is always sampled.
+      // bound to the ROI (full domain by default — where the streamlines reach);
+      // on a plane, pin the held axis to the snapped layer so it is sampled.
       region: v.region,
       ...(v.spec && v.layer ? { planeAxis: v.spec.axis, planeIndex: v.layer.index } : {}),
     });

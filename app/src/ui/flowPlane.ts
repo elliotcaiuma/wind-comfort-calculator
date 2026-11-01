@@ -10,7 +10,13 @@
 // the target — so an XY plane rendered zero vectors. One PlaneSpec + one region
 // + a snapped layer fixes all of it.
 
-import { growAxis, type BBox, type GridBox } from "../viewer/geometry";
+import {
+  growAxis,
+  sampleBounds,
+  type BBox,
+  type GridBox,
+  type Vec3,
+} from "../viewer/geometry";
 
 /** which cut: a held-FOAM-axis plane, or "3d" (no plane — the full volume). */
 export type PlaneKind = "3d" | "xy" | "yz" | "xz";
@@ -64,6 +70,81 @@ export function regionBox(
   const b = growAxis(bbox, grid, 1, factor, marginM);
   const c = growAxis(bbox, grid, 2, factor, marginM);
   return { min: [a[0]!, b[0]!, c[0]!], max: [a[1]!, b[1]!, c[1]!] };
+}
+
+/** Region-of-interest offsets, in metres, measured from the building centre.
+ *  Each side (−/＋ per axis) is how far the box extends that direction from
+ *  centre; the control keeps them >= 0. `roiBox` turns these into the ONE BBox
+ *  the quiver AND the streamline seeder/integrator both honour, so the two flow
+ *  modes draw the same neighbourhood by construction. */
+export interface RoiOffsets {
+  xNeg: number;
+  xPos: number;
+  yNeg: number;
+  yPos: number;
+  zNeg: number;
+  zPos: number;
+}
+
+/** Per-axis slider geometry the ROI control needs: how far the −/＋ sides can
+ *  extend from `centre` before hitting the sampleable domain, and the grid step.
+ *  The −/＋ extents are asymmetric when the building is off-centre (e.g. the
+ *  ground floor limits −z). `roiDefaults` is derived from these, so the domain
+ *  edges have a single source of truth. */
+export function roiExtent(
+  centre: Vec3,
+  grid: GridBox,
+  axis: 0 | 1 | 2
+): { negMax: number; posMax: number; step: number } {
+  const dom = sampleBounds(grid.origin, grid.spacing, grid.dims);
+  const lo = dom.min[axis]!;
+  const hi = dom.max[axis]!;
+  const c = centre[axis]!;
+  return {
+    negMax: Math.max(0, c - lo),
+    posMax: Math.max(0, hi - c),
+    step: grid.spacing[axis]!,
+  };
+}
+
+/** Full-domain offsets: each side reaches that axis's domain edge (>= 0).
+ *  `roiBox(centre, grid, roiDefaults(...))` is exactly the sampleable box — the
+ *  region defaults to the whole domain the CFD was solved on (D1), so the arrows
+ *  already span as far as the streamlines flow, with no interaction. */
+export function roiDefaults(centre: Vec3, grid: GridBox): RoiOffsets {
+  const x = roiExtent(centre, grid, 0);
+  const y = roiExtent(centre, grid, 1);
+  const z = roiExtent(centre, grid, 2);
+  return {
+    xNeg: x.negMax,
+    xPos: x.posMax,
+    yNeg: y.negMax,
+    yPos: y.posMax,
+    zNeg: z.negMax,
+    zPos: z.posMax,
+  };
+}
+
+/** centre ± the offsets, clamped to the sampleable box (the voxel-centre
+ *  envelope). This is THE region both flow renderers honour. A degenerate
+ *  (near-zero) side is left as-is rather than re-growing: the quiver's
+ *  narrow-region fallback and the seeder's strict-inside filter handle it. */
+export function roiBox(centre: Vec3, grid: GridBox, off: RoiOffsets): BBox {
+  const dom = sampleBounds(grid.origin, grid.spacing, grid.dims);
+  const clamp = (v: number, i: 0 | 1 | 2): number =>
+    Math.max(dom.min[i]!, Math.min(dom.max[i]!, v));
+  return {
+    min: [
+      clamp(centre[0]! - off.xNeg, 0),
+      clamp(centre[1]! - off.yNeg, 1),
+      clamp(centre[2]! - off.zNeg, 2),
+    ],
+    max: [
+      clamp(centre[0]! + off.xPos, 0),
+      clamp(centre[1]! + off.yPos, 1),
+      clamp(centre[2]! + off.zPos, 2),
+    ],
+  };
 }
 
 /** Snap a plane to the nearest voxel layer (the B2 fix): the index along

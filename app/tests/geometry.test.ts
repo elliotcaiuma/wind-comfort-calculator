@@ -3,6 +3,7 @@ import {
   axisSeedPlane,
   foamToThree,
   growAxis,
+  inRegion,
   type BBox,
   type GridBox,
 } from "../src/viewer/geometry";
@@ -92,6 +93,45 @@ describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", (
     for (const s of swept) expect(s[2]).toBeCloseTo(10, 12);
     const def = axisSeedPlane(2, bbox, grid, 3);
     for (const s of def) expect(s[2]).toBeCloseTo(25, 12);
+  });
+
+  it("opts.region spans the region's in-plane extent (not the grown footprint)", () => {
+    // axis 2 (XY): in-plane axes are x (a=0) and y (b=1); held axis z = centre 25.
+    // region x ∈ [-30,20], y ∈ [-10,15] -> the seeds span exactly that, unlike
+    // the grown footprint (x ∈ [-20,20]) that no-region uses.
+    const region: BBox = { min: [-30, -10, 5], max: [20, 15, 40] };
+    const seeds = axisSeedPlane(2, bbox, grid, 5, { region });
+    const xs = seeds.map((s) => s[0]!).sort((a, b) => a - b);
+    const ys = seeds.map((s) => s[1]!).sort((a, b) => a - b);
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([-30, 20]);
+    expect([Math.min(...ys), Math.max(...ys)]).toEqual([-10, 15]);
+    for (const s of seeds) expect(s[2]).toBeCloseTo(25, 12); // held axis still centred
+  });
+
+  it("opts.region is clipped to the domain when it would run past it", () => {
+    // a region wider than the domain -> the span clamps to the domain bounds
+    const region: BBox = { min: [-200, -200, 0], max: [200, 200, 100] };
+    const seeds = axisSeedPlane(2, bbox, grid, 3, { region });
+    const xs = seeds.map((s) => s[0]!).sort((a, b) => a - b);
+    const ys = seeds.map((s) => s[1]!).sort((a, b) => a - b);
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([-60, 58]);
+    expect([Math.min(...ys), Math.max(...ys)]).toEqual([-60, 58]);
+  });
+});
+
+describe("inRegion: inclusive box membership (the seed filter)", () => {
+  const box: BBox = { min: [0, 0, 0], max: [10, 10, 10] };
+
+  it("true strictly inside; true on a boundary face/corner", () => {
+    expect(inRegion([5, 5, 5], box)).toBe(true);
+    expect(inRegion([0, 5, 5], box)).toBe(true); // min face
+    expect(inRegion([10, 10, 10], box)).toBe(true); // max corner
+  });
+
+  it("false just outside on any axis", () => {
+    expect(inRegion([10.5, 5, 5], box)).toBe(false);
+    expect(inRegion([-0.5, 5, 5], box)).toBe(false);
+    expect(inRegion([5, 5, 11], box)).toBe(false);
   });
 });
 

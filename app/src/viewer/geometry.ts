@@ -194,6 +194,18 @@ export function growAxis(
   return [lo, hi];
 }
 
+/** Membership test of a point against a box (the seed filter): true when `p`
+ *  is within `box` on every axis (inclusive, so a seed sitting on the ROI
+ *  boundary survives). The complement of the strict-bound `outOfRegion` stop
+ *  inside the integrator. */
+export function inRegion(p: Vec3, box: BBox): boolean {
+  return (
+    p[0]! >= box.min[0]! && p[0]! <= box.max[0]! &&
+    p[1]! >= box.min[1]! && p[1]! <= box.max[1]! &&
+    p[2]! >= box.min[2]! && p[2]! <= box.max[2]!
+  );
+}
+
 /** Seed plane for a building case: 30 m upstream of the bbox center, sized
  *  to `factor`× the building's projected extent on the plane (+`marginM` per
  *  axis), then clipped against the domain's z range so no seed lands below
@@ -263,13 +275,16 @@ export function seedPlaneForBuilding(
  *  Companion to `seedPlaneForBuilding` (the upstream rake) for the "seed on a
  *  chosen plane" flow mode: axis 0 = constant x (YZ), 1 = constant y (XZ),
  *  2 = constant z (XY). `opts.position` sets the held coordinate (the sweep);
- *  default = the bbox centre. n=1 → the single center seed; n<1 → none. */
+ *  default = the bbox centre. `opts.region` (the ROI) makes the two in-plane
+ *  axes span the region's extent (clipped to the domain) instead of the grown
+ *  building footprint, so the seed grid covers exactly where the user is
+ *  looking — matching the quiver. n=1 → the single center seed; n<1 → none. */
 export function axisSeedPlane(
   axis: 0 | 1 | 2,
   bbox: BBox,
   grid: GridBox,
   n: number,
-  opts: { marginM?: number; factor?: number; position?: number } = {}
+  opts: { marginM?: number; factor?: number; position?: number; region?: BBox } = {}
 ): Vec3[] {
   const marginM = opts.marginM ?? 10;
   const factor = opts.factor ?? 1.5;
@@ -289,8 +304,20 @@ export function axisSeedPlane(
     }
     return [];
   }
-  const [aLo, aHi] = growAxis(bbox, grid, a, factor, marginM);
-  const [bLo, bHi] = growAxis(bbox, grid, b, factor, marginM);
+  // With a region (the ROI) span the region's in-plane extent, clipped to the
+  // domain; without one, the grown-building footprint (backward compat). Both
+  // paths land on the same `span` so the seeds track exactly what is drawn.
+  const dom = sampleBounds(grid.origin, grid.spacing, grid.dims);
+  const span = (k: 0 | 1 | 2): [number, number] => {
+    if (opts.region) {
+      const lo = Math.max(opts.region.min[k]!, dom.min[k]!);
+      const hi = Math.min(opts.region.max[k]!, dom.max[k]!);
+      return lo <= hi ? [lo, hi] : [lo, lo]; // region off-domain on k → collapse
+    }
+    return growAxis(bbox, grid, k, factor, marginM);
+  };
+  const [aLo, aHi] = span(a);
+  const [bLo, bHi] = span(b);
   const pts: Vec3[] = [];
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
@@ -318,6 +345,10 @@ export interface StreamlineOpts {
    *  still sees fluid values, so an unguarded path can dip a few cm
    *  through the mesh (the factcheck's 55 "inside" points). */
   solid?: BBox;
+  /** region (the ROI, FOAM space): a path point that would land outside it is
+   *  not appended and integration stops — the streamline ends at the box edge.
+   *  At the full-domain region this coincides with the sampleable-box stop. */
+  region?: BBox;
 }
 
 export interface Streamline {
@@ -333,8 +364,9 @@ export interface Streamline {
 
 /** Integrate one streamline: p' = U(p)/|U(p)| (arc-length parameterization),
  *  RK2 midpoint method, dt = `step` meters. Stops when |U| < minSpeed (the
- *  final point is recorded), when a path point would enter `solid`, when
- *  the path leaves the sampleable box, or at maxSteps. */
+ *  final point is recorded), when a path point would enter `solid`, when it
+ *  leaves the `region` box, when it leaves the sampleable box, or at
+ *  maxSteps. */
 export function integrateStreamline(
   f: UniformField,
   seed: Vec3,
@@ -349,6 +381,12 @@ export function integrateStreamline(
     q[0]! > solid.min[0]! && q[0]! < solid.max[0]! &&
     q[1]! > solid.min[1]! && q[1]! < solid.max[1]! &&
     q[2]! > solid.min[2]! && q[2]! < solid.max[2]!;
+  const region = opts.region;
+  const outOfRegion = (q: Vec3): boolean =>
+    region !== undefined &&
+    (q[0]! < region.min[0]! || q[0]! > region.max[0]! ||
+      q[1]! < region.min[1]! || q[1]! > region.max[1]! ||
+      q[2]! < region.min[2]! || q[2]! > region.max[2]!);
   const points: Vec3[] = [[seed[0], seed[1], seed[2]]];
   const speeds: number[] = [];
   const dirs: Vec3[] = [];
@@ -375,7 +413,7 @@ export function integrateStreamline(
       p[1]! + step * v2[1]!,
       p[2]! + step * v2[2]!,
     ];
-    if (inSolid(p2)) break; // no path point inside the building
+    if (inSolid(p2) || outOfRegion(p2)) break; // building face / ROI edge
     const v2s = sampleField(f, p2);
     if (!v2s) break;
     points.push(p2);

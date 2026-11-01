@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { BBox } from "../src/viewer/geometry";
+import { sampleBounds, type BBox, type Vec3 } from "../src/viewer/geometry";
 import {
   planeLayer,
   planeToAxis,
   regionBox,
   resolvePlane,
+  roiBox,
+  roiDefaults,
+  roiExtent,
   type GridBox,
+  type RoiOffsets,
 } from "../src/ui/flowPlane";
 
 describe("planeToAxis", () => {
@@ -90,5 +94,54 @@ describe("regionBox: building bbox grown x1.5 + 10 m, clipped to the domain", ()
     expect(r.max[0]).toBeCloseTo(15, 6);
     expect(r.min[2]).toBeCloseTo(0, 6);
     expect(r.max[2]).toBeCloseTo(50, 6);
+  });
+});
+
+describe("roiExtent / roiDefaults / roiBox: the region-of-interest seam", () => {
+  // a domain whose x/y are centred on the building but whose floor is at z=0,
+  // so the building centre (z=25) is off-centre vertically: x/y ±49, z 0..78.
+  const grid: GridBox = { origin: [-49, -49, 0], spacing: [2, 2, 2], dims: [50, 50, 40] };
+  const centre: Vec3 = [0, 0, 25];
+
+  it("roiExtent: per-side extents from centre to the domain edge (+ the step)", () => {
+    expect(roiExtent(centre, grid, 0)).toEqual({ negMax: 49, posMax: 49, step: 2 });
+    expect(roiExtent(centre, grid, 1)).toEqual({ negMax: 49, posMax: 49, step: 2 });
+    // asymmetric: the ground floor (z=0) is 25 m below, the top (z=78) 53 m above
+    expect(roiExtent(centre, grid, 2)).toEqual({ negMax: 25, posMax: 53, step: 2 });
+  });
+
+  it("roiDefaults: each side reaches the domain edge (the full-domain default)", () => {
+    expect(roiDefaults(centre, grid)).toEqual({
+      xNeg: 49, xPos: 49, yNeg: 49, yPos: 49, zNeg: 25, zPos: 53,
+    });
+  });
+
+  it("roiBox(full defaults) === the sampleable box (the D1 invariant)", () => {
+    const dom = sampleBounds(grid.origin, grid.spacing, grid.dims);
+    const r = roiBox(centre, grid, roiDefaults(centre, grid));
+    expect(r).toEqual(dom);
+  });
+
+  it("roiBox: centre ± the offsets (an asymmetric narrow region)", () => {
+    const off: RoiOffsets = { xNeg: 10, xPos: 30, yNeg: 0, yPos: 20, zNeg: 5, zPos: 40 };
+    const r = roiBox(centre, grid, off);
+    expect(r.min).toEqual([-10, 0, 20]);
+    expect(r.max).toEqual([30, 20, 65]);
+  });
+
+  it("roiBox: clamps a side to the domain edge when it would run past it", () => {
+    // zNeg 100 runs past the floor (only 25 m available) -> clamps to z=0;
+    // zPos 200 runs past the top (only 53 m available) -> clamps to z=78.
+    const off: RoiOffsets = { xNeg: 0, xPos: 0, yNeg: 0, yPos: 0, zNeg: 100, zPos: 200 };
+    const r = roiBox(centre, grid, off);
+    expect(r.min[2]).toBe(0);
+    expect(r.max[2]).toBe(78);
+  });
+
+  it("roiBox: clamps the x sides to the domain bounds too", () => {
+    const off: RoiOffsets = { xNeg: 999, xPos: 999, yNeg: 0, yPos: 0, zNeg: 0, zPos: 0 };
+    const r = roiBox(centre, grid, off);
+    expect(r.min[0]).toBe(-49);
+    expect(r.max[0]).toBe(49);
   });
 });
