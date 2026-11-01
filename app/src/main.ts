@@ -15,6 +15,7 @@ import {
 import { caseLabel, loadCase, loadManifest } from "./ui/casePicker";
 import { buildControls, type Controls } from "./ui/controls";
 import { buildPointInspector, type PointInspector } from "./ui/pointInspector";
+import { buildRoiControls, type RoiControls } from "./ui/roiControls";
 import type { DisplayState } from "./ui/displayConfig";
 import {
   planeToAxis,
@@ -129,6 +130,20 @@ async function main(): Promise<void> {
   });
   coordControl.append(coordLabel, coordSelect);
   metricsEl?.appendChild(coordControl);
+
+  // Region-of-interest block (above the point inspector): six X−/X+/… sliders
+  // that narrow the box both flow renderers honour. Appended before the point
+  // inspector so it sits "just above" it. onRoi rebuilds the flow (the hoisted
+  // rebuilders + controls are set before any user interaction fires this — the
+  // same deferred-read pattern as the point-inspector's shared-mode closure).
+  let roiControls: RoiControls | null = null;
+  if (metricsEl) {
+    roiControls = buildRoiControls(metricsEl, () => {
+      rebuildStreamlines();
+      rebuildVectors();
+      applyFlowVisibility(controls.state());
+    });
+  }
 
   // point-inspection block (below the coordinate readout): enter a point in
   // Cartesian or spherical coords and read Ux/Uy/Uz/|U|/p/Cp there. Built once
@@ -277,13 +292,14 @@ async function main(): Promise<void> {
     // physical layer (not one exact + one snapped).
     const spec = resolvePlane(f.plane, f.position);
     const layer = spec ? planeLayer(spec, grid) : null;
-    // The region both flow renderers honour = the ROI, defaulting to the FULL
-    // domain the CFD was solved on (roiDefaults) so the arrows already reach as
-    // far as the streamlines. Building-centre-relative: offsets from the bbox
-    // centre to each domain edge. (Stage 2 swaps roiDefaults for the ROI panel's
-    // live offsets; the region is otherwise unchanged.)
+    // The region both flow renderers honour = the ROI (the single BBox that keeps
+    // the arrows and the streamlines in step). Building-centre-relative offsets
+    // from the bbox centre; the ROI panel's live sliders drive it, defaulting to
+    // the FULL domain the CFD was solved on (roiDefaults) when the user hasn't
+    // narrowed it — or when there is no aside to read the panel from.
     const centre = bboxCenter(bbox);
-    const region = roiBox(centre, grid, roiDefaults(centre, grid));
+    const off = roiControls ? roiControls.read() : roiDefaults(centre, grid);
+    const region = roiBox(centre, grid, off);
     return { vel, bbox, grid, entry, f, axis: spec?.axis ?? null, spec, layer, region };
   }
 
@@ -456,6 +472,10 @@ async function main(): Promise<void> {
       // on the building, BEFORE the flow rebuild so the first draw sits on the
       // right layer (mirrors the slice-domain rescale further down in load).
       syncPlaneDomain(controls.flow().plane);
+
+      // rescale the ROI sliders to this case's domain extents (reset to full),
+      // BEFORE the flow rebuild so flowView reads the full-domain region.
+      if (slBBox && slGrid) roiControls?.setDomain(bboxCenter(slBBox), slGrid);
 
       // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
       rebuildStreamlines();

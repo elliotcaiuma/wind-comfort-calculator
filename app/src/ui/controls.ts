@@ -28,6 +28,7 @@ import {
   type FlowChange,
   type FlowPlane,
 } from "./flowConfig";
+import { makeEditableReadout } from "./editableValue";
 
 export type Axis = 0 | 1 | 2;
 export type SliceMode = "speed" | "cp";
@@ -259,20 +260,15 @@ export function buildControls(
     return s;
   };
   // a live value readout appended after `slider`; `fmt` maps the raw slider
-  // value to its display text. Returns the span so callers can refresh it after
-  // a programmatic value change (e.g. setSliceDomain).
+  // value to its display text. Delegates to the shared double-click-to-edit
+  // readout (ui/editableValue.ts) so every value readout is typeable as well as
+  // draggable. Returns the span so callers can refresh/blank it after a
+  // programmatic value change (e.g. setSliceDomain).
   const liveValue = (
     slot: HTMLElement,
     slider: HTMLInputElement,
     fmt: (v: string) => string
-  ): HTMLElement => {
-    const v = document.createElement("span");
-    v.className = "display-val";
-    v.textContent = fmt(slider.value);
-    slider.addEventListener("input", () => (v.textContent = fmt(slider.value)));
-    slot.appendChild(v);
-    return v;
-  };
+  ): HTMLElement => makeEditableReadout(slot, slider, fmt);
   // a labelled row holding a range slider + its live value readout (the
   // Density/Position/Opacity shape). Returns the readout span so a caller can
   // refresh it after a programmatic value change.

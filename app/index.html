@@ -367,6 +367,51 @@
       .point-readout {
         margin-top: 0.1rem;
       }
+      /* region-of-interest block (above the point inspector) */
+      .roi-block {
+        margin-top: 0.6rem;
+        padding-top: 0.5rem;
+        border-top: 1px solid #22303c;
+      }
+      .roi-block summary {
+        cursor: pointer;
+        font-size: 0.74rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        opacity: 0.85;
+        padding: 0.2rem 0;
+        user-select: none;
+      }
+      .roi-body {
+        margin-top: 0.3rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+      }
+      .roi-row {
+        gap: 0.4rem;
+      }
+      .roi-row .display-rowlabel {
+        min-width: 30px;
+      }
+      .roi-row input[type="range"] {
+        flex: 1;
+        width: auto;
+      }
+      .roi-reset {
+        align-self: flex-end;
+        margin-top: 0.15rem;
+        background: #1a2027;
+        color: #e6edf3;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        padding: 0.2rem 0.6rem;
+        font-size: 0.78rem;
+        cursor: pointer;
+      }
+      .roi-reset:hover {
+        border-color: #2a9df4;
+      }
       .note {
         font-size: 0.72rem;
         opacity: 0.6;
