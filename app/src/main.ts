@@ -116,6 +116,7 @@ async function main(): Promise<void> {
   coordSelect.value = coordMode;
   coordSelect.addEventListener("change", () => {
     coordMode = coordSelect.value as CoordMode;
+    pointInspector?.setMode(coordMode); // the point inspector shares this mode
   });
   coordControl.append(coordLabel, coordSelect);
   metricsEl?.appendChild(coordControl);
@@ -125,7 +126,10 @@ async function main(): Promise<void> {
   // and appended to the aside here; renderMetricsPanel never touches it, so it
   // persists across case reloads. null when there is no #metrics aside.
   let pointInspector: PointInspector | null = null;
-  if (metricsEl) pointInspector = buildPointInspector(metricsEl);
+  if (metricsEl) {
+    pointInspector = buildPointInspector(metricsEl);
+    pointInspector.setMode(coordMode); // follow the shared coordinate mode
+  }
 
   // click-to-probe readout (tooltip; hidden until the first successful probe)
   const probeEl = document.createElement("div");

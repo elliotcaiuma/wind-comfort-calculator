@@ -1,8 +1,12 @@
 // Point-inspection control (Phase 1.8): a "Point inspection" block in the
-// metrics aside (below the coordinate readout). The user picks a coordinate
-// system — Cartesian (x,y,z) or physics-polar spherical (r,θ,φ) — enters a point
-// in the flow, and reads back the velocity components, |U|, gauge pressure and
-// Cp at that point. Out-of-domain points read "-".
+// metrics aside (below the coordinate readout). The user enters a point in the
+// flow and reads back the velocity components, |U|, gauge pressure and Cp at
+// that point. Out-of-domain points read "-".
+//
+// The coordinate system (Cartesian x,y,z vs physics-polar spherical r,θ,φ) is
+// SHARED with the top "Coordinates" control — there is no per-block dropdown.
+// main.ts drives it via setMode, and the input labels relabel per system, so
+// the active frame is always visible.
 //
 // The chosen point is held in ONE canonical FOAM-Cartesian value; the three
 // inputs are a view of it in the selected system. So switching systems, or a
@@ -58,6 +62,8 @@ export interface PointInspector {
   setField(vel: UniformField, pres: UniformField, pRef: number, q: number, flowDir: Vec3): void;
   /** fill the inputs from a FOAM-Cartesian point (e.g. a click-probe) */
   setFromFoam(x: number, y: number, z: number): void;
+  /** follow the shared coordinate-system mode (the top "Coordinates" control) */
+  setMode(mode: PointCoordMode): void;
 }
 
 const DASH = "-";
@@ -67,24 +73,15 @@ export function buildPointInspector(root: HTMLElement): PointInspector {
   const block = document.createElement("div");
   block.className = "point-inspector";
 
-  // header: label + the coordinate-system dropdown (the requested "dropdown menu")
+  // header: just the block label. The coordinate-system selector is shared with
+  // the top "Coordinates" control (main.ts calls setMode), so there is no
+  // per-block dropdown here.
   const header = document.createElement("div");
   header.className = "point-header";
   const label = document.createElement("span");
   label.className = "coord-label";
   label.textContent = "Point inspection";
-  const modeSel = document.createElement("select");
-  modeSel.title = "coordinate system";
-  for (const [val, lab] of [
-    ["cartesian", "Cartesian"],
-    ["spherical", "Spherical"],
-  ] as const) {
-    const o = document.createElement("option");
-    o.value = val;
-    o.textContent = lab;
-    modeSel.appendChild(o);
-  }
-  header.append(label, modeSel);
+  header.appendChild(label);
   block.appendChild(header);
 
   // three coordinate inputs (labels relabel per system)
@@ -203,12 +200,15 @@ export function buildPointInspector(root: HTMLElement): PointInspector {
   };
   for (const inp of inputs) inp.addEventListener("input", onInput);
 
-  modeSel.addEventListener("change", () => {
-    mode = modeSel.value as PointCoordMode;
+  // shared-mode hook (called by main.ts from the top "Coordinates" control):
+  // relabel the inputs, re-render the canonical point in the new system, re-sample.
+  function setMode(m: PointCoordMode): void {
+    if (m === mode) return; // unchanged — skip the re-render
+    mode = m;
     setSlotLabels();
     writeInputs();
     update();
-  });
+  }
 
   setSlotLabels();
 
@@ -243,5 +243,6 @@ export function buildPointInspector(root: HTMLElement): PointInspector {
       writeInputs();
       update();
     },
+    setMode,
   };
 }
