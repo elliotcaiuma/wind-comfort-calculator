@@ -5,6 +5,7 @@ import {
   quiverStep,
   seedCount,
 } from "../src/ui/flowConfig";
+import { planeToAxis as flowPlaneAxis } from "../src/ui/flowPlane";
 
 describe("seedCount: density 0..1 -> streamline seeds", () => {
   it("spans 4..20 and is monotonic non-decreasing", () => {
@@ -32,12 +33,9 @@ describe("quiverStep: density 0..1 -> subsample step", () => {
   });
 });
 
-describe("planeToAxis", () => {
-  it("maps xy->2 (constant z), yz->0 (constant x), xz->1 (constant y), 3d->null", () => {
-    expect(planeToAxis("xy")).toBe(2);
-    expect(planeToAxis("yz")).toBe(0);
-    expect(planeToAxis("xz")).toBe(1);
-    expect(planeToAxis("3d")).toBeNull();
+describe("planeToAxis re-export", () => {
+  it("re-exports the flowPlane mapping (wiring check; the mapping is tested in flowPlane.test.ts)", () => {
+    expect(planeToAxis).toBe(flowPlaneAxis);
   });
 });
 

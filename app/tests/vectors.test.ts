@@ -55,12 +55,29 @@ describe("quiverSamples", () => {
     expect(out.map((s) => s.pos[0]!)).toEqual([0, 3]);
   });
 
-  it("restricts to a single voxel-thick plane when planeAxis/planePos are set", () => {
+  it("restricts to the single snapped voxel layer at planeIndex along planeAxis", () => {
     const f = field([4, 4, 4], () => [5, 0, 0]);
-    const out = quiverSamples(f, { step: 1, planeAxis: 2, planePos: 1.0 });
-    // only the k=1 layer (z=1 within tolerance 0.5), 4×4 in-plane
+    const out = quiverSamples(f, { step: 1, planeAxis: 2, planeIndex: 1 });
+    // only the k=1 layer (z=1), 4×4 in-plane
     expect(out.length).toBe(16);
     for (const s of out) expect(s.pos[2]).toBeCloseTo(1, 5);
+  });
+
+  it("visits the snapped layer even when it is not on the step grid (B2)", () => {
+    // 12 z-layers (spacing 1), step 2 -> the z subgrid visits even layers only.
+    // The snapped plane layer k=3 is odd, so the old half-voxel tolerance test
+    // found nothing; the plane iterator now pins k=3 directly.
+    const f = field([4, 4, 12], () => [5, 0, 0]);
+    const out = quiverSamples(f, { step: 2, planeAxis: 2, planeIndex: 3 });
+    expect(out.length).toBe(4); // i,j in {0,2} × k=3
+    for (const s of out) expect(s.pos[2]).toBeCloseTo(3, 5);
+  });
+
+  it("bounds the quiver to the region of interest", () => {
+    const f = field([6, 1, 1], () => [5, 0, 0]);
+    const region: BBox = { min: [1, -1, -1], max: [3, 1, 1] };
+    const out = quiverSamples(f, { step: 1, region });
+    expect(out.map((s) => s.pos[0]!).sort((a, b) => a - b)).toEqual([1, 2, 3]);
   });
 
   it("without a plane keeps the full volume", () => {

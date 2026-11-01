@@ -76,4 +76,15 @@ describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", (
     expect(axisSeedPlane(2, bbox, grid, 1)).toEqual([[0, 0, 25]]);
     expect(axisSeedPlane(2, bbox, grid, 0)).toEqual([]);
   });
+
+  it("n=1 honours the swept position (not just the centre), like the n>=2 path", () => {
+    expect(axisSeedPlane(2, bbox, grid, 1, { position: 10 })).toEqual([[0, 0, 10]]);
+  });
+
+  it("opts.position overrides the held coordinate (the sweep); default centres", () => {
+    const swept = axisSeedPlane(2, bbox, grid, 3, { position: 10 });
+    for (const s of swept) expect(s[2]).toBeCloseTo(10, 12);
+    const def = axisSeedPlane(2, bbox, grid, 3);
+    for (const s of def) expect(s[2]).toBeCloseTo(25, 12);
+  });
 });

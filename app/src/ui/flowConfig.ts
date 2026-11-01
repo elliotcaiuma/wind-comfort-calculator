@@ -2,8 +2,14 @@
 // vectors live on, their density, and the vector arrow size. Mirrors
 // `displayConfig.ts` — pure state + converters so the mappings are unit-testable
 // under vitest's node env; the DOM layer (controls.ts) reads/writes it.
+//
+// The plane *geometry* (which axis is held, the region of interest, the snapped
+// voxel layer) lives in ./flowPlane — `FlowPlane` aliases its `PlaneKind` and
+// `planeToAxis` is re-exported from there.
 
-export type FlowPlane = "3d" | "xy" | "yz" | "xz";
+import type { PlaneKind } from "./flowPlane";
+
+export type FlowPlane = PlaneKind;
 
 export interface FlowChange {
   /** which plane the flow lives on: "3d" = full volume, else an axis-aligned
@@ -33,17 +39,6 @@ export function quiverStep(density: number): number {
   return Math.max(2, Math.round(10 - density * 8));
 }
 
-/** The fixed axis of a plane, or null for full 3D. FOAM axes: xy = horizontal
- *  (constant z → axis 2), yz = constant x (axis 0), xz = constant y (axis 1). */
-export function planeToAxis(p: FlowPlane): 0 | 1 | 2 | null {
-  switch (p) {
-    case "yz":
-      return 0;
-    case "xz":
-      return 1;
-    case "xy":
-      return 2;
-    default:
-      return null;
-  }
-}
+// `planeToAxis` moved to ./flowPlane (the flow-plane seam); re-exported here so
+// existing imports (main.ts, flowConfig.test.ts) are unchanged.
+export { planeToAxis } from "./flowPlane";

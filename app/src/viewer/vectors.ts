@@ -29,11 +29,16 @@ export interface QuiverOpts {
   minSpeed?: number;
   /** building bbox (FOAM): voxels strictly inside are dropped */
   solid?: BBox;
-  /** restrict to a single voxel-thick plane: keep only voxels whose coordinate
-   *  on `planeAxis` is within `spacing[axis]/2` of `planePos`. Both must be set
-   *  to activate (else the full volume is sampled). */
+  /** region of interest (FOAM): keep only voxels whose centre is inside it.
+   *  Bounds both the 3D volume and the in-plane extent to the building
+   *  neighbourhood (flowPlane.regionBox) so the quiver covers the same area as
+   *  the streamlines. */
+  region?: BBox;
+  /** restrict to the single voxel layer at `planeIndex` along `planeAxis`. The
+   *  index comes from flowPlane.planeLayer (the snapped layer, always
+   *  populated). Both must be set to activate (else the full volume is sampled). */
   planeAxis?: number;
-  planePos?: number;
+  planeIndex?: number;
 }
 
 /** Subsample the velocity grid into quiver samples: a regular `step`-spaced
@@ -43,24 +48,48 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
   const step = Math.max(1, Math.trunc(opts.step ?? 6));
   const minSpeed = opts.minSpeed ?? 0.15;
   const solid = opts.solid;
+  const region = opts.region;
   const planeAxis = opts.planeAxis;
-  const planePos = opts.planePos;
-  const planeTol =
-    planeAxis != null && planePos != null ? f.spacing[planeAxis]! / 2 : null;
+  const planeIndex = opts.planeIndex;
   const [nx, ny, nz] = f.dims;
   const [ox, oy, oz] = f.origin;
   const [sx, sy, sz] = f.spacing;
+  const hasPlane = planeAxis != null && planeIndex != null;
+  // index iterator per axis: when a plane is active, the plane axis is pinned to
+  // the single snapped layer (not step-subsampled) so it is ALWAYS visited; the
+  // other two axes stay on the usual `step` subgrid. This is what makes a plane
+  // quiver reliably populated — the target layer is sampled directly rather than
+  // relying on a step-spaced layer coinciding with it (the old B2 bug).
+  const idxFor = (axis: 0 | 1 | 2): number[] => {
+    const n = axis === 0 ? nx : axis === 1 ? ny : nz;
+    if (hasPlane && planeAxis === axis)
+      // clamp so a bypassed/stale index can never read the flat buffer out of
+      // bounds (planeLayer already clamps; this makes the contract local).
+      return [Math.max(0, Math.min(n - 1, planeIndex!))];
+    const r: number[] = [];
+    for (let t = 0; t < n; t += step) r.push(t);
+    return r;
+  };
+  // precompute the per-axis index lists once — idxFor allocates an array each
+  // call, so re-invoking it in the innermost loop would re-allocate per pair.
+  const ixs = idxFor(0);
+  const iys = idxFor(1);
+  const izs = idxFor(2);
   const out: QuiverSample[] = [];
-  for (let k = 0; k < nz; k += step) {
+  for (const k of izs) {
     const z = oz + k * sz;
-    for (let j = 0; j < ny; j += step) {
+    for (const j of iys) {
       const y = oy + j * sy;
-      for (let i = 0; i < nx; i += step) {
+      for (const i of ixs) {
         const x = ox + i * sx;
-        if (planeTol != null) {
-          const coord = [x, y, z][planeAxis!]!;
-          if (Math.abs(coord - planePos!) > planeTol) continue;
-        }
+        // region of interest: bound the quiver to the building neighbourhood.
+        if (
+          region &&
+          (x < region.min[0]! || x > region.max[0]! ||
+            y < region.min[1]! || y > region.max[1]! ||
+            z < region.min[2]! || z > region.max[2]!)
+        )
+          continue;
         if (
           solid &&
           x > solid.min[0]! && x < solid.max[0]! &&

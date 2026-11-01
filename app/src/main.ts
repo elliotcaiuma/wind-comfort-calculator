@@ -17,6 +17,7 @@ import { buildControls, type Controls } from "./ui/controls";
 import { buildPointInspector, type PointInspector } from "./ui/pointInspector";
 import type { DisplayState } from "./ui/displayConfig";
 import { planeToAxis, quiverStep, seedCount } from "./ui/flowConfig";
+import { planeLayer, regionBox, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
@@ -26,6 +27,7 @@ import {
   integrateStreamline,
   seedPlaneForBuilding,
   type BBox,
+  type GridBox,
   type UniformField,
   type Vec3,
 } from "./viewer/geometry";
@@ -167,8 +169,7 @@ async function main(): Promise<void> {
   let slVMax: number | null = null;
   let slMode: "speed" | "cp" = "speed";
   let slBBox: BBox | null = null;
-  let slGrid: { origin: Vec3; spacing: Vec3; dims: [number, number, number] } | null =
-    null;
+  let slGrid: GridBox | null = null;
 
   let man: Manifest;
   try {
@@ -268,9 +269,10 @@ async function main(): Promise<void> {
   }
 
   function rebuildVectors(): void {
-    if (!slVel || !slBBox || !currentEntry) return;
+    if (!slVel || !slBBox || !slGrid || !currentEntry) return;
     const vel = slVel;
     const bbox = slBBox;
+    const grid = slGrid;
     const entry = currentEntry;
     const f = controls.flow();
     const axis = planeToAxis(f.plane);
@@ -279,11 +281,31 @@ async function main(): Promise<void> {
       0.5 * (bbox.min[1]! + bbox.max[1]!),
       0.5 * (bbox.min[2]! + bbox.max[2]!),
     ];
-    const vsamples = quiverSamples(vel, {
-      solid: bbox,
-      step: quiverStep(f.density),
-      ...(axis != null ? { planeAxis: axis, planePos: center[axis]! } : {}),
-    });
+    // the flow-plane seam: one plane + one region for both renderers. In this
+    // stage the held position is the building centre (the Position/sweep slider
+    // lands it at a user value in Phase 1.9 stage 3).
+    const spec = axis == null ? null : resolvePlane(f.plane, center[axis]!);
+    const region = regionBox(bbox, grid);
+    let vsamples: ReturnType<typeof quiverSamples>;
+    if (spec) {
+      const layer = planeLayer(spec, grid);
+      vsamples = quiverSamples(vel, {
+        solid: bbox,
+        step: quiverStep(f.density),
+        region,
+        planeAxis: spec.axis,
+        planeIndex: layer.index,
+      });
+    } else {
+      // 3D: bound the quiver to the building neighbourhood (regionBox), where
+      // the disturbed flow lives. (The 3D streamline rake is seeded upstream of
+      // the building, so it need not share this exact box.)
+      vsamples = quiverSamples(vel, {
+        solid: bbox,
+        step: quiverStep(f.density),
+        region,
+      });
+    }
     if (vectors) {
       handles.scene.remove(vectors);
       disposeGroup(vectors);

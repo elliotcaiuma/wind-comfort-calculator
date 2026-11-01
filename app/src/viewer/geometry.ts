@@ -160,10 +160,38 @@ export interface BBox {
   max: Vec3;
 }
 
-interface GridBox {
+export interface GridBox {
   origin: Vec3;
   spacing: Vec3;
   dims: [number, number, number];
+}
+
+/** Grow one axis of `bbox` (×`factor` + `marginM`, centred on the bbox centre)
+ *  and clip it to the sampleable domain extent. If the clip collapses the span
+ *  below 2 m (building near a domain edge / short axis) it is re-centred on the
+ *  clipped mid to keep a ≥2 m span — which in that degenerate case may extend
+ *  up to ~1 m past a domain bound. The shared "region of interest" growth used
+ *  by BOTH `regionBox` (flowPlane) and `axisSeedPlane`, so the two can't drift
+ *  apart. */
+export function growAxis(
+  bbox: BBox,
+  grid: GridBox,
+  k: 0 | 1 | 2,
+  factor = 1.5,
+  marginM = 10
+): [number, number] {
+  const center = 0.5 * (bbox.min[k]! + bbox.max[k]!);
+  const domLo = grid.origin[k]!;
+  const domHi = grid.origin[k]! + (grid.dims[k]! - 1) * grid.spacing[k]!;
+  const half = Math.max(1, ((bbox.max[k]! - bbox.min[k]!) * factor + marginM) / 2);
+  let lo = Math.max(center - half, domLo);
+  let hi = Math.min(center + half, domHi);
+  if (hi - lo < 2) {
+    const mid = 0.5 * (lo + hi);
+    lo = mid - 1;
+    hi = mid + 1;
+  }
+  return [lo, hi];
 }
 
 /** Seed plane for a building case: 30 m upstream of the bbox center, sized
@@ -229,20 +257,22 @@ export function seedPlaneForBuilding(
   return makeSeedPlane(du, shiftedCenter, [uRange, svHi - svLo], n);
 }
 
-/** n×n seed grid on an axis-aligned plane through the bbox center (constant
- *  coordinate on `axis`), spanning the other two axes over the building's
- *  projected extent (×`factor` + `marginM`), clipped to the domain extent.
+/** n×n seed grid on an axis-aligned plane at a constant coordinate on `axis`,
+ *  spanning the other two axes over the building's projected extent (via the
+ *  shared `growAxis` = the regionBox footprint), clipped to the domain extent.
  *  Companion to `seedPlaneForBuilding` (the upstream rake) for the "seed on a
  *  chosen plane" flow mode: axis 0 = constant x (YZ), 1 = constant y (XZ),
- *  2 = constant z (XY). n=1 → the single center seed; n<1 → none. */
+ *  2 = constant z (XY). `opts.position` sets the held coordinate (the sweep);
+ *  default = the bbox centre. n=1 → the single center seed; n<1 → none. */
 export function axisSeedPlane(
   axis: 0 | 1 | 2,
   bbox: BBox,
   grid: GridBox,
   n: number,
-  marginM = 10,
-  factor = 1.5
+  opts: { marginM?: number; factor?: number; position?: number } = {}
 ): Vec3[] {
+  const marginM = opts.marginM ?? 10;
+  const factor = opts.factor ?? 1.5;
   const a = ((axis + 1) % 3) as 0 | 1 | 2; // first in-plane axis
   const b = ((axis + 2) % 3) as 0 | 1 | 2; // second in-plane axis
   const center: Vec3 = [
@@ -250,24 +280,17 @@ export function axisSeedPlane(
     0.5 * (bbox.min[1]! + bbox.max[1]!),
     0.5 * (bbox.min[2]! + bbox.max[2]!),
   ];
-  // in-plane range along axis k: building extent ×factor + margin, clipped to the
-  // domain extent, with a 2 m minimum span so a collapsed clip still yields seeds.
-  const range = (k: 0 | 1 | 2): [number, number] => {
-    const domLo = grid.origin[k]!;
-    const domHi = grid.origin[k]! + (grid.dims[k]! - 1) * grid.spacing[k]!;
-    const half = Math.max(1, ((bbox.max[k]! - bbox.min[k]!) * factor + marginM) / 2);
-    let lo = Math.max(center[k]! - half, domLo);
-    let hi = Math.min(center[k]! + half, domHi);
-    if (hi - lo < 2) {
-      const mid = 0.5 * (lo + hi);
-      lo = mid - 1;
-      hi = mid + 1;
+  const pos = opts.position ?? center[axis]!; // held coordinate (the sweep)
+  if (n < 2) {
+    if (n === 1) {
+      const p: Vec3 = [center[0], center[1], center[2]];
+      p[axis] = pos; // single seed sits on the swept plane, like the n>=2 path
+      return [p];
     }
-    return [lo, hi];
-  };
-  if (n < 2) return n === 1 ? [[center[0], center[1], center[2]]] : [];
-  const [aLo, aHi] = range(a);
-  const [bLo, bHi] = range(b);
+    return [];
+  }
+  const [aLo, aHi] = growAxis(bbox, grid, a, factor, marginM);
+  const [bLo, bHi] = growAxis(bbox, grid, b, factor, marginM);
   const pts: Vec3[] = [];
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
@@ -276,7 +299,7 @@ export function axisSeedPlane(
       // floor cutting the z span) still lands seeds on the available extent
       p[a] = aLo + (i / (n - 1)) * (aHi - aLo);
       p[b] = bLo + (j / (n - 1)) * (bHi - bLo);
-      p[axis] = center[axis]!; // keep the constant coordinate exactly on the plane
+      p[axis] = pos; // keep the constant coordinate exactly on the plane
       pts.push(p);
     }
   return pts;
