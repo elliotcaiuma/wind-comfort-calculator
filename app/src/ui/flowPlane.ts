@@ -126,9 +126,10 @@ export function roiDefaults(centre: Vec3, grid: GridBox): RoiOffsets {
 }
 
 /** centre ± the offsets, clamped to the sampleable box (the voxel-centre
- *  envelope). This is THE region both flow renderers honour. A degenerate
- *  (near-zero) side is left as-is rather than re-growing: the quiver's
- *  narrow-region fallback and the seeder's strict-inside filter handle it. */
+ *  envelope). This is THE region both flow renderers honour. No min-span guard:
+ *  a zero-span region is empty and correctly draws nothing, while a thin-but-
+ *  nonzero region is still populated by the quiver's narrow-region fallback and
+ *  the seeder's inclusive inRegion filter. */
 export function roiBox(centre: Vec3, grid: GridBox, off: RoiOffsets): BBox {
   const dom = sampleBounds(grid.origin, grid.spacing, grid.dims);
   const clamp = (v: number, i: 0 | 1 | 2): number =>

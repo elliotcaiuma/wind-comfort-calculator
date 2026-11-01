@@ -170,9 +170,9 @@ export interface GridBox {
  *  and clip it to the sampleable domain extent. If the clip collapses the span
  *  below 2 m (building near a domain edge / short axis) it is re-centred on the
  *  clipped mid to keep a ≥2 m span — which in that degenerate case may extend
- *  up to ~1 m past a domain bound. The shared "region of interest" growth used
- *  by BOTH `regionBox` (flowPlane) and `axisSeedPlane`, so the two can't drift
- *  apart. */
+ *  up to ~1 m past a domain bound. The grown-and-clipped extent used by
+ *  `regionBox` (flowPlane) and by `axisSeedPlane`'s no-region path, so the auto
+ *  footprint can't drift. */
 export function growAxis(
   bbox: BBox,
   grid: GridBox,
@@ -194,10 +194,21 @@ export function growAxis(
   return [lo, hi];
 }
 
-/** Membership test of a point against a box (the seed filter): true when `p`
- *  is within `box` on every axis (inclusive, so a seed sitting on the ROI
- *  boundary survives). The complement of the strict-bound `outOfRegion` stop
- *  inside the integrator. */
+/** The centre of a bbox, per axis (0.5·(min+max)) — the "middle of the
+ *  building" the seed planes + the ROI are centred on (was 3× inline). */
+export function bboxCenter(bbox: BBox): Vec3 {
+  return [
+    0.5 * (bbox.min[0]! + bbox.max[0]!),
+    0.5 * (bbox.min[1]! + bbox.max[1]!),
+    0.5 * (bbox.min[2]! + bbox.max[2]!),
+  ];
+}
+
+/** Inclusive box-membership test: true when `p` is within `box` on every axis
+ *  (a point on the boundary counts as inside). The single ROI membership rule,
+ *  used by the streamline seed filter AND as the integrator's region stop
+ *  (`!inRegion` = the path leaving the box) — shared by both renderers, so the
+ *  quiver's inclusive region and the seed/stop bounds can't drift apart. */
 export function inRegion(p: Vec3, box: BBox): boolean {
   return (
     p[0]! >= box.min[0]! && p[0]! <= box.max[0]! &&
@@ -221,11 +232,7 @@ export function seedPlaneForBuilding(
   factor = 1.5
 ): Vec3[] {
   const { du, u, v } = planeBasis(d);
-  const center: Vec3 = [
-    0.5 * (bbox.min[0]! + bbox.max[0]!),
-    0.5 * (bbox.min[1]! + bbox.max[1]!),
-    0.5 * (bbox.min[2]! + bbox.max[2]!),
-  ];
+  const center = bboxCenter(bbox);
   const planeCenter: Vec3 = sub(center, [du[0]! * upstreamM, du[1]! * upstreamM, du[2]! * upstreamM]);
   // building extent projected onto the plane (8 bbox corners)
   let uMin = Infinity,
@@ -290,11 +297,7 @@ export function axisSeedPlane(
   const factor = opts.factor ?? 1.5;
   const a = ((axis + 1) % 3) as 0 | 1 | 2; // first in-plane axis
   const b = ((axis + 2) % 3) as 0 | 1 | 2; // second in-plane axis
-  const center: Vec3 = [
-    0.5 * (bbox.min[0]! + bbox.max[0]!),
-    0.5 * (bbox.min[1]! + bbox.max[1]!),
-    0.5 * (bbox.min[2]! + bbox.max[2]!),
-  ];
+  const center = bboxCenter(bbox);
   const pos = opts.position ?? center[axis]!; // held coordinate (the sweep)
   if (n < 2) {
     if (n === 1) {
@@ -382,11 +385,9 @@ export function integrateStreamline(
     q[1]! > solid.min[1]! && q[1]! < solid.max[1]! &&
     q[2]! > solid.min[2]! && q[2]! < solid.max[2]!;
   const region = opts.region;
-  const outOfRegion = (q: Vec3): boolean =>
-    region !== undefined &&
-    (q[0]! < region.min[0]! || q[0]! > region.max[0]! ||
-      q[1]! < region.min[1]! || q[1]! > region.max[1]! ||
-      q[2]! < region.min[2]! || q[2]! > region.max[2]!);
+  // stop when the next point leaves the region: the complement of the inclusive
+  // inRegion test — the same box + bounds the quiver and the seed filter use.
+  const outOfRegion = (q: Vec3): boolean => region !== undefined && !inRegion(q, region);
   const points: Vec3[] = [[seed[0], seed[1], seed[2]]];
   const speeds: number[] = [];
   const dirs: Vec3[] = [];

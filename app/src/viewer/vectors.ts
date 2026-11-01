@@ -29,10 +29,10 @@ export interface QuiverOpts {
   minSpeed?: number;
   /** building bbox (FOAM): voxels strictly inside are dropped */
   solid?: BBox;
-  /** region of interest (FOAM): keep only voxels whose centre is inside it.
-   *  Bounds both the 3D volume and the in-plane extent to the building
-   *  neighbourhood (flowPlane.regionBox) so the quiver covers the same area as
-   *  the streamlines. */
+  /** region of interest (FOAM): keep only voxels whose centre is inside it
+   *  (inclusive). Bounds both the 3D volume and the in-plane extent to the ROI
+   *  (the full domain by default — flowPlane.roiBox) so the quiver covers the
+   *  same area as the streamlines. */
   region?: BBox;
   /** restrict to the single voxel layer at `planeIndex` along `planeAxis`. The
    *  index comes from flowPlane.planeLayer (the snapped layer, always

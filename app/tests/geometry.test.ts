@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   axisSeedPlane,
+  bboxCenter,
   foamToThree,
   growAxis,
   inRegion,
@@ -132,6 +133,18 @@ describe("inRegion: inclusive box membership (the seed filter)", () => {
     expect(inRegion([10.5, 5, 5], box)).toBe(false);
     expect(inRegion([-0.5, 5, 5], box)).toBe(false);
     expect(inRegion([5, 5, 11], box)).toBe(false);
+  });
+});
+
+describe("bboxCenter: the midpoint of a box's min/max", () => {
+  it("is the per-axis mid", () => {
+    const bbox: BBox = { min: [-15, -10, 0], max: [15, 10, 50] };
+    eq(bboxCenter(bbox), [0, 0, 25]);
+  });
+
+  it("handles a non-origin-centred, non-symmetric box", () => {
+    const bbox: BBox = { min: [1, 2, 3], max: [9, 10, 11] };
+    eq(bboxCenter(bbox), [5, 6, 7]);
   });
 });
 

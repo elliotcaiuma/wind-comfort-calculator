@@ -27,6 +27,7 @@ import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
   axisSeedPlane,
+  bboxCenter,
   foamToThree,
   flowDirection,
   inRegion,
@@ -281,11 +282,7 @@ async function main(): Promise<void> {
     // far as the streamlines. Building-centre-relative: offsets from the bbox
     // centre to each domain edge. (Stage 2 swaps roiDefaults for the ROI panel's
     // live offsets; the region is otherwise unchanged.)
-    const centre: Vec3 = [
-      0.5 * (bbox.min[0]! + bbox.max[0]!),
-      0.5 * (bbox.min[1]! + bbox.max[1]!),
-      0.5 * (bbox.min[2]! + bbox.max[2]!),
-    ];
+    const centre = bboxCenter(bbox);
     const region = roiBox(centre, grid, roiDefaults(centre, grid));
     return { vel, bbox, grid, entry, f, axis: spec?.axis ?? null, spec, layer, region };
   }
