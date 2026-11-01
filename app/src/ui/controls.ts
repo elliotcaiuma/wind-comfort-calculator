@@ -278,32 +278,38 @@ export function buildControls(
   const dfl = defaultFlow();
   section("Flow");
 
-  // mode: streamlines (default) or the vector quiver
-  const flowRow = labelledRow("Mode");
-  const radioWrap = document.createElement("span");
-  radioWrap.className = "radio-group";
-  flowRow.slot.appendChild(radioWrap);
+  // mode: streamlines (default) or the vector quiver. One row each — the old
+  // single-row .radio-group wrapped its two options and the labels misaligned
+  // (B1), so each mode gets a clearly-aligned row of its own. The row label is
+  // the mode name (clickable, forwards to the radio); the radio sits in the
+  // control slot. Both radios share name="flow" so they stay mutually
+  // exclusive.
+  const flowRadios: HTMLInputElement[] = [];
   for (const [mode, label] of [
     ["streamlines", "Streamlines"],
     ["vectors", "Vectors"],
   ] as const) {
     const id = `flow-${mode}`;
+    const row = labelledRow(label);
     const r = document.createElement("input");
     r.type = "radio";
     r.name = "flow";
     r.id = id;
     r.value = mode;
     r.checked = mode === state.flow;
+    r.title = label;
     r.addEventListener("change", () => {
       if (!r.checked) return;
       state = setFlow(state, mode as FlowMode);
       syncFlowOptions();
       emit("flow");
     });
-    const l = document.createElement("label");
-    l.htmlFor = id;
-    l.textContent = label;
-    radioWrap.append(r, l); // spacing between pairs comes from .radio-group gap
+    row.slot.appendChild(r);
+    // labelledRow emits a <span> label (not a <label for>), so make the
+    // mode name itself select its radio for a bigger click target.
+    const name = row.row.firstElementChild as HTMLElement | null;
+    if (name) name.addEventListener("click", () => r.click());
+    flowRadios.push(r);
   }
 
   // flow plane (3D volume or an axis-aligned slice)
@@ -504,10 +510,7 @@ export function buildControls(
       state = s;
       for (const [k, input] of overlayInputs) input.checked = s[k];
       sliceGroup.style.display = s.slice ? "" : "none";
-      radioWrap.querySelectorAll("input").forEach((i) => {
-        (i as HTMLInputElement).checked =
-          (i as HTMLInputElement).value === s.flow;
-      });
+      for (const r of flowRadios) r.checked = r.value === s.flow;
       syncFlowOptions();
     },
   };
