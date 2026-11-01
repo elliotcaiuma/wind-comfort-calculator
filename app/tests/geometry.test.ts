@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   axisSeedPlane,
   bboxCenter,
+  entryFace,
+  entryFaceSeeds,
   foamToThree,
   gridCount,
   gridPositions,
@@ -163,6 +165,59 @@ describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", (
     };
     expect(gx(wideSeeds.map((s) => s[0]!))).toBeCloseTo(10, 6);
     expect(gx(narrowSeeds.map((s) => s[0]!))).toBeCloseTo(10, 6);
+  });
+});
+
+describe("entryFace: the region face the freestream enters (Phase 1.11 S2)", () => {
+  const region: BBox = { min: [-10, -20, 0], max: [10, 20, 50] };
+
+  it("az=270 (d=(0,-1,0)) enters the max-y face (wind comes from +y)", () => {
+    expect(entryFace([0, -1, 0], region)).toEqual({ axis: 1, pos: 20 });
+  });
+  it("az=0 (d=(1,0,0)) → the min-x face; az=90 (d=(0,1,0)) → the min-y face", () => {
+    expect(entryFace([1, 0, 0], region)).toEqual({ axis: 0, pos: -10 });
+    expect(entryFace([0, 1, 0], region)).toEqual({ axis: 1, pos: -20 });
+  });
+  it("pure up (d=(0,0,1)) → the min-z (ground) face; pure down → the max-z face", () => {
+    expect(entryFace([0, 0, 1], region)).toEqual({ axis: 2, pos: 0 });
+    expect(entryFace([0, 0, -1], region)).toEqual({ axis: 2, pos: 50 });
+  });
+  it("on a |d| tie the lowest axis wins (d=(1,1,0) → axis 0, the min-x face)", () => {
+    expect(entryFace([1, 1, 0], region)).toEqual({ axis: 0, pos: -10 });
+  });
+});
+
+describe("entryFaceSeeds: the full flow-entry cross-section (Phase 1.11 S2)", () => {
+  // same grid/bbox as the axisSeedPlane block: domain x/y -60..58, z 0..58
+  const bbox: BBox = { min: [-10, -20, 0], max: [10, 20, 50] };
+  const grid = {
+    origin: [-60, -60, 0] as [number, number, number],
+    spacing: [2, 2, 2] as [number, number, number],
+    dims: [60, 60, 30] as [number, number, number],
+  };
+  const region: BBox = { min: [-60, -60, 0], max: [58, 58, 58] }; // full domain
+  const uniqSorted = (arr: number[]) =>
+    [...new Set(arr.map((v) => Math.round(v * 1e6) / 1e6))].sort((a, b) => a - b);
+
+  it("spans the whole in-plane cross-section at the entry face (az=270 → max-y face)", () => {
+    const seeds = entryFaceSeeds([0, -1, 0], bbox, grid, 10, region);
+    expect(seeds.length).toBe(7 * 13); // z 0..58 /10 -> 7, x -60..58 /10 -> 13
+    for (const s of seeds) expect(s[1]!).toBeCloseTo(58, 12); // all on the y=58 face
+    const xs = uniqSorted(seeds.map((s) => s[0]!));
+    const zs = uniqSorted(seeds.map((s) => s[2]!));
+    expect([xs[0]!, xs[xs.length - 1]!]).toEqual([-60, 58]);
+    expect([zs[0]!, zs[zs.length - 1]!]).toEqual([0, 58]);
+  });
+
+  it("a narrowed ROI yields fewer seeds at the same ~spacing (ROI-invariant)", () => {
+    const full = entryFaceSeeds([0, -1, 0], bbox, grid, 10, region);
+    const narrow: BBox = { min: [-60, -60, 0], max: [0, 58, 58] }; // x span 118 -> 60
+    const fewer = entryFaceSeeds([0, -1, 0], bbox, grid, 10, narrow);
+    expect(full.length).toBe(7 * 13); // x span 118 -> 13 seeds
+    expect(fewer.length).toBe(7 * 7); // x span 60 -> 7 seeds; z unchanged (7)
+    expect(fewer.length).toBeLessThan(full.length);
+    const xsNarrow = uniqSorted(fewer.map((s) => s[0]!));
+    expect([xsNarrow[0]!, xsNarrow[xsNarrow.length - 1]!]).toEqual([-60, 0]); // shrank to the ROI
   });
 });
 

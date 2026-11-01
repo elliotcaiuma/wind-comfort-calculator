@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { GridInfo, Vec3 } from "../src/data/cases";
+import type { Vec3 } from "../src/data/cases";
 import {
   catmullRomPoint,
   flowDirection,
   integrateStreamline,
-  makeSeedPlane,
   sampleField,
-  seedPlaneForBuilding,
   type BBox,
   type UniformField,
 } from "../src/viewer/geometry";
@@ -88,30 +86,6 @@ describe("sampleField (trilinear on uniform grid, x-fastest)", () => {
     const id = makeField([3, 2, 4], [1, 1, 1], (x, y, z) => [x, y, z], 3);
     // x in the lower band (u=-0.25 < 0), y in the upper band (u=1.25 > ny-1=1)
     eq(sampleField(id, [-0.25, 1.25, 2.5])!, [0, 1, 2.5]);
-  });
-});
-
-describe("makeSeedPlane: seed grid on the plane ⊥ d at a target spacing", () => {
-  const d: Vec3 = [0, -1, 0]; // az=270
-  const pts = makeSeedPlane(d, [0, 0, 0], [40, 50], 10);
-
-  it("has na×nb points (from the spacing), all on the plane through the center", () => {
-    expect(pts.length).toBe(5 * 6); // 40 m / 10 m -> 5, 50 m / 10 m -> 6
-    for (const p of pts) expect(p[0]! * d[0]! + p[1]! * d[1]! + p[2]! * d[2]!).toBeCloseTo(0, 12);
-  });
-
-  it("corners span center ± half-range along the orthonormal basis", () => {
-    // d=(0,-1,0): basis u=(1,0,0), v=(0,0,1)
-    eq(pts[0]!, [-20, 0, -25]);
-    eq(pts[4]!, [20, 0, -25]);
-    eq(pts[29]!, [20, 0, 25]);
-    eq(pts[25]!, [-20, 0, 25]);
-  });
-
-  it("a sub-spacing range keeps the single center seed (no NaN from i/(n-1))", () => {
-    const one = makeSeedPlane(d, [2, 3, 4], [4, 4], 10);
-    expect(one).toHaveLength(1);
-    eq(one[0]!, [2, 3, 4]);
   });
 });
 
@@ -209,27 +183,6 @@ describe("integrateStreamline (RK2 midpoint, arc-length steps)", () => {
     const ratio = eA / eB;
     expect(ratio).toBeGreaterThan(2.5);
     expect(ratio).toBeLessThan(5.5);
-  });
-});
-
-describe("seedPlaneForBuilding", () => {
-  const tower: BBox = { min: [-15, -10, 0], max: [15, 10, 50] };
-  const grid: GridInfo = {
-    origin: [-115, -110, 0],
-    spacing: [2, 2, 2],
-    dims: [115, 110, 75],
-  };
-
-  it("seeds the plane 30 m upstream at the target spacing, clipped to the domain", () => {
-    const seeds = seedPlaneForBuilding([0, -1, 0], tower, grid, 10);
-    expect(seeds.length).toBe(7 * 8); // 55 m / 10 m -> 7, 67.5 m / 10 m -> 8
-    for (const p of seeds) expect(p[1]!).toBeCloseTo(30, 10); // y = center+30
-    const xs = seeds.map((p) => p[0]!);
-    const zs = seeds.map((p) => p[2]!);
-    expect(Math.min(...xs)).toBeLessThan(-15); // wider than the building
-    expect(Math.max(...xs)).toBeGreaterThan(15);
-    expect(Math.min(...zs)).toBeGreaterThanOrEqual(0); // ground clip
-    expect(Math.max(...zs)).toBeGreaterThan(50); // above the roof
   });
 });
 

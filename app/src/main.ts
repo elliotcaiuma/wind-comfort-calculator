@@ -29,11 +29,11 @@ import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
   axisSeedPlane,
   bboxCenter,
+  entryFaceSeeds,
   foamToThree,
   flowDirection,
   inRegion,
   integrateStreamline,
-  seedPlaneForBuilding,
   type BBox,
   type GridBox,
   type UniformField,
@@ -317,9 +317,15 @@ async function main(): Promise<void> {
             position: v.layer!.pos,
             region: v.region,
           })
-        : seedPlaneForBuilding(dInf, v.bbox, v.grid, spacing);
-    // Drop seeds outside the region (the rake can extend past a narrowed ROI;
-    // at the full-domain default every seed is inside, so this is a no-op).
+        // 3D mode: seed the region's flow-entry face (argmax|d| axis, at the
+        // face the wind enters) over the full in-plane cross-section, so the
+        // whole domain — not just a building-sized upstream rake — is covered.
+        : entryFaceSeeds(dInf, v.bbox, v.grid, spacing, v.region);
+    // The 3D seeder places every seed on a region face (its in-plane spans are
+    // clipped to the region), so for it this filter is a no-op; the plane seeder
+    // keeps a single held coordinate (v.layer.pos) that a narrowed ROI can push
+    // outside the region, in which case the filter drops those seeds. Kept so a
+    // future seeding change can't draw outside the ROI.
     const seeds = baseSeeds.filter((s) => inRegion(s, v.region));
     const lines = seeds.map((s) =>
       integrateStreamline(v.vel, s, { solid: v.bbox, region: v.region })

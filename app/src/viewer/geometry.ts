@@ -5,14 +5,6 @@
 
 export type Vec3 = [number, number, number];
 
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!];
-const dot = (a: Vec3, b: Vec3): number => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
-const cross = (a: Vec3, b: Vec3): Vec3 => [
-  a[1]! * b[2]! - a[2]! * b[1]!,
-  a[2]! * b[0]! - a[0]! * b[2]!,
-  a[0]! * b[1]! - a[1]! * b[0]!,
-];
-
 function normalize(v: readonly number[]): Vec3 | null {
   const m = Math.hypot(v[0]!, v[1]!, v[2]!);
   if (m < 1e-12) return null;
@@ -117,19 +109,6 @@ export function flowDirection(azDeg: number, elDeg: number): Vec3 {
   return [Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)];
 }
 
-/** Orthonormal basis (u, v) of the plane through the origin perpendicular
- *  to unit `d`: u = normalize(z × d), v = d × u. Requires |d·z| < 1
- *  (satisfied for all elevations up to ±84°; the pre-bake grid tops out at
- *  ±45°). For horizontal flow v is exactly z-up. */
-function planeBasis(d: Vec3): { du: Vec3; u: Vec3; v: Vec3 } {
-  const du = normalize(d);
-  if (!du) throw new Error("planeBasis: d must be non-zero");
-  const u = normalize([-du[1]!, du[0]!, 0]); // z × d
-  if (!u) throw new Error("planeBasis: d parallel to z");
-  const v = cross(du, u);
-  return { du, u, v };
-}
-
 const MAX_SEEDS_PER_AXIS = 40;
 
 /** Number of seed points to lay out over a `span` (metres) at a target
@@ -149,39 +128,15 @@ export function gridCount(span: number, spacing: number): number {
 
 /** The per-axis seed positions to lay out over a `[lo, hi]` span (metres) at a
  *  target neighbour `spacing`: both endpoints included, evenly spaced, with a
- *  single midpoint seed when the span is too small to hold `spacing`. Shared by
- *  `makeSeedPlane` + `axisSeedPlane` so the index→position math lives in one
- *  tested place (the per-axis count comes from `gridCount`). */
+ *  single midpoint seed when the span is too small to hold `spacing`. Used by
+ *  `axisSeedPlane` so the index→position math lives in one tested place (the
+ *  per-axis count comes from `gridCount`). */
 export function gridPositions(lo: number, hi: number, spacing: number): number[] {
   const n = gridCount(hi - lo, spacing);
   const out: number[] = new Array(n);
   for (let i = 0; i < n; i++)
     out[i] = n > 1 ? lo + (i / (n - 1)) * (hi - lo) : 0.5 * (lo + hi);
   return out;
-}
-
-/** Seed grid on the plane through `center` perpendicular to `d`, at a target
- *  neighbour `spacing` (metres) in each plane direction: point (i,j) =
- *  center + su·u + sv·v where su/sv run over `gridPositions` of the two
- *  half-ranges (a sub-spacing range keeps one seed at the center). */
-export function makeSeedPlane(
-  d: Vec3,
-  center: Vec3,
-  rangeUV: [number, number],
-  spacing: number
-): Vec3[] {
-  const { u, v } = planeBasis(d);
-  const uPos = gridPositions(-rangeUV[0]! / 2, rangeUV[0]! / 2, spacing);
-  const vPos = gridPositions(-rangeUV[1]! / 2, rangeUV[1]! / 2, spacing);
-  const pts: Vec3[] = [];
-  for (const sv of vPos)
-    for (const su of uPos)
-      pts.push([
-        center[0]! + su * u[0]! + sv * v[0]!,
-        center[1]! + su * u[1]! + sv * v[1]!,
-        center[2]! + su * u[2]! + sv * v[2]!,
-      ]);
-  return pts;
 }
 
 export interface BBox {
@@ -246,77 +201,50 @@ export function inRegion(p: Vec3, box: BBox): boolean {
   );
 }
 
-/** Seed plane for a building case: 30 m upstream of the bbox center, sized
- *  to `factor`× the building's projected extent on the plane (+`marginM` per
- *  axis), then clipped against the domain's z range so no seed lands below
- *  ground or above the domain top (v is z-up for horizontal flow and close
- *  to it for |φ| ≤ 45°). */
-export function seedPlaneForBuilding(
+/** The region face the freestream enters: the axis most aligned with the flow
+ *  direction (`axis = argmax |d|`) and the coordinate on that axis the wind
+ *  comes *from* (`d[axis] >= 0` → the min face, else the max face). Phase 1.11
+ *  S2 uses this to seed the 3D volume over its flow-entry cross-section
+ *  instead of a single building-sized upstream rake. */
+export function entryFace(d: Vec3, region: BBox): { axis: 0 | 1 | 2; pos: number } {
+  const mag = [Math.abs(d[0]!), Math.abs(d[1]!), Math.abs(d[2]!)];
+  let axis: 0 | 1 | 2 = 0;
+  for (const i of [1, 2] as const) if (mag[i]! > mag[axis]!) axis = i;
+  return { axis, pos: d[axis]! >= 0 ? region.min[axis]! : region.max[axis]! };
+}
+
+/** Seed the 3D volume's flow-entry face over the region's full cross-section:
+ *  the axis-aligned plane at the face the freestream enters (`entryFace`), with
+ *  a constant-spacing grid across the two in-plane axes spanning the `region`
+ *  (clipped to the domain). Every part of the domain's cross-section gets
+ *  seeds, so 3D mode has no empty corners — the seed extent matches the quiver
+ *  (Phase 1.11 S2). Pre-baked data is all φ = 0, so the entry face is
+ *  unambiguous; at φ ≠ 0 the flow also leaks in through the side faces, but the
+ *  dominant (argmax|d|) face still carries the core of the flow for |φ| ≤ 45°
+ *  (documented single-face approximation). */
+export function entryFaceSeeds(
   d: Vec3,
   bbox: BBox,
   grid: GridBox,
   spacing: number,
-  upstreamM = 30,
-  marginM = 10,
-  factor = 1.5
+  region: BBox
 ): Vec3[] {
-  const { du, u, v } = planeBasis(d);
-  const center = bboxCenter(bbox);
-  const planeCenter: Vec3 = sub(center, [du[0]! * upstreamM, du[1]! * upstreamM, du[2]! * upstreamM]);
-  // building extent projected onto the plane (8 bbox corners)
-  let uMin = Infinity,
-    uMax = -Infinity,
-    vMin = Infinity,
-    vMax = -Infinity;
-  for (const cx of [bbox.min[0]!, bbox.max[0]!])
-    for (const cy of [bbox.min[1]!, bbox.max[1]!])
-      for (const cz of [bbox.min[2]!, bbox.max[2]!]) {
-        const pu = dot([cx, cy, cz], u) - dot(center, u);
-        const pv = dot([cx, cy, cz], v) - dot(center, v);
-        uMin = Math.min(uMin, pu);
-        uMax = Math.max(uMax, pu);
-        vMin = Math.min(vMin, pv);
-        vMax = Math.max(vMax, pv);
-      }
-  const uRange = Math.max(2, (uMax - uMin) * factor + marginM);
-  const vRange = Math.max(2, (vMax - vMin) * factor + marginM);
-  // clip the v extent to the domain's z range (z(v) = planeCenter.z + sv·v.z)
-  const zMin = grid.origin[2]!;
-  const zMax = grid.origin[2]! + (grid.dims[2]! - 1) * grid.spacing[2]!;
-  let svLo = -vRange / 2;
-  let svHi = vRange / 2;
-  if (v[2]! > 1e-6) {
-    svLo = Math.max(svLo, (zMin - planeCenter[2]!) / v[2]!);
-    svHi = Math.min(svHi, (zMax - planeCenter[2]!) / v[2]!);
-  }
-  if (svHi - svLo < 2) {
-    // degenerate after clipping (very short domain / building): keep a 2 m
-    // span centered where the plane intersects the domain
-    const mid = 0.5 * (svLo + svHi);
-    svLo = mid - 1;
-    svHi = mid + 1;
-  }
-  const centerShift = 0.5 * (svLo + svHi); // shift along v so the clipped span is centered
-  const shiftedCenter: Vec3 = [
-    planeCenter[0]! + centerShift * v[0]!,
-    planeCenter[1]! + centerShift * v[1]!,
-    planeCenter[2]! + centerShift * v[2]!,
-  ];
-  return makeSeedPlane(du, shiftedCenter, [uRange, svHi - svLo], spacing);
+  const ef = entryFace(d, region);
+  return axisSeedPlane(ef.axis, bbox, grid, spacing, { position: ef.pos, region });
 }
 
 /** Seed grid on an axis-aligned plane at a constant coordinate on `axis`,
  *  spanning the other two axes over the building's projected extent (via the
  *  shared `growAxis` = the regionBox footprint), clipped to the domain extent.
- *  Companion to `seedPlaneForBuilding` (the upstream rake) for the "seed on a
- *  chosen plane" flow mode: axis 0 = constant x (YZ), 1 = constant y (XZ),
- *  2 = constant z (XY). `opts.position` sets the held coordinate (the sweep);
- *  default = the bbox centre. `opts.region` (the ROI) makes the two in-plane
- *  axes span the region's extent (clipped to the domain) instead of the grown
- *  building footprint, so the seed grid covers exactly where the user is
- *  looking — matching the quiver. The seed **count** is derived per-axis from
- *  the span / `spacing` (gridCount): a rectangular grid at constant spacing, so
- *  a sub-spacing span keeps one seed at its midpoint. */
+ *  Axis 0 = constant x (YZ), 1 = constant y (XZ), 2 = constant z (XY).
+ *  `opts.position` sets the held coordinate (the sweep); default = the bbox
+ *  centre. `opts.region` (the ROI) makes the two in-plane axes span the
+ *  region's extent (clipped to the domain) instead of the grown building
+ *  footprint, so the seed grid covers exactly where the user is looking —
+ *  matching the quiver. The plane modes (XY/YZ/XZ) and the 3D flow-entry face
+ *  (via `entryFaceSeeds`) both ride on this. The seed **count** is derived
+ *  per-axis from the span / `spacing` (gridCount): a rectangular grid at
+ *  constant spacing, so a sub-spacing span keeps one seed at its midpoint. */
 export function axisSeedPlane(
   axis: 0 | 1 | 2,
   bbox: BBox,

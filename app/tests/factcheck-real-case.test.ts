@@ -34,10 +34,11 @@ describe.skipIf(!staged)(`real case ${CASE}: manifest -> npz -> streamlines`, ()
     const { parseManifest } = await import("../src/data/cases");
     const { loadCaseNpz } = await import("../src/data/npz");
     const {
+      entryFaceSeeds,
       flowDirection,
       integrateStreamline,
+      sampleBounds,
       sampleField,
-      seedPlaneForBuilding,
     } = await import("../src/viewer/geometry");
     const { PLYLoader } = await import("three/addons/loaders/PLYLoader.js");
 
@@ -87,10 +88,14 @@ describe.skipIf(!staged)(`real case ${CASE}: manifest -> npz -> streamlines`, ()
     expect(bbox.min[2]!).toBeCloseTo(0, 3);
     expect(bbox.max[2]!).toBeCloseTo(50, 3);
 
-    const seeds = seedPlaneForBuilding(d, bbox, entry!.grid, 10);
-    expect(seeds.length).toBe(7 * 8); // 55 m / 10 m -> 7, ~66 m / 10 m -> 8
-    // plane 30 m upstream of the building center (y=0): all seeds at y=+30
-    for (const s of seeds) expect(s[1]!).toBeCloseTo(30, 6);
+    // S2: seed the region's flow-entry face over the full cross-section (the
+    // whole domain, not a building-sized rake). az=270 blows toward -y, so the
+    // entry face is the max-y face (y = region.max[1] ≈ +108.85 m).
+    const region = sampleBounds(entry!.grid.origin, entry!.grid.spacing, entry!.grid.dims);
+    const seeds = entryFaceSeeds(d, bbox, entry!.grid, 10, region);
+    expect(seeds.length).toBe(16 * 24); // z 147.6 m / 10 -> 16, x 227.6 m / 10 -> 24
+    // every seed sits on the upstream flow-entry face
+    for (const s of seeds) expect(s[1]!).toBeCloseTo(region.max[1]!, 3);
 
     // freestream reaches the seed plane
     for (const s of seeds) {
@@ -101,9 +106,10 @@ describe.skipIf(!staged)(`real case ${CASE}: manifest -> npz -> streamlines`, ()
       const v = sampleField(field, s)!;
       return Math.hypot(v[0]!, v[1]!, v[2]!);
     });
-    // freestream is 10 m/s; the lowest center-column seeds sit in the
-    // pre-body deceleration + ground layer (~6.7 m/s on the 500-iter data).
-    // > 5 keeps the check honest without hard-coding one convergence state.
+    // freestream is 10 m/s. The seeds sit on the far upstream face (~90 m ahead
+    // of the building), so there is no pre-body deceleration — only the ground
+    // boundary layer slows the lowest seeds. > 5 keeps the check honest without
+    // hard-coding one convergence state.
     console.log(`[factcheck] seed |U| min=${Math.min(...seedSpeeds).toFixed(2)} max=${Math.max(...seedSpeeds).toFixed(2)} m/s`);
     expect(Math.min(...seedSpeeds)).toBeGreaterThan(5);
 
