@@ -205,15 +205,71 @@ export function buildControls(
   details.appendChild(panel);
   container.appendChild(details);
 
-  // flow radio: streamlines (default) or the vector quiver
-  const flowRow = document.createElement("div");
-  flowRow.className = "display-row";
-  const flowLabel = document.createElement("span");
-  flowLabel.className = "display-rowlabel";
-  flowLabel.textContent = "Flow";
+  // --- layout helpers (parent defaults to the panel) ---
+  const section = (title: string, parent: HTMLElement = panel): HTMLElement => {
+    const h = document.createElement("div");
+    h.className = "display-section";
+    h.textContent = title;
+    parent.appendChild(h);
+    return h;
+  };
+  // a labelled row: fixed-width label on the left, a `slot` for the control(s)
+  const labelledRow = (
+    label: string,
+    parent: HTMLElement = panel
+  ): { row: HTMLElement; slot: HTMLElement } => {
+    const row = document.createElement("div");
+    row.className = "display-row";
+    const lbl = document.createElement("span");
+    lbl.className = "display-rowlabel";
+    lbl.textContent = label;
+    const slot = document.createElement("span");
+    slot.className = "display-rowctrl";
+    row.append(lbl, slot);
+    parent.appendChild(row);
+    return { row, slot };
+  };
+  const mkRange = (
+    min: string,
+    max: string,
+    step: string,
+    value: string,
+    title: string
+  ): HTMLInputElement => {
+    const s = document.createElement("input");
+    s.type = "range";
+    s.min = min;
+    s.max = max;
+    s.step = step;
+    s.value = value;
+    s.title = title;
+    return s;
+  };
+  // a live value readout appended after `slider`; `fmt` maps the raw slider
+  // value to its display text. Returns the span so callers can refresh it after
+  // a programmatic value change (e.g. setSliceDomain).
+  const liveValue = (
+    slot: HTMLElement,
+    slider: HTMLInputElement,
+    fmt: (v: string) => string
+  ): HTMLElement => {
+    const v = document.createElement("span");
+    v.className = "display-val";
+    v.textContent = fmt(slider.value);
+    slider.addEventListener("input", () => (v.textContent = fmt(slider.value)));
+    slot.appendChild(v);
+    return v;
+  };
+
+  // ── FLOW ──
+  const dfl = defaultFlow();
+  section("Flow");
+
+  // mode: streamlines (default) or the vector quiver
+  const flowRow = labelledRow("Mode");
   const radioWrap = document.createElement("span");
   radioWrap.className = "radio-group";
-  flowRow.append(flowLabel, radioWrap);
+  flowRow.slot.appendChild(radioWrap);
   for (const [mode, label] of [
     ["streamlines", "Streamlines"],
     ["vectors", "Vectors"],
@@ -234,23 +290,12 @@ export function buildControls(
     const l = document.createElement("label");
     l.htmlFor = id;
     l.textContent = label;
-    radioWrap.append(r, " ", l, "  ");
+    radioWrap.append(r, " ", l, "   ");
   }
-  panel.appendChild(flowRow);
 
-  // flow sub-controls: plane (3D/XY/YZ/XZ) + density (normalized) + vector size
-  // (vectors mode only). Built after the flow radio so the hoisted
-  // `syncFlowOptions` below is reachable from the radio handler.
-  const dfl = defaultFlow();
-  const flowOptsRow = document.createElement("div");
-  flowOptsRow.className = "display-row flow-options";
-  const flowOptsLabel = document.createElement("span");
-  flowOptsLabel.className = "display-rowlabel";
-  flowOptsLabel.textContent = "Options";
-  flowOptsRow.appendChild(flowOptsLabel);
-
+  // flow plane (3D volume or an axis-aligned slice)
   const planeSel = document.createElement("select");
-  planeSel.title = "flow plane";
+  planeSel.title = "flow plane (3D = full volume)";
   for (const [val, lab] of [
     ["3d", "3D"],
     ["xy", "XY"],
@@ -263,61 +308,48 @@ export function buildControls(
     planeSel.appendChild(o);
   }
   planeSel.value = dfl.plane;
+  labelledRow("Plane").slot.appendChild(planeSel);
 
-  const densitySlider = document.createElement("input");
-  densitySlider.type = "range";
-  densitySlider.min = "0";
-  densitySlider.max = "1";
-  densitySlider.step = "0.05";
-  densitySlider.value = String(dfl.density);
-  densitySlider.title = "flow density";
+  // flow density (normalized 0..1) + live value
+  const densitySlider = mkRange(
+    "0",
+    "1",
+    "0.05",
+    String(dfl.density),
+    "flow density (more = denser)"
+  );
+  {
+    const { slot } = labelledRow("Density");
+    slot.appendChild(densitySlider);
+    liveValue(slot, densitySlider, (v) => Number(v).toFixed(2));
+  }
 
-  const sizeSlider = document.createElement("input");
-  sizeSlider.type = "range";
-  sizeSlider.min = "0.5";
-  sizeSlider.max = "3";
-  sizeSlider.step = "0.05";
-  sizeSlider.value = String(dfl.vectorScale);
-  sizeSlider.title = "vector size";
-
-  flowOptsRow.append(flowOptsLabel, planeSel, densitySlider, sizeSlider);
-  panel.appendChild(flowOptsRow);
-
-  const readFlow = (): FlowChange => ({
-    plane: planeSel.value as FlowPlane,
-    density: Number(densitySlider.value),
-    vectorScale: Number(sizeSlider.value),
-  });
-  planeSel.addEventListener("change", () => handlers.onFlow(readFlow()));
-  densitySlider.addEventListener("input", () => handlers.onFlow(readFlow()));
-  sizeSlider.addEventListener("input", () => handlers.onFlow(readFlow()));
+  // vector arrow length (vectors mode only) + live value
+  const sizeSlider = mkRange(
+    "0.5",
+    "3",
+    "0.05",
+    String(dfl.vectorScale),
+    "vector arrow length"
+  );
+  const vectorRow = labelledRow("Vector");
+  vectorRow.slot.appendChild(sizeSlider);
+  liveValue(vectorRow.slot, sizeSlider, (v) => Number(v).toFixed(1));
 
   function syncFlowOptions(): void {
-    sizeSlider.style.display = state.flow === "vectors" ? "" : "none";
+    vectorRow.row.style.display = state.flow === "vectors" ? "" : "none";
   }
   syncFlowOptions();
 
-  // overlay checkboxes
-  const overlayInputs = new Map<OverlayKey, HTMLInputElement>();
-  const overlayRow = document.createElement("div");
-  overlayRow.className = "display-row";
-  const overlayLabel = document.createElement("span");
-  overlayLabel.className = "display-rowlabel";
-  overlayLabel.textContent = "Show";
-  const checkboxWrap = document.createElement("span");
-  checkboxWrap.className = "check-group";
-  overlayRow.append(overlayLabel, checkboxWrap);
-  panel.appendChild(overlayRow);
+  // ── SLICE group ──
+  // Built before the overlay checkboxes so their change handler (below) can
+  // reference it, but appended to the panel LAST so it renders after Overlays.
+  const sliceGroup = document.createElement("div");
+  sliceGroup.className = "display-group";
+  if (!state.slice) sliceGroup.style.display = "none";
+  section("Slice", sliceGroup);
 
-  // slice sub-controls row (revealed when the Slice overlay is on)
-  const sliceRow = document.createElement("div");
-  sliceRow.className = "display-row slice-row";
-  if (!state.slice) sliceRow.style.display = "none";
-  const sliceLabel = document.createElement("span");
-  sliceLabel.className = "display-rowlabel";
-  sliceLabel.textContent = "Plane";
-  sliceRow.appendChild(sliceLabel);
-
+  // slice axis (x / y / z)
   const axisSel = document.createElement("select");
   axisSel.title = "slice axis";
   for (const [a, lab] of [
@@ -330,14 +362,26 @@ export function buildControls(
     o.textContent = lab;
     axisSel.appendChild(o);
   }
-  const posSlider = document.createElement("input");
-  posSlider.type = "range";
-  posSlider.min = "0";
-  posSlider.max = "1";
-  posSlider.step = "0.1";
-  posSlider.value = "0.5";
+  labelledRow("Axis", sliceGroup).slot.appendChild(axisSel);
+
+  // slice position (world metres once setSliceDomain is called) + live value
+  const posSlider = mkRange(
+    "0",
+    "1",
+    "0.1",
+    "0.5",
+    "slice position (metres along the axis)"
+  );
+  let posVal: HTMLElement;
+  {
+    const { slot } = labelledRow("Position", sliceGroup);
+    slot.appendChild(posSlider);
+    posVal = liveValue(slot, posSlider, (v) => `${Number(v).toFixed(1)} m`);
+  }
+
+  // slice colour mode (|U| = speed, Cp = pressure coefficient)
   const modeSel = document.createElement("select");
-  modeSel.title = "slice colour";
+  modeSel.title = "slice colour (|U| = speed, Cp = pressure coefficient)";
   const mSpeed = document.createElement("option");
   mSpeed.value = "speed";
   mSpeed.textContent = "|U|";
@@ -345,14 +389,15 @@ export function buildControls(
   mCp.value = "cp";
   mCp.textContent = "Cp";
   modeSel.append(mSpeed, mCp);
-  const opSlider = document.createElement("input");
-  opSlider.type = "range";
-  opSlider.min = "0.1";
-  opSlider.max = "1";
-  opSlider.step = "0.05";
-  opSlider.value = "0.75";
-  opSlider.title = "slice opacity";
-  sliceRow.append(sliceLabel, axisSel, posSlider, modeSel, opSlider);
+  labelledRow("Colour", sliceGroup).slot.appendChild(modeSel);
+
+  // slice opacity + live value
+  const opSlider = mkRange("0.1", "1", "0.05", "0.75", "slice opacity");
+  {
+    const { slot } = labelledRow("Opacity", sliceGroup);
+    slot.appendChild(opSlider);
+    liveValue(slot, opSlider, (v) => Number(v).toFixed(2));
+  }
 
   const readSlice = (): SliceChange => ({
     axis: Number(axisSel.value) as Axis,
@@ -365,27 +410,43 @@ export function buildControls(
   for (const el of [posSlider, opSlider] as const)
     el.addEventListener("input", () => handlers.onSlice(readSlice()));
 
-  // (build the checkbox listeners after sliceRow exists so they can reveal it)
+  const readFlow = (): FlowChange => ({
+    plane: planeSel.value as FlowPlane,
+    density: Number(densitySlider.value),
+    vectorScale: Number(sizeSlider.value),
+  });
+  planeSel.addEventListener("change", () => handlers.onFlow(readFlow()));
+  densitySlider.addEventListener("input", () => handlers.onFlow(readFlow()));
+  sizeSlider.addEventListener("input", () => handlers.onFlow(readFlow()));
+
+  // ── OVERLAYS ──
+  section("Overlays");
+  const overlayInputs = new Map<OverlayKey, HTMLInputElement>();
+  const overlayLabels = new Map<OverlayKey, HTMLElement>();
   for (const { key, label } of OVERLAYS) {
+    const row = document.createElement("div");
+    row.className = "display-checkrow";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.id = `ov-${key}`;
     cb.checked = state[key];
     cb.addEventListener("change", () => {
       state = toggleOverlay(state, key);
-      for (const [k, input] of overlayInputs)
-        input.checked = state[k];
-      sliceRow.style.display = state.slice ? "" : "none";
+      for (const [k, input] of overlayInputs) input.checked = state[k];
+      sliceGroup.style.display = state.slice ? "" : "none";
       emit(key);
     });
     const l = document.createElement("label");
     l.htmlFor = cb.id;
     l.textContent = label;
-    checkboxWrap.append(cb, " ", l, "  ");
+    row.append(cb, l);
+    panel.appendChild(row);
     overlayInputs.set(key, cb);
+    overlayLabels.set(key, l);
   }
 
-  panel.appendChild(sliceRow);
+  // the slice group renders after the overlays
+  panel.appendChild(sliceGroup);
 
   return {
     state: () => state,
@@ -415,18 +476,21 @@ export function buildControls(
     },
     setForcesAvailable: (ok) => {
       const cb = overlayInputs.get("forceArrows");
+      const l = overlayLabels.get("forceArrows");
       if (cb) cb.disabled = !ok;
+      if (l) l.classList.toggle("disabled", !ok);
     },
     setSliceDomain: (min, max, step, value) => {
       posSlider.min = String(min);
       posSlider.max = String(max);
       posSlider.step = String(step);
       posSlider.value = String(value);
+      posVal.textContent = `${Number(value).toFixed(1)} m`;
     },
     sync: (s) => {
       state = s;
       for (const [k, input] of overlayInputs) input.checked = s[k];
-      sliceRow.style.display = s.slice ? "" : "none";
+      sliceGroup.style.display = s.slice ? "" : "none";
       radioWrap.querySelectorAll("input").forEach((i) => {
         (i as HTMLInputElement).checked =
           (i as HTMLInputElement).value === s.flow;
