@@ -134,6 +134,10 @@ default `center[axis]`).
 
 ## Stages (one by one; fact-check on :5174 then commit each)
 
+**STATUS: ALL 4 STAGES COMPLETE (2026-11-02).** 1 = `e1b0957` (+ `b93b2da`
+harden seam). 2 = `dec5882`. 3 = `2de5c08` (+ `4bf517d` review fixes). 4 = this
+doc + memory/CLAUDE.md. 209 app tests, tsc clean, fact-checked on :5174.
+
 1. **Seam + wire (B2 + 3D domain).** `flowPlane.ts` + `quiverSamples`
    (`planeIndex`/`region`) + `axisSeedPlane` `position` + `main.ts` adapters.
    Pure functions TDD-first. Fact-check: switch XY/YZ/XZ → vectors now appear
