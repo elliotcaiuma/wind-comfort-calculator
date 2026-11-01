@@ -111,23 +111,71 @@
         min-width: 46px;
         text-align: right;
       }
-      .display-checkrow {
-        padding-left: 0.15rem;
+      /* segmented button group (Streamlines / Vectors mode) — one .active
+         (filled) button at a time; mutual exclusivity by construction. */
+      .seg {
+        display: inline-flex;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        overflow: hidden;
       }
-      .display-row input[type="radio"],
-      .display-checkrow input[type="checkbox"] {
-        accent-color: #2a9df4;
-        vertical-align: middle;
-      }
-      .display-checkrow input[type="checkbox"] {
-        margin: 0 0.3rem 0 0;
-      }
-      .display-row label,
-      .display-checkrow label {
+      .seg-btn {
+        background: #1a2027;
+        color: #e6edf3;
+        border: none;
+        border-right: 1px solid #3d4f61;
+        padding: 0.2rem 0.55rem;
+        font-size: 0.8rem;
         cursor: pointer;
-        user-select: none;
       }
-      .display-checkrow label.disabled {
+      .seg-btn:last-child {
+        border-right: none;
+      }
+      .seg-btn:hover {
+        background: #22303c;
+      }
+      .seg-btn.active {
+        background: #2a9df4;
+        color: #0b0f13;
+        font-weight: 600;
+      }
+      /* on/off toggle button (the overlays) — full-width; a small square
+         indicator reads ON (blue) / OFF (dim), and the blue border marks the
+         active state. */
+      .tgl {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        width: 100%;
+        box-sizing: border-box;
+        background: #1a2027;
+        color: #e6edf3;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        padding: 0.32rem 0.6rem;
+        font-size: 0.82rem;
+        text-align: left;
+        cursor: pointer;
+      }
+      .tgl::before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        background: #3d4f61;
+        flex: none;
+      }
+      .tgl:hover {
+        border-color: #4db3ff;
+      }
+      .tgl.active {
+        border-color: #2a9df4;
+        background: #14232f;
+      }
+      .tgl.active::before {
+        background: #2a9df4;
+      }
+      .tgl:disabled {
         opacity: 0.45;
         cursor: not-allowed;
       }

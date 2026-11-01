@@ -297,39 +297,33 @@ export function buildControls(
   const dfl = defaultFlow();
   section("Flow");
 
-  // mode: streamlines (default) or the vector quiver. One row each — the old
-  // single-row .radio-group wrapped its two options and the labels misaligned
-  // (B1), so each mode gets a clearly-aligned row of its own. The row label is
-  // the mode name (clickable, forwards to the radio); the radio sits in the
-  // control slot. Both radios share name="flow" so they stay mutually
-  // exclusive.
-  const flowRadios: HTMLInputElement[] = [];
+  // mode: streamlines (default) or the vector quiver — a segmented button
+  // group (one `.active`/filled button at a time) in a single "Mode" row.
+  // Replaces the two per-mode radio rows (whose labels misaligned, B1); the
+  // group's mutual exclusivity is the `active`-class bookkeeping below.
+  const modeRow = labelledRow("Mode");
+  const modeGroup = document.createElement("span");
+  modeGroup.className = "seg";
+  const flowModeBtns = new Map<FlowMode, HTMLButtonElement>();
   for (const [mode, label] of [
     ["streamlines", "Streamlines"],
     ["vectors", "Vectors"],
   ] as const) {
-    const id = `flow-${mode}`;
-    const row = labelledRow(label);
-    const r = document.createElement("input");
-    r.type = "radio";
-    r.name = "flow";
-    r.id = id;
-    r.value = mode;
-    r.checked = mode === state.flow;
-    r.title = label;
-    r.addEventListener("change", () => {
-      if (!r.checked) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "seg-btn" + (mode === state.flow ? " active" : "");
+    b.textContent = label;
+    b.addEventListener("click", () => {
+      if (b.classList.contains("active")) return;
+      for (const x of flowModeBtns.values()) x.classList.toggle("active", x === b);
       state = setFlow(state, mode as FlowMode);
       syncFlowOptions();
       emit("flow");
     });
-    row.slot.appendChild(r);
-    // labelledRow emits a <span> label (not a <label for>), so make the
-    // mode name itself select its radio for a bigger click target.
-    const name = row.row.firstElementChild as HTMLElement | null;
-    if (name) name.addEventListener("click", () => r.click());
-    flowRadios.push(r);
+    modeGroup.appendChild(b);
+    flowModeBtns.set(mode as FlowMode, b);
   }
+  modeRow.slot.appendChild(modeGroup);
 
   // flow plane (3D volume or an axis-aligned slice)
   const planeSel = document.createElement("select");
@@ -501,29 +495,26 @@ export function buildControls(
   planePosSlider.addEventListener("input", () => handlers.onFlow(readFlow(), "position"));
 
   // ── OVERLAYS ──
+  // Independent on/off toggles — full-width toggle BUTTONS (`.tgl`), one per
+  // overlay, with a clear ON (blue indicator + border) / OFF (dim) state.
+  // Replaces the old checkboxes so every control in the panel is a button,
+  // not a mix of radios + checkboxes. The slice group follows the Slice toggle.
   section("Overlays");
-  const overlayInputs = new Map<OverlayKey, HTMLInputElement>();
-  const overlayLabels = new Map<OverlayKey, HTMLElement>();
+  const overlayButtons = new Map<OverlayKey, HTMLButtonElement>();
   for (const { key, label } of OVERLAYS) {
-    const row = document.createElement("div");
-    row.className = "display-checkrow";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.id = `ov-${key}`;
-    cb.checked = state[key];
-    cb.addEventListener("change", () => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tgl" + (state[key] ? " active" : "");
+    b.textContent = label;
+    b.addEventListener("click", () => {
+      if (b.disabled) return;
       state = toggleOverlay(state, key);
-      for (const [k, input] of overlayInputs) input.checked = state[k];
+      for (const [k, btn] of overlayButtons) btn.classList.toggle("active", state[k]);
       sliceGroup.style.display = state.slice ? "" : "none";
       emit(key);
     });
-    const l = document.createElement("label");
-    l.htmlFor = cb.id;
-    l.textContent = label;
-    row.append(cb, l);
-    panel.appendChild(row);
-    overlayInputs.set(key, cb);
-    overlayLabels.set(key, l);
+    panel.appendChild(b);
+    overlayButtons.set(key, b);
   }
 
   // the slice group renders after the overlays
@@ -576,10 +567,8 @@ export function buildControls(
       populate();
     },
     setForcesAvailable: (ok) => {
-      const cb = overlayInputs.get("forceArrows");
-      const l = overlayLabels.get("forceArrows");
-      if (cb) cb.disabled = !ok;
-      if (l) l.classList.toggle("disabled", !ok);
+      const b = overlayButtons.get("forceArrows");
+      if (b) b.disabled = !ok;
     },
     setSliceDomain: (min, max, step, value) =>
       scaleSlider(posSlider, posVal, min, max, step, value),
@@ -587,9 +576,9 @@ export function buildControls(
       scaleSlider(planePosSlider, planePosVal, min, max, step, value),
     sync: (s) => {
       state = s;
-      for (const [k, input] of overlayInputs) input.checked = s[k];
+      for (const [k, btn] of overlayButtons) btn.classList.toggle("active", s[k]);
       sliceGroup.style.display = s.slice ? "" : "none";
-      for (const r of flowRadios) r.checked = r.value === s.flow;
+      for (const [m, btn] of flowModeBtns) btn.classList.toggle("active", m === s.flow);
       syncFlowOptions();
     },
   };
