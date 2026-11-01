@@ -3,6 +3,8 @@ import {
   axisSeedPlane,
   bboxCenter,
   foamToThree,
+  gridCount,
+  gridPositions,
   growAxis,
   inRegion,
   type BBox,
@@ -47,6 +49,37 @@ describe("foamToThree: (x, y, z)_foam -> (x, z, -y)_three", () => {
   });
 });
 
+describe("gridCount: span + spacing -> seeds per axis (the S1 density seam)", () => {
+  it("rounds span/spacing + 1 (both endpoints included)", () => {
+    expect(gridCount(40, 10)).toBe(5);
+    expect(gridCount(70, 10)).toBe(8);
+    expect(gridCount(48, 4)).toBe(13);
+    expect(gridCount(25, 10)).toBe(4); // round(2.5)+1
+  });
+  it("keeps one seed for a zero/negative span; covers a short span by its endpoints", () => {
+    expect(gridCount(0, 10)).toBe(1);
+    expect(gridCount(-3, 10)).toBe(1);
+    expect(gridCount(5, 10)).toBe(2); // sub-spacing span: both endpoints
+  });
+  it("caps at 40 for a huge span or a degenerate spacing", () => {
+    expect(gridCount(1000, 1)).toBe(40);
+    expect(gridCount(1000, 0)).toBe(40);
+  });
+});
+
+describe("gridPositions: lo..hi at a target spacing (the shared per-axis layout)", () => {
+  it("spans both endpoints, evenly at ~the requested spacing", () => {
+    const p = gridPositions(0, 50, 10); // 50 m / 10 m -> 6 points
+    expect(p).toHaveLength(6);
+    expect(p[0]).toBeCloseTo(0, 9);
+    expect(p[p.length - 1]).toBeCloseTo(50, 9);
+    for (let i = 1; i < p.length; i++) expect(p[i]! - p[i - 1]!).toBeCloseTo(10, 9);
+  });
+  it("keeps a single midpoint seed for a sub-spacing span", () => {
+    expect(gridPositions(-1, 1, 10)).toEqual([0]);
+  });
+});
+
 describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", () => {
   // tower-like bbox (30×40×50, base z=0) centred at (0,0,25); domain 2 m spacing
   const bbox: BBox = { min: [-10, -20, 0], max: [10, 20, 50] };
@@ -55,68 +88,81 @@ describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", (
     spacing: [2, 2, 2] as [number, number, number],
     dims: [60, 60, 30] as [number, number, number],
   };
+  const uniqSorted = (arr: number[]) =>
+    [...new Set(arr.map((v) => Math.round(v * 1e6) / 1e6))].sort((a, b) => a - b);
 
-  it("returns n² seeds on the constant-coordinate plane (axis 2 = XY)", () => {
-    const seeds = axisSeedPlane(2, bbox, grid, 5);
-    expect(seeds.length).toBe(25);
-    for (const s of seeds) expect(s[2]).toBeCloseTo(25, 12); // z = bbox mid-height
-  });
-
-  it("spans the in-plane axes and is clipped to the domain (axis 2)", () => {
-    const seeds = axisSeedPlane(2, bbox, grid, 3);
-    // x extent 20 → half 20 → {-20,0,20}; y extent 40 → half 35 → {-35,0,35}
-    const xs = seeds.map((s) => s[0]!).sort((a, b) => a - b);
-    const ys = seeds.map((s) => s[1]!).sort((a, b) => a - b);
-    expect([Math.min(...xs), Math.max(...xs)]).toEqual([-20, 20]);
-    expect([Math.min(...ys), Math.max(...ys)]).toEqual([-35, 35]);
-    for (const s of seeds) expect(s[2]).toBeCloseTo(25, 12);
+  it("spans the in-plane extent at constant spacing (axis 2 = XY)", () => {
+    // grown footprint: x span 40 -> 5 seeds, y span 70 -> 8 seeds at 10 m
+    const seeds = axisSeedPlane(2, bbox, grid, 10);
+    expect(seeds.length).toBe(5 * 8);
+    const xs = uniqSorted(seeds.map((s) => s[0]!));
+    const ys = uniqSorted(seeds.map((s) => s[1]!));
+    // neighbours sit ~the requested 10 m apart (endpoints pinned to the span)
+    for (let i = 1; i < xs.length; i++) expect(xs[i]! - xs[i - 1]!).toBeCloseTo(10, 6);
+    for (let i = 1; i < ys.length; i++) expect(ys[i]! - ys[i - 1]!).toBeCloseTo(10, 6);
+    expect([xs[0]!, xs[xs.length - 1]!]).toEqual([-20, 20]);
+    expect([ys[0]!, ys[ys.length - 1]!]).toEqual([-35, 35]);
+    for (const s of seeds) expect(s[2]).toBeCloseTo(25, 12); // held axis z = mid-height
   });
 
   it("axis 0 (YZ) holds x constant and spans y/z (z clipped to the domain)", () => {
-    const seeds = axisSeedPlane(0, bbox, grid, 3);
+    const seeds = axisSeedPlane(0, bbox, grid, 10);
     for (const s of seeds) expect(s[0]).toBeCloseTo(0, 12);
     const zs = seeds.map((s) => s[2]!);
-    expect(Math.min(...zs)).toBeGreaterThanOrEqual(0); // clipped to the domain floor
-    expect(Math.max(...zs)).toBeLessThanOrEqual(58);
+    expect(Math.min(...zs)).toBeCloseTo(0, 10); // clipped to the domain floor
+    expect(Math.max(...zs)).toBeCloseTo(58, 10); // clipped to the domain top
   });
 
-  it("n=1 degenerates to the single center seed; n=0 returns none", () => {
-    expect(axisSeedPlane(2, bbox, grid, 1)).toEqual([[0, 0, 25]]);
-    expect(axisSeedPlane(2, bbox, grid, 0)).toEqual([]);
-  });
-
-  it("n=1 honours the swept position (not just the centre), like the n>=2 path", () => {
-    expect(axisSeedPlane(2, bbox, grid, 1, { position: 10 })).toEqual([[0, 0, 10]]);
+  it("a sub-spacing region keeps a single seed at its midpoint (and honours the sweep)", () => {
+    const region: BBox = { min: [-1, -1, 5], max: [1, 1, 40] };
+    expect(axisSeedPlane(2, bbox, grid, 10, { region })).toEqual([[0, 0, 25]]);
+    expect(axisSeedPlane(2, bbox, grid, 10, { region, position: 10 })).toEqual([[0, 0, 10]]);
   });
 
   it("opts.position overrides the held coordinate (the sweep); default centres", () => {
-    const swept = axisSeedPlane(2, bbox, grid, 3, { position: 10 });
+    const swept = axisSeedPlane(2, bbox, grid, 10, { position: 10 });
     for (const s of swept) expect(s[2]).toBeCloseTo(10, 12);
-    const def = axisSeedPlane(2, bbox, grid, 3);
+    const def = axisSeedPlane(2, bbox, grid, 10);
     for (const s of def) expect(s[2]).toBeCloseTo(25, 12);
   });
 
   it("opts.region spans the region's in-plane extent (not the grown footprint)", () => {
     // axis 2 (XY): in-plane axes are x (a=0) and y (b=1); held axis z = centre 25.
-    // region x ∈ [-30,20], y ∈ [-10,15] -> the seeds span exactly that, unlike
-    // the grown footprint (x ∈ [-20,20]) that no-region uses.
     const region: BBox = { min: [-30, -10, 5], max: [20, 15, 40] };
-    const seeds = axisSeedPlane(2, bbox, grid, 5, { region });
-    const xs = seeds.map((s) => s[0]!).sort((a, b) => a - b);
-    const ys = seeds.map((s) => s[1]!).sort((a, b) => a - b);
-    expect([Math.min(...xs), Math.max(...xs)]).toEqual([-30, 20]);
-    expect([Math.min(...ys), Math.max(...ys)]).toEqual([-10, 15]);
+    const seeds = axisSeedPlane(2, bbox, grid, 10, { region });
+    const xs = uniqSorted(seeds.map((s) => s[0]!));
+    const ys = uniqSorted(seeds.map((s) => s[1]!));
+    expect([xs[0]!, xs[xs.length - 1]!]).toEqual([-30, 20]);
+    expect([ys[0]!, ys[ys.length - 1]!]).toEqual([-10, 15]);
     for (const s of seeds) expect(s[2]).toBeCloseTo(25, 12); // held axis still centred
   });
 
   it("opts.region is clipped to the domain when it would run past it", () => {
     // a region wider than the domain -> the span clamps to the domain bounds
     const region: BBox = { min: [-200, -200, 0], max: [200, 200, 100] };
-    const seeds = axisSeedPlane(2, bbox, grid, 3, { region });
-    const xs = seeds.map((s) => s[0]!).sort((a, b) => a - b);
-    const ys = seeds.map((s) => s[1]!).sort((a, b) => a - b);
-    expect([Math.min(...xs), Math.max(...xs)]).toEqual([-60, 58]);
-    expect([Math.min(...ys), Math.max(...ys)]).toEqual([-60, 58]);
+    const seeds = axisSeedPlane(2, bbox, grid, 10, { region });
+    const xs = uniqSorted(seeds.map((s) => s[0]!));
+    const ys = uniqSorted(seeds.map((s) => s[1]!));
+    expect([xs[0]!, xs[xs.length - 1]!]).toEqual([-60, 58]);
+    expect([ys[0]!, ys[ys.length - 1]!]).toEqual([-60, 58]);
+  });
+
+  it("density is ROI-invariant: same spacing -> fewer seeds, same x gap, as the region shrinks", () => {
+    const wide: BBox = { min: [-30, -10, 5], max: [20, 15, 40] }; // x span 50
+    const narrow: BBox = { min: [-30, -10, 5], max: [0, 15, 40] }; // x span 30
+    const wideSeeds = axisSeedPlane(2, bbox, grid, 10, { region: wide });
+    const narrowSeeds = axisSeedPlane(2, bbox, grid, 10, { region: narrow });
+    // x span 50 -> 6 seeds; 30 -> 4 seeds; y span 25 -> 4 in both
+    expect(wideSeeds.length).toBe(6 * 4);
+    expect(narrowSeeds.length).toBe(4 * 4);
+    expect(narrowSeeds.length).toBeLessThan(wideSeeds.length);
+    // ...but the x-neighbour gap is unchanged (10 m) in both:
+    const gx = (pts: number[]) => {
+      const u = uniqSorted(pts);
+      return u[1]! - u[0]!;
+    };
+    expect(gx(wideSeeds.map((s) => s[0]!))).toBeCloseTo(10, 6);
+    expect(gx(narrowSeeds.map((s) => s[0]!))).toBeCloseTo(10, 6);
   });
 });
 

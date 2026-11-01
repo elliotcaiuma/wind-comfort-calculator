@@ -130,28 +130,57 @@ function planeBasis(d: Vec3): { du: Vec3; u: Vec3; v: Vec3 } {
   return { du, u, v };
 }
 
-/** n×n seed grid on the plane through `center` perpendicular to `d`.
- *  Point (i,j) = center + (i/(n-1) − 0.5)·rangeU·u + (j/(n-1) − 0.5)·rangeV·v.
- *  n=1 degenerates to a single seed at `center`; n<1 returns no seeds. */
+const MAX_SEEDS_PER_AXIS = 40;
+
+/** Number of seed points to lay out over a `span` (metres) at a target
+ *  neighbour-to-neighbour `spacing` (metres): round(span/spacing)+1, so the
+ *  neighbours sit ~`spacing` apart with both endpoints included — until the
+ *  per-axis cap engages, where they sit further apart (span/(cap−1)) to bound
+ *  the total streamline count. A sub-spacing (or zero) span floors at 1 (a
+ *  single seed). This is what makes streamline density a physical
+ *  seeds-per-metre (Phase 1.11 S1) instead of a fixed count, so it is invariant
+ *  under an ROI change: a smaller region simply yields fewer seeds at the same
+ *  spacing. */
+export function gridCount(span: number, spacing: number): number {
+  if (!(span > 0)) return 1; // a collapsed span keeps a single seed
+  if (!(spacing > 0)) return MAX_SEEDS_PER_AXIS; // degenerate spacing → cap
+  return Math.max(1, Math.min(MAX_SEEDS_PER_AXIS, Math.round(span / spacing) + 1));
+}
+
+/** The per-axis seed positions to lay out over a `[lo, hi]` span (metres) at a
+ *  target neighbour `spacing`: both endpoints included, evenly spaced, with a
+ *  single midpoint seed when the span is too small to hold `spacing`. Shared by
+ *  `makeSeedPlane` + `axisSeedPlane` so the index→position math lives in one
+ *  tested place (the per-axis count comes from `gridCount`). */
+export function gridPositions(lo: number, hi: number, spacing: number): number[] {
+  const n = gridCount(hi - lo, spacing);
+  const out: number[] = new Array(n);
+  for (let i = 0; i < n; i++)
+    out[i] = n > 1 ? lo + (i / (n - 1)) * (hi - lo) : 0.5 * (lo + hi);
+  return out;
+}
+
+/** Seed grid on the plane through `center` perpendicular to `d`, at a target
+ *  neighbour `spacing` (metres) in each plane direction: point (i,j) =
+ *  center + su·u + sv·v where su/sv run over `gridPositions` of the two
+ *  half-ranges (a sub-spacing range keeps one seed at the center). */
 export function makeSeedPlane(
   d: Vec3,
   center: Vec3,
   rangeUV: [number, number],
-  n: number
+  spacing: number
 ): Vec3[] {
-  if (n < 2) return n === 1 ? [[center[0], center[1], center[2]]] : [];
-  const { du, u, v } = planeBasis(d);
+  const { u, v } = planeBasis(d);
+  const uPos = gridPositions(-rangeUV[0]! / 2, rangeUV[0]! / 2, spacing);
+  const vPos = gridPositions(-rangeUV[1]! / 2, rangeUV[1]! / 2, spacing);
   const pts: Vec3[] = [];
-  for (let j = 0; j < n; j++)
-    for (let i = 0; i < n; i++) {
-      const su = (i / (n - 1) - 0.5) * rangeUV[0]!;
-      const sv = (j / (n - 1) - 0.5) * rangeUV[1]!;
+  for (const sv of vPos)
+    for (const su of uPos)
       pts.push([
         center[0]! + su * u[0]! + sv * v[0]!,
         center[1]! + su * u[1]! + sv * v[1]!,
         center[2]! + su * u[2]! + sv * v[2]!,
       ]);
-    }
   return pts;
 }
 
@@ -226,7 +255,7 @@ export function seedPlaneForBuilding(
   d: Vec3,
   bbox: BBox,
   grid: GridBox,
-  n: number,
+  spacing: number,
   upstreamM = 30,
   marginM = 10,
   factor = 1.5
@@ -273,10 +302,10 @@ export function seedPlaneForBuilding(
     planeCenter[1]! + centerShift * v[1]!,
     planeCenter[2]! + centerShift * v[2]!,
   ];
-  return makeSeedPlane(du, shiftedCenter, [uRange, svHi - svLo], n);
+  return makeSeedPlane(du, shiftedCenter, [uRange, svHi - svLo], spacing);
 }
 
-/** n×n seed grid on an axis-aligned plane at a constant coordinate on `axis`,
+/** Seed grid on an axis-aligned plane at a constant coordinate on `axis`,
  *  spanning the other two axes over the building's projected extent (via the
  *  shared `growAxis` = the regionBox footprint), clipped to the domain extent.
  *  Companion to `seedPlaneForBuilding` (the upstream rake) for the "seed on a
@@ -285,12 +314,14 @@ export function seedPlaneForBuilding(
  *  default = the bbox centre. `opts.region` (the ROI) makes the two in-plane
  *  axes span the region's extent (clipped to the domain) instead of the grown
  *  building footprint, so the seed grid covers exactly where the user is
- *  looking — matching the quiver. n=1 → the single center seed; n<1 → none. */
+ *  looking — matching the quiver. The seed **count** is derived per-axis from
+ *  the span / `spacing` (gridCount): a rectangular grid at constant spacing, so
+ *  a sub-spacing span keeps one seed at its midpoint. */
 export function axisSeedPlane(
   axis: 0 | 1 | 2,
   bbox: BBox,
   grid: GridBox,
-  n: number,
+  spacing: number,
   opts: { marginM?: number; factor?: number; position?: number; region?: BBox } = {}
 ): Vec3[] {
   const marginM = opts.marginM ?? 10;
@@ -299,14 +330,6 @@ export function axisSeedPlane(
   const b = ((axis + 2) % 3) as 0 | 1 | 2; // second in-plane axis
   const center = bboxCenter(bbox);
   const pos = opts.position ?? center[axis]!; // held coordinate (the sweep)
-  if (n < 2) {
-    if (n === 1) {
-      const p: Vec3 = [center[0], center[1], center[2]];
-      p[axis] = pos; // single seed sits on the swept plane, like the n>=2 path
-      return [p];
-    }
-    return [];
-  }
   // With a region (the ROI) span the region's in-plane extent, clipped to the
   // domain; without one, the grown-building footprint (backward compat). Both
   // paths land on the same `span` so the seeds track exactly what is drawn.
@@ -321,14 +344,18 @@ export function axisSeedPlane(
   };
   const [aLo, aHi] = span(a);
   const [bLo, bHi] = span(b);
+  // per-axis positions at the target spacing (gridPositions spans the clipped
+  // range directly, so an asymmetric clip — e.g. the domain floor cutting the
+  // z span — still lands seeds on the available extent; a sub-spacing span
+  // keeps its single midpoint seed)
+  const aPos = gridPositions(aLo, aHi, spacing);
+  const bPos = gridPositions(bLo, bHi, spacing);
   const pts: Vec3[] = [];
-  for (let j = 0; j < n; j++)
-    for (let i = 0; i < n; i++) {
+  for (const pv of bPos)
+    for (const pu of aPos) {
       const p: Vec3 = [center[0], center[1], center[2]];
-      // span the clipped range directly so an asymmetric clip (e.g. the domain
-      // floor cutting the z span) still lands seeds on the available extent
-      p[a] = aLo + (i / (n - 1)) * (aHi - aLo);
-      p[b] = bLo + (j / (n - 1)) * (bHi - bLo);
+      p[a] = pu;
+      p[b] = pv;
       p[axis] = pos; // keep the constant coordinate exactly on the plane
       pts.push(p);
     }

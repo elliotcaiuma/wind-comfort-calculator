@@ -91,26 +91,27 @@ describe("sampleField (trilinear on uniform grid, x-fastest)", () => {
   });
 });
 
-describe("makeSeedPlane: n×n grid on the plane ⊥ d", () => {
+describe("makeSeedPlane: seed grid on the plane ⊥ d at a target spacing", () => {
   const d: Vec3 = [0, -1, 0]; // az=270
   const pts = makeSeedPlane(d, [0, 0, 0], [40, 50], 10);
 
-  it("has n² points, all on the plane through the center", () => {
-    expect(pts.length).toBe(100);
+  it("has na×nb points (from the spacing), all on the plane through the center", () => {
+    expect(pts.length).toBe(5 * 6); // 40 m / 10 m -> 5, 50 m / 10 m -> 6
     for (const p of pts) expect(p[0]! * d[0]! + p[1]! * d[1]! + p[2]! * d[2]!).toBeCloseTo(0, 12);
   });
 
   it("corners span center ± half-range along the orthonormal basis", () => {
     // d=(0,-1,0): basis u=(1,0,0), v=(0,0,1)
     eq(pts[0]!, [-20, 0, -25]);
-    eq(pts[9]!, [20, 0, -25]);
-    eq(pts[99]!, [20, 0, 25]);
-    eq(pts[90]!, [-20, 0, 25]);
+    eq(pts[4]!, [20, 0, -25]);
+    eq(pts[29]!, [20, 0, 25]);
+    eq(pts[25]!, [-20, 0, 25]);
   });
 
-  it("n=1 degenerates to the single center seed; n<1 yields none (no NaN from i/(n-1))", () => {
-    eq(makeSeedPlane(d, [2, 3, 4], [40, 50], 1)[0]!, [2, 3, 4]);
-    expect(makeSeedPlane(d, [0, 0, 0], [40, 50], 0)).toHaveLength(0);
+  it("a sub-spacing range keeps the single center seed (no NaN from i/(n-1))", () => {
+    const one = makeSeedPlane(d, [2, 3, 4], [4, 4], 10);
+    expect(one).toHaveLength(1);
+    eq(one[0]!, [2, 3, 4]);
   });
 });
 
@@ -219,9 +220,9 @@ describe("seedPlaneForBuilding", () => {
     dims: [115, 110, 75],
   };
 
-  it("10×10 seeds on the plane 30 m upstream, clipped to the domain", () => {
+  it("seeds the plane 30 m upstream at the target spacing, clipped to the domain", () => {
     const seeds = seedPlaneForBuilding([0, -1, 0], tower, grid, 10);
-    expect(seeds.length).toBe(100);
+    expect(seeds.length).toBe(7 * 8); // 55 m / 10 m -> 7, 67.5 m / 10 m -> 8
     for (const p of seeds) expect(p[1]!).toBeCloseTo(30, 10); // y = center+30
     const xs = seeds.map((p) => p[0]!);
     const zs = seeds.map((p) => p[2]!);

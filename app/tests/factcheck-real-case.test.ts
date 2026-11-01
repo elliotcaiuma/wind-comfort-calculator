@@ -88,7 +88,7 @@ describe.skipIf(!staged)(`real case ${CASE}: manifest -> npz -> streamlines`, ()
     expect(bbox.max[2]!).toBeCloseTo(50, 3);
 
     const seeds = seedPlaneForBuilding(d, bbox, entry!.grid, 10);
-    expect(seeds.length).toBe(100);
+    expect(seeds.length).toBe(7 * 8); // 55 m / 10 m -> 7, ~66 m / 10 m -> 8
     // plane 30 m upstream of the building center (y=0): all seeds at y=+30
     for (const s of seeds) expect(s[1]!).toBeCloseTo(30, 6);
 
@@ -112,7 +112,7 @@ describe.skipIf(!staged)(`real case ${CASE}: manifest -> npz -> streamlines`, ()
     const solid = { min: bbox.min as [number, number, number], max: bbox.max as [number, number, number] };
     const lines = seeds.map((s) => integrateStreamline(field, s, { solid }));
     const lens = lines.map((l) => l.points.length);
-    console.log(`[factcheck] 100 streamlines, path points min=${Math.min(...lens)} max=${Math.max(...lens)}`);
+    console.log(`[factcheck] ${seeds.length} streamlines, path points min=${Math.min(...lens)} max=${Math.max(...lens)}`);
 
     // no path point inside the building
     const inside = (p: [number, number, number]) =>

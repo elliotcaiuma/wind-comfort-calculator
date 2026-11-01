@@ -3,21 +3,25 @@ import {
   defaultFlow,
   planeToAxis,
   quiverStep,
-  seedCount,
+  seedSpacing,
 } from "../src/ui/flowConfig";
 import { planeToAxis as flowPlaneAxis } from "../src/ui/flowPlane";
 
-describe("seedCount: density 0..1 -> streamline seeds", () => {
-  it("spans 4..20 and is monotonic non-decreasing", () => {
-    expect(seedCount(0)).toBe(4);
-    expect(seedCount(1)).toBe(20);
-    expect(seedCount(0.5)).toBe(12);
-    let prev = -1;
+describe("seedSpacing: density 0..1 -> metres between seeds", () => {
+  it("spans 16..4 m and is monotonic non-increasing (denser = tighter)", () => {
+    expect(seedSpacing(0)).toBe(16);
+    expect(seedSpacing(1)).toBe(4);
+    expect(seedSpacing(0.5)).toBe(10);
+    let prev = Infinity;
     for (let d = 0; d <= 1.0001; d += 0.1) {
-      const n = seedCount(d);
-      expect(n).toBeGreaterThanOrEqual(prev);
-      prev = n;
+      const s = seedSpacing(d);
+      expect(s).toBeLessThanOrEqual(prev);
+      prev = s;
     }
+  });
+  it("always returns a positive spacing", () => {
+    expect(seedSpacing(0)).toBeGreaterThan(0);
+    expect(seedSpacing(1)).toBeGreaterThan(0);
   });
 });
 

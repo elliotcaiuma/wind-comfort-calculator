@@ -15,7 +15,7 @@ export interface FlowChange {
   /** which plane the flow lives on: "3d" = full volume, else an axis-aligned
    *  plane (xy = horizontal, yz/xz = vertical). */
   plane: FlowPlane;
-  /** normalized density 0..1 (maps to streamline seed count / quiver step). */
+  /** normalized density 0..1 (maps to streamline seed spacing / quiver step). */
   density: number;
   /** arrow length scale for the vector quiver (dimensionless). */
   vectorScale: number;
@@ -26,17 +26,22 @@ export interface FlowChange {
   position: number;
 }
 
-/** The defaults the viewer opens with. Density 0.4 (≈ n=10 seeds / step=7
- *  quiver) — a touch sparser than the old 0.5 so the freestream stays airy; the
+/** The defaults the viewer opens with. Density 0.4 (≈ 11 m seed spacing /
+ *  step=7 quiver) — a touch sparser than the old 0.5 so the freestream stays airy; the
  *  emphasis fade already hides the far field, so less combing reads cleaner.
  *  `position` is a placeholder (0) until setPlaneDomain rescales the slider. */
 export function defaultFlow(): FlowChange {
   return { plane: "3d", density: 0.4, vectorScale: 1.0, position: 0 };
 }
 
-/** Streamline seed count from the normalized density: 4 at 0 → 20 at 1. */
-export function seedCount(density: number): number {
-  return 4 + Math.round(density * 16);
+/** Streamline seed **spacing** (metres between neighbouring seeds) from the
+ *  normalized density: 16 m at 0 (sparse) → 4 m at 1 (dense). A *physical*
+ *  spacing — not a fixed count — so narrowing the ROI keeps the same
+ *  seeds-per-metre and simply drops seeds from the smaller region (Phase 1.11
+ *  S1: density must be invariant under an ROI change). The seed *count* is
+ *  derived per-axis from the region's in-plane extent / spacing in geometry.ts. */
+export function seedSpacing(density: number): number {
+  return 16 - 12 * density;
 }
 
 /** Quiver subsample step from the normalized density: 10 at 0 → 2 at 1 (more

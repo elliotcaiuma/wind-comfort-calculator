@@ -20,7 +20,7 @@ import type { DisplayState } from "./ui/displayConfig";
 import {
   planeToAxis,
   quiverStep,
-  seedCount,
+  seedSpacing,
   type FlowPlane,
 } from "./ui/flowConfig";
 import { planeLayer, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
@@ -306,18 +306,18 @@ async function main(): Promise<void> {
   function rebuildStreamlines(): void {
     const v = flowView();
     if (!v) return;
-    const n = seedCount(v.f.density);
+    const spacing = seedSpacing(v.f.density);
     const dInf = flowDirection(v.entry.az, v.entry.el);
     const baseSeeds =
       v.spec
         // seed ON the snapped layer (v.layer.pos) so the streamlines sit on the
         // same plane as the vector quiver, not half a voxel off it; span the
         // region's in-plane extent (not the grown footprint) so they match it.
-        ? axisSeedPlane(v.spec.axis, v.bbox, v.grid, n, {
+        ? axisSeedPlane(v.spec.axis, v.bbox, v.grid, spacing, {
             position: v.layer!.pos,
             region: v.region,
           })
-        : seedPlaneForBuilding(dInf, v.bbox, v.grid, n);
+        : seedPlaneForBuilding(dInf, v.bbox, v.grid, spacing);
     // Drop seeds outside the region (the rake can extend past a narrowed ROI;
     // at the full-domain default every seed is inside, so this is a no-op).
     const seeds = baseSeeds.filter((s) => inRegion(s, v.region));
