@@ -9,8 +9,12 @@ import {
 
 const near = (a: number, b: number) => expect(a).toBeCloseTo(b, 10);
 
-describe("cameraSpherical (three.js coords: x right, y up, z toward viewer)", () => {
+// Inputs are THREE.JS camera coords (x right, y up, z toward viewer); the
+// module converts to the PHYSICS z-up frame internally, so the expected angles
+// below are physics-frame (up = +z, azimuth from +x toward +y).
+describe("cameraSpherical (input three.js coords, output physics z-up frame)", () => {
   it("straight above the target -> elevation 90, azimuth 0", () => {
+    // three [0,10,0] = physics +z (up)
     const s = cameraSpherical([0, 10, 0], [0, 0, 0]);
     near(s.r, 10);
     near(s.elevationDeg, 90);
@@ -18,21 +22,25 @@ describe("cameraSpherical (three.js coords: x right, y up, z toward viewer)", ()
   });
 
   it("along +x -> elevation 0, azimuth 0", () => {
+    // three +x = physics +x
     const s = cameraSpherical([10, 0, 0], [0, 0, 0]);
     near(s.elevationDeg, 0);
     near(s.azimuthDeg, 0);
   });
 
-  it("along +z -> azimuth 90", () => {
-    near(cameraSpherical([0, 0, 10], [0, 0, 0]).azimuthDeg, 90);
+  it("along three +z (toward viewer) -> physics -y, azimuth -90", () => {
+    // three [0,0,10] = physics [0,-10,0] -> -y
+    near(cameraSpherical([0, 0, 10], [0, 0, 0]).azimuthDeg, -90);
   });
 
-  it("along -x -> azimuth 180; along -z -> azimuth -90", () => {
+  it("along -x -> azimuth 180; along three -z (physics +y) -> azimuth 90", () => {
     near(cameraSpherical([-10, 0, 0], [0, 0, 0]).azimuthDeg, 180);
-    near(cameraSpherical([0, 0, -10], [0, 0, 0]).azimuthDeg, -90);
+    // three [0,0,-10] = physics [0,10,0] -> +y
+    near(cameraSpherical([0, 0, -10], [0, 0, 0]).azimuthDeg, 90);
   });
 
   it("45° up over the +x axis -> elevation 45, azimuth 0, r = 10√2", () => {
+    // three [10,10,0] = physics [10,0,10]
     const s = cameraSpherical([10, 10, 0], [0, 0, 0]);
     near(s.elevationDeg, 45);
     near(s.azimuthDeg, 0);
@@ -40,8 +48,9 @@ describe("cameraSpherical (three.js coords: x right, y up, z toward viewer)", ()
   });
 
   it("is relative to the target, not the world origin", () => {
+    // three [0,0,10] = physics [0,-10,0]; target three [-10,0,0] = physics [-10,0,0]
     const s = cameraSpherical([0, 0, 10], [-10, 0, 0]);
-    near(s.azimuthDeg, 45);
+    near(s.azimuthDeg, -45);
     near(s.elevationDeg, 0);
     near(s.r, 10 * Math.SQRT2);
   });
@@ -84,28 +93,30 @@ describe("formatPolarReadout / formatCartesianReadout / formatReadout", () => {
     ).toBe("θ 45°  φ -90°  r 210 m");
   });
 
-  it("formats cartesian as the camera's world position in metres", () => {
+  it("formats cartesian as the camera's world position in metres (physics z-up)", () => {
+    // three [150,65,150] = physics [150,-150,65]
     expect(formatCartesianReadout([150, 65, 150])).toBe(
-      "x 150 m  y 65 m  z 150 m"
+      "x 150 m  y -150 m  z 65 m"
     );
   });
 
   it("formatReadout dispatches on the mode (world-anchored)", () => {
-    const pos: [number, number, number] = [10, 10, 0];
-    expect(formatReadout("cartesian", pos)).toBe("x 10 m  y 10 m  z 0 m");
+    const pos: [number, number, number] = [10, 10, 0]; // three = physics [10,0,10]
+    expect(formatReadout("cartesian", pos)).toBe("x 10 m  y 0 m  z 10 m");
     expect(formatReadout("spherical", pos)).toBe("θ 45°  φ 0°  r 14 m");
   });
 
   it("tracks the camera as it PANS (world-anchored, not target-relative)", () => {
     // A pan moves the camera through the world; the readout must follow.
     expect(formatReadout("cartesian", [100, 40, 60])).toBe(
-      "x 100 m  y 40 m  z 60 m"
+      "x 100 m  y -60 m  z 40 m"
     );
     expect(formatReadout("cartesian", [112, 40, 60])).toBe(
-      "x 112 m  y 40 m  z 60 m"
+      "x 112 m  y -60 m  z 40 m"
     );
     // Spherical is anchored to the scene origin, so a lateral pan shifts it too.
     expect(formatReadout("spherical", [100, 0, 0])).toContain("φ 0°");
-    expect(formatReadout("spherical", [0, 0, 100])).toContain("φ 90°");
+    // three [0,0,100] = physics [0,-100,0] -> azimuth -90
+    expect(formatReadout("spherical", [0, 0, 100])).toContain("φ -90°");
   });
 });

@@ -9,8 +9,11 @@ import {
   gridPositions,
   growAxis,
   inRegion,
+  integrateStreamline,
   type BBox,
   type GridBox,
+  type UniformField,
+  type Vec3,
 } from "../src/viewer/geometry";
 
 const eq = (a: number[], b: number[]) =>
@@ -259,5 +262,56 @@ describe("growAxis", () => {
     // that the shared regionBox / axisSeedPlane seam relies on.
     expect(lo).toBeCloseTo(2.25, 6);
     expect(hi).toBeCloseTo(4.25, 6);
+  });
+});
+
+describe("integrateStreamline: planeAxis pins the path to the cut plane (a clean 2D slice for any wind)", () => {
+  // a small uniform field (constant velocity everywhere), big enough for a few
+  // 0.5 m steps inside the sampleable box.
+  const u = (x: number, y: number, z: number): UniformField => {
+    const dims: [number, number, number] = [20, 20, 20];
+    const n = dims[0]! * dims[1]! * dims[2]!;
+    const values = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      values[i * 3] = x;
+      values[i * 3 + 1] = y;
+      values[i * 3 + 2] = z;
+    }
+    return { origin: [0, 0, 0], spacing: [1, 1, 1], dims, values, channels: 3 };
+  };
+  const seed: Vec3 = [10, 10, 10];
+
+  it("a wind-perpendicular flow is stationary in the plane but still reads the true |U|", () => {
+    // +x flow pinned to the x=const (YZ) plane: no in-plane motion → one point,
+    // yet speeds[0] is the TRUE |U| (5), not the zero in-plane speed.
+    const r = integrateStreamline(u(5, 0, 0), seed, { planeAxis: 0, maxSteps: 50 });
+    expect(r.points.length).toBe(1);
+    expect(r.speeds[0]!).toBeCloseTo(5, 5);
+  });
+
+  it("a wind-parallel flow advances within the plane, holding the cut axis constant", () => {
+    // +y flow pinned to x=const: the path moves in +y only; x and z never change.
+    const r = integrateStreamline(u(0, 5, 0), seed, { planeAxis: 0, maxSteps: 50 });
+    expect(r.points.length).toBeGreaterThan(3);
+    for (const p of r.points) {
+      expect(p[0]!).toBeCloseTo(10, 6); // held x
+      expect(p[2]!).toBeCloseTo(10, 6); // no z flow → z held
+    }
+    expect(r.points[r.points.length - 1]![1]!).toBeGreaterThan(10); // y advanced
+  });
+
+  it("a mixed flow advances along the in-plane component only, coloured by the true |U|", () => {
+    // (2,3,0) pinned to x=const: advances in +y (the in-plane part), x/z held,
+    // while |U| stays the full 3D magnitude sqrt(2²+3²).
+    const r = integrateStreamline(u(2, 3, 0), seed, { planeAxis: 0, maxSteps: 50 });
+    for (const p of r.points) expect(p[0]!).toBeCloseTo(10, 6);
+    expect(r.speeds[0]!).toBeCloseTo(Math.sqrt(13), 4);
+    expect(r.points[r.points.length - 1]![1]!).toBeGreaterThan(10);
+  });
+
+  it("without planeAxis the same mixed flow also leaves the plane (the 3D path)", () => {
+    // control: no pin → the out-of-plane component advances x too.
+    const r = integrateStreamline(u(2, 3, 0), seed, { maxSteps: 50 });
+    expect(r.points[r.points.length - 1]![0]!).toBeGreaterThan(10);
   });
 });

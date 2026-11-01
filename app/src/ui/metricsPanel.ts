@@ -188,16 +188,35 @@ const OPEN_BY_DEFAULT = new Set<string>();
 
 /** Render into a container element (browser-only; not exercised in node). */
 export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
-  // Rebuild ONLY the metrics content, inside a dedicated .metrics-body child
-  // that is created once and reused. Persistent controls the caller appends
-  // directly to `el` (the coordinate + point-inspection blocks) are siblings of
-  // .metrics-body and are never touched here — so a case reload neither
-  // collapses their state nor forces a re-append.
+  // The comfort badge is a PERSISTENT slot at the top of the aside (index 0),
+  // updated in place each load. It is kept OUT of .metrics-body so the Display
+  // menu — a persistent sibling main.ts inserts between the badge and
+  // .metrics-body — reads as the section just above FORCES (matching the
+  // metrics-section UI), with the badge on top.
+  let badgeSlot = el.querySelector<HTMLElement>(".metrics-badge");
+  if (!badgeSlot) {
+    badgeSlot = document.createElement("div");
+    badgeSlot.className = "metrics-badge";
+    el.prepend(badgeSlot); // first render: above any persistent controls
+  }
+  badgeSlot.replaceChildren();
+  if (data.badge) {
+    const b = document.createElement("div");
+    b.className = `badge badge-${data.badge.level}`;
+    b.textContent = data.badge.value;
+    badgeSlot.appendChild(b);
+  }
+
+  // Rebuild ONLY the metric sections, inside a dedicated .metrics-body child
+  // that is created once (right after the badge) and reused. Persistent controls
+  // the caller appends directly to `el` (the coordinate + point-inspection
+  // blocks) are siblings of .metrics-body and are never touched here — so a
+  // case reload neither collapses their state nor forces a re-append.
   let body = el.querySelector<HTMLElement>(".metrics-body");
   if (!body) {
     body = document.createElement("div");
     body.className = "metrics-body";
-    el.prepend(body); // first render: land above any persistent controls
+    el.insertBefore(body, badgeSlot.nextSibling);
   }
   // Preserve the user's open/closed choice per section across a reload: the
   // panel is rebuilt from scratch on every load, so without this a section the
@@ -210,12 +229,6 @@ export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
     if (id) priorOpen.set(id, d.open);
   }
   body.innerHTML = "";
-  if (data.badge) {
-    const b = document.createElement("div");
-    b.className = `badge badge-${data.badge.level}`;
-    b.textContent = data.badge.value;
-    body.appendChild(b);
-  }
   for (const s of data.sections) {
     const details = document.createElement("details");
     details.className = "metrics-section";

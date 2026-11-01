@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { sampleBounds, type BBox, type Vec3 } from "../src/viewer/geometry";
 import {
   planeLayer,
+  planePositionLabel,
   planeToAxis,
   regionBox,
   resolvePlane,
   roiBox,
   roiDefaults,
   roiExtent,
+  roiFocusOffsets,
   type GridBox,
   type RoiOffsets,
 } from "../src/ui/flowPlane";
@@ -18,6 +20,15 @@ describe("planeToAxis", () => {
     expect(planeToAxis("xz")).toBe(1);
     expect(planeToAxis("xy")).toBe(2);
     expect(planeToAxis("3d")).toBeNull();
+  });
+});
+
+describe("planePositionLabel (S3c: the Position readout names the swept axis)", () => {
+  it("names the held physics coordinate per plane (z=height, y=depth, x=across)", () => {
+    expect(planePositionLabel("xy")).toBe("Height (z)");
+    expect(planePositionLabel("xz")).toBe("Depth (y)");
+    expect(planePositionLabel("yz")).toBe("Across (x)");
+    expect(planePositionLabel("3d")).toBe("Position");
   });
 });
 
@@ -143,5 +154,58 @@ describe("roiExtent / roiDefaults / roiBox: the region-of-interest seam", () => 
     const r = roiBox(centre, grid, off);
     expect(r.min[0]).toBe(-49);
     expect(r.max[0]).toBe(49);
+  });
+});
+
+describe("roiFocusOffsets: the 'shrink to object' preset (~2× front/sides, 1× top, wake to the domain)", () => {
+  // the 30×20×50 tower, base at z=0 → centre (0,0,25); each face is size/2 from
+  // it, so a margin fraction f puts a face size·(0.5+f) from centre. ~2× the
+  // building's own length of clearance on front/sides, 1× on top; the wake face
+  // is Infinity (opens to the whole domain, clamped later); the base reaches the
+  // building's bottom face (z=0 here).
+  const bbox: BBox = { min: [-15, -10, 0], max: [15, 10, 50] };
+
+  it("az=0 (d=+x): front −x 2× (75 m from centre), wake +x to the domain (∞), sides 2×, top 1×", () => {
+    expect(roiFocusOffsets(bbox, [1, 0, 0])).toEqual({
+      xNeg: 75, xPos: Infinity, yNeg: 50, yPos: 50, zNeg: 25, zPos: 75,
+    });
+  });
+
+  it("az=90 (d=+y): the wake rotates to +y (∞); x becomes a plain 2× side", () => {
+    expect(roiFocusOffsets(bbox, [0, 1, 0])).toEqual({
+      xNeg: 75, xPos: 75, yNeg: 50, yPos: Infinity, zNeg: 25, zPos: 75,
+    });
+  });
+
+  it("az=270 (d=−y): the wake is now on the −y side (∞) — the box follows the wind", () => {
+    expect(roiFocusOffsets(bbox, [0, -1, 0])).toEqual({
+      xNeg: 75, xPos: 75, yNeg: Infinity, yPos: 50, zNeg: 25, zPos: 75,
+    });
+  });
+
+  it("a diagonal wind (az=45) opens the box along the wake diagonal (+x and +y, both ∞)", () => {
+    const s = Math.SQRT1_2; // d = (s, s, 0)
+    expect(roiFocusOffsets(bbox, [s, s, 0])).toEqual({
+      xNeg: 75, xPos: Infinity, yNeg: 50, yPos: Infinity, zNeg: 25, zPos: 75,
+    });
+  });
+
+  it("top (1× = 75 m) and base (to the building's bottom face = 25 m) never change with the azimuth", () => {
+    for (const d of [[1, 0, 0], [0, 1, 0], [0, -1, 0], [-1, 0, 0]] as Vec3[]) {
+      const o = roiFocusOffsets(bbox, d);
+      expect(o.zNeg).toBe(25); // to the building base (its bottom face)
+      expect(o.zPos).toBe(75); // top margin 1× (50·1.5)
+    }
+  });
+
+  it("a floating building (base in the air, not on the ground) gets the same size-based offsets — the box tracks it", () => {
+    // the same 30×20×50 tower lifted so its base sits at z=20 (centre (0,0,45));
+    // the offsets are size-relative, never tied to z=0, so the shrink box (centre
+    // ± offsets) automatically reaches the elevated base, not the ground.
+    const floatBbox: BBox = { min: [-15, -10, 20], max: [15, 10, 70] };
+    expect(roiFocusOffsets(floatBbox, [1, 0, 0])).toEqual(roiFocusOffsets(bbox, [1, 0, 0]));
+    const o = roiFocusOffsets(floatBbox, [1, 0, 0]);
+    expect(o.zNeg).toBe(25); // 45 − 25 = z=20, the elevated base (NOT z=0)
+    expect(o.zPos).toBe(75); // top still 1× the building's height above centre
   });
 });

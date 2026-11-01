@@ -49,6 +49,23 @@ export function planeToAxis(p: PlaneKind): 0 | 1 | 2 | null {
   }
 }
 
+/** The physics coordinate the plane's Position slider sweeps, as a UI label so
+ *  "which axis am I moving" is unambiguous (Phase 1.11 S3c): the XY plane holds
+ *  z (the height), XZ holds y (the depth), YZ holds x (across). "3d" holds no
+ *  axis (the row is hidden), so it labels the row generically. */
+export function planePositionLabel(p: PlaneKind): string {
+  switch (p) {
+    case "xy":
+      return "Height (z)";
+    case "xz":
+      return "Depth (y)";
+    case "yz":
+      return "Across (x)";
+    default:
+      return "Position";
+  }
+}
+
 /** Resolve the user's plane selection to a PlaneSpec, or null for "3d".
  *  `position` is the held coordinate value in FOAM metres (the sweep). */
 export function resolvePlane(kind: PlaneKind, position: number): PlaneSpec | null {
@@ -122,6 +139,66 @@ export function roiDefaults(centre: Vec3, grid: GridBox): RoiOffsets {
     yPos: y.posMax,
     zNeg: z.negMax,
     zPos: z.posMax,
+  };
+}
+
+// The "shrink to object" preset margins, each a fraction of the building's own
+// size along that axis, measured as the clearance BEYOND the building face (the
+// face sits size/2 from centre, so a margin fraction `f` puts the box edge
+// size·(0.5+f) from centre). Front and the two transverse sides keep ~2× the
+// building's own length of clearance; the top keeps 1× (2× read too tall); the
+// leeward (wake) face is unbounded (Infinity) so it opens to the whole domain —
+// the caller and roiBox clamp it to the domain edge; the bottom reaches the
+// building's base (0) — its base, wherever it is (ground, or a float case up in
+// the air), since the offset is size-relative and never tied to z=0.
+const FOCUS_FRONT = 2.0;
+const FOCUS_SIDE = 2.0;
+const FOCUS_TOP = 1.0; // up keeps 1× the building's z-length (2× was too tall)
+const FOCUS_WAKE = Number.POSITIVE_INFINITY;
+// "the wind runs parallel to this horizontal axis" tolerance when picking which
+// side is the front vs the wake (a wind component smaller than this is ~0).
+const PARALLEL_EPS = 1e-6;
+
+/** The "shrink to object" ROI preset: a box that stays around the building with
+ *  a roomy, wind-aware margin. The front (windward) face and the two transverse
+ *  sides keep ~2× the building's own length of clearance, the top keeps 1× (a
+ *  fraction of its size along that axis, measured beyond the face); the leeward
+ *  (wake) face is unbounded so it opens to the whole domain (clamped by the
+ *  caller + roiBox); and the bottom reaches the building's base — its base
+ *  wherever it sits (ground, or a float case up in the air), since every
+ *  offset is size-relative. The front/back
+ *  split follows the wind direction `d` — on each horizontal axis the side the
+ *  wind blows TOWARD (downstream, +d) is the wake and the side it comes from
+ *  (upstream, −d) is the front; an axis the wind runs parallel to
+ *  (|d| < PARALLEL_EPS) is a plain side. So the box stays wake-aware as the
+ *  azimuth changes. Assumes the ROI centre is the building's geometric centre
+ *  (bboxCenter), so each face sits `size/2` from it and a face with margin
+ *  fraction `f` is `size·(0.5+f)` from centre. Returns the six per-side extents
+ *  in metres from centre, unclamped — the caller clamps to the slider domain
+ *  and `roiBox` clamps to the sampleable box. */
+export function roiFocusOffsets(bbox: BBox, d: Vec3): RoiOffsets {
+  const size = [
+    bbox.max[0]! - bbox.min[0]!,
+    bbox.max[1]! - bbox.min[1]!,
+    bbox.max[2]! - bbox.min[2]!,
+  ];
+  const to = (axis: 0 | 1 | 2, frac: number): number => size[axis]! * (0.5 + frac);
+  // the wind's sign on a horizontal axis picks which side is the wake (+d) vs
+  // the front (−d); a zero component means the wind is parallel (both are sides)
+  const pair = (axis: 0 | 1): [number, number] => {
+    const dv = d[axis]!;
+    if (Math.abs(dv) < PARALLEL_EPS) return [FOCUS_SIDE, FOCUS_SIDE];
+    return dv > 0 ? [FOCUS_FRONT, FOCUS_WAKE] : [FOCUS_WAKE, FOCUS_FRONT];
+  };
+  const [xneg, xpos] = pair(0);
+  const [yneg, ypos] = pair(1);
+  return {
+    xNeg: to(0, xneg),
+    xPos: to(0, xpos),
+    yNeg: to(1, yneg),
+    yPos: to(1, ypos),
+    zNeg: to(2, 0), // down to the building's base — ground, or a float case's air
+    zPos: to(2, FOCUS_TOP),
   };
 }
 

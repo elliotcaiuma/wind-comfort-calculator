@@ -24,6 +24,7 @@ import {
 } from "./displayConfig";
 import {
   defaultFlow,
+  planePositionLabel,
   planeToAxis,
   type FlowChange,
   type FlowPlane,
@@ -75,6 +76,9 @@ export interface Controls {
   /** scale the flow-plane Position slider to the held axis's domain (value = centre).
    *  No-op from main.ts when the plane is "3d" (nothing to sweep). */
   setPlaneDomain: (min: number, max: number, step: number, value: number) => void;
+  /** the Display `<details>` menu, built detached. main.ts relocates it into the
+   *  right #metrics aside (above .metrics-body); it never sits in the top bar. */
+  displayMenu: HTMLElement;
   /** mirror `s` into the DOM (call after an external state change) */
   sync: (s: DisplayState) => void;
 }
@@ -103,6 +107,8 @@ export function buildControls(
       setForcesAvailable: () => {},
       setSliceDomain: () => {},
       setPlaneDomain: () => {},
+      // never relocated (no top bar); main.ts guards against attaching it
+      displayMenu: document.createElement("details"),
       sync: () => {},
     };
   }
@@ -209,15 +215,19 @@ export function buildControls(
   placeSel.addEventListener("change", onLevelChange(() => (sel.mode = placeSel.value as GroundFloatMode)));
 
   // ---- Display menu ----
+  // Built detached (returned as `displayMenu`, not appended to the top bar):
+  // main.ts relocates it into the right #metrics aside, just above FORCES (between
+  // the comfort badge and .metrics-body). It carries the `metrics-section` class
+  // so it renders with the SAME collapsible UI as FORCES / FLOW / … (small-caps
+  // header + default ▸ marker), not a custom toolbar button.
   const details = document.createElement("details");
-  details.className = "display-menu";
+  details.className = "metrics-section display-menu";
   const summary = document.createElement("summary");
   summary.textContent = "Display";
   details.appendChild(summary);
   const panel = document.createElement("div");
   panel.className = "display-panel";
   details.appendChild(panel);
-  container.appendChild(details);
 
   // --- layout helpers (parent defaults to the panel) ---
   const section = (title: string, parent: HTMLElement = panel): HTMLElement => {
@@ -361,12 +371,18 @@ export function buildControls(
   // until setPlaneDomain rescales this slider to the case's world metres, its
   // 0–1 default is meaningless — show nothing rather than a wrong unit.
   planePosVal.textContent = "";
+  // the row's label (the first child the labelledRow helper appends); S3c rewords
+  // it per plane so the readout names the physics coordinate it sweeps.
+  const planePosLabel = planePosRow.row.firstElementChild as HTMLElement;
 
   // a function declaration: hoisted, so the planeSel handler below can call it.
   // The Position row is only meaningful for a cut plane (xy/yz/xz), not "3d".
   function syncPlaneOptions(): void {
     planePosRow.row.style.display =
       planeToAxis(planeSel.value as FlowPlane) != null ? "" : "none";
+    // label the swept axis (Height/Depth/Across) so "which coordinate am I
+    // moving" is unambiguous (Phase 1.11 S3c).
+    planePosLabel.textContent = planePositionLabel(planeSel.value as FlowPlane);
   }
   syncPlaneOptions();
 
@@ -533,6 +549,7 @@ export function buildControls(
   };
 
   return {
+    displayMenu: details,
     state: () => state,
     slice: readSlice,
     flow: readFlow,

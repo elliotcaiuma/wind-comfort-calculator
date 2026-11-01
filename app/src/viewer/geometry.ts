@@ -18,6 +18,13 @@ export function foamToThree(v: Vec3): Vec3 {
   return [v[0], v[2], -v[1]];
 }
 
+/** Inverse of foamToThree: (x, y, z)_three -> (x, -z, y)_foam. The pure
+ *  inverse lives here (not in probe.ts, whose attachProbe needs three.js) so
+ *  frame conversions stay testable under vitest's node environment. */
+export function threeToFoam(v: Vec3): Vec3 {
+  return [v[0], -v[2], v[1]];
+}
+
 /** A field on a uniform grid. Voxel centers are `origin + i*spacing`
  *  (the sidecar `origin` is the FIRST voxel center, per sample_grid.py
  *  `grid_points` / postprocess_forces.py `mn`). `values` is flat, x-fastest:
@@ -307,6 +314,15 @@ export interface StreamlineOpts {
    *  not appended and integration stops — the streamline ends at the box edge.
    *  At the full-domain region this coincides with the sampleable-box stop. */
   region?: BBox;
+  /** when set (0|1|2), the path is pinned to the plane that holds `axis`
+   *  constant: each integration step advances along the velocity's IN-PLANE
+   *  components only (the held axis is zeroed), so a cut plane shows a clean
+   *  2D slice for ANY wind direction — a wind-perpendicular cut's out-of-plane
+   *  freestream simply has no in-plane motion and the line stays put. The
+   *  recorded `speeds`/`dirs` still use the TRUE 3D field at each point, so the
+   *  |U| colour and the emphasis fade stay physically correct (a head-on
+   *  freestream point reads U∞ even though it is stationary in the plane). */
+  planeAxis?: 0 | 1 | 2;
 }
 
 export interface Streamline {
@@ -324,7 +340,9 @@ export interface Streamline {
  *  RK2 midpoint method, dt = `step` meters. Stops when |U| < minSpeed (the
  *  final point is recorded), when a path point would enter `solid`, when it
  *  leaves the `region` box, when it leaves the sampleable box, or at
- *  maxSteps. */
+ *  maxSteps. With `planeAxis` set, the path is pinned to that plane (the held
+ *  axis is held constant and only the in-plane velocity components advance the
+ *  point) — see StreamlineOpts.planeAxis. */
 export function integrateStreamline(
   f: UniformField,
   seed: Vec3,
@@ -347,6 +365,17 @@ export function integrateStreamline(
   const speeds: number[] = [];
   const dirs: Vec3[] = [];
   const sp = (a: number[]) => Math.hypot(a[0]!, a[1]!, a[2]!);
+  // Unit direction used to ADVANCE the path: the full velocity, or its in-plane
+  // projection (held axis zeroed) when pinned to a plane, so a cut stays a clean
+  // 2D slice for any wind direction. Null when the (in-plane) speed is ~0 — a
+  // head-on freestream has no motion within the plane, so the line stays put.
+  const hold = opts.planeAxis;
+  const advance = (vv: number[]): Vec3 | null => {
+    const w = [vv[0]!, vv[1]!, vv[2]!];
+    if (hold !== undefined) w[hold] = 0;
+    const m = Math.hypot(w[0]!, w[1]!, w[2]!);
+    return m > 1e-9 ? [w[0]! / m, w[1]! / m, w[2]! / m] : null;
+  };
   let v = sampleField(f, seed);
   if (!v) return { points, speeds: [0], dirs: [[0, 0, 0]] };
   speeds.push(sp(v));
@@ -354,7 +383,7 @@ export function integrateStreamline(
   if (speeds[0]! < minSpeed) return { points, speeds, dirs };
   let p: Vec3 = [seed[0], seed[1], seed[2]];
   for (let s = 0; s < maxSteps; s++) {
-    const v1 = normalize(v);
+    const v1 = advance(v);
     if (!v1) break;
     const mid = sampleField(f, [
       p[0]! + (step / 2) * v1[0]!,
@@ -362,7 +391,7 @@ export function integrateStreamline(
       p[2]! + (step / 2) * v1[2]!,
     ]);
     if (!mid) break;
-    const v2 = normalize(mid);
+    const v2 = advance(mid);
     if (!v2) break;
     const p2: Vec3 = [
       p[0]! + step * v2[0]!,
@@ -373,6 +402,8 @@ export function integrateStreamline(
     const v2s = sampleField(f, p2);
     if (!v2s) break;
     points.push(p2);
+    // TRUE 3D field at each point: |U| colour + emphasis fade stay correct even
+    // on a wind-perpendicular cut (where the path is stationary but |U| is U∞).
     speeds.push(sp(v2s));
     dirs.push(normalize(v2s) ?? [0, 0, 0]);
     if (speeds[speeds.length - 1]! < minSpeed) break;

@@ -6,8 +6,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 "Building wind comfort in your browser" — a standalone public demo: user uploads a velocity + mesh file, a Node.js backend runs it through OpenFOAM, output is converted to the RTWT NanoVDB cache format, and the web GUI shows streamlines colored by velocity with rotate/zoom, plus wind-comfort metrics.
 
-Business context: this is Phase 2 of Elliot's career plan — the business rules (positioning, scope discipline, honest claims, money guardrails) live in the parent `D:\Project_Archive\bussiness\CLAUDE.md`. This is a *demo product*, not a SaaS: success = one public URL + one LinkedIn post.
-
 ## Environment facts (updated 2026-09-28 — re-verify before relying on them)
 
 - **Primary dev environment: the machine's native Ubuntu install (dual boot).** The machine is Windows 11 Home (10.0.26200) + Ubuntu. All development — Node, Python, OpenFOAM — happens on the Ubuntu side; Windows is for IDE access. Runtime chain decided 2026-09-27/28: WSL → Docker → **native Ubuntu** (final).
@@ -48,3 +46,18 @@ convert (port of convert_building_cfd.py) → data/building_cache/<sha256>.npz +
         │
 view: streamlines colored by |U|, rotate/zoom + Lawson category / Cp readout
 ```
+
+## Agent workflows (skills)
+
+Two skill packs drive the per-stage loop. Invoke via the `Skill` tool or the matching slash command.
+
+**mattpocock-skills** — the engineering workflow pack; the ones that matter here:
+- `/mattpocock-skills:code-review <fixed-point>` — the **per-stage review gate**. Runs two parallel sub-agents: *Standards* (repo conventions + the Fowler smell baseline) and *Spec* (does the diff actually implement the plan). Run it **after each stage, before committing**. Fixed point = the previous stage's commit SHA; for **uncommitted** work, tell it to review `git diff HEAD` instead. The **Spec source is the relevant section of the `.claude/PHASE-*.md` doc** — this repo has no `docs/agents/issue-tracker.md`, so point the Spec axis straight at the phase doc (pass the doc path + the stage heading). Fix the findings, then commit.
+- `/mattpocock-skills:codebase-design` — the design vocabulary the plan docs and code comments use (deep module, seam, interface, leverage, locality). When adding a viewer feature, find a **pure node-testable seam behind a small interface** and TDD against it.
+- `/mattpocock-skills:tdd` — develop at the agreed seam (test first). `/mattpocock-skills:diagnosing-bugs` — the loop for a hard bug or a perf regression.
+
+**gstack** (`~/.claude/skills/gstack`, shared by every local Claude surface) — a virtual engineering team (CEO / designer / eng manager / reviewer / QA / security / release).
+- **`/browse` is the ONLY web-browsing tool.** Never use the `mcp__claude-in-chrome__*` tools.
+- `/gstack-upgrade` refreshes the install; `~/.claude/skills/gstack/bin/gstack-doctor` diagnoses problems.
+
+**The house per-stage loop** (each `.claude/PHASE-*.md` restates it): implement one stage → fact-check live on **:5174** (headless Chrome CDP smoke — never 5173, that's RTWT) → `/mattpocock-skills:code-review` (Standards + Spec) → commit with the `Co-Authored-By: Claude Code` line. Update the memory folder + the parent `bussiness/CLAUDE.md` Status Log when a phase completes.

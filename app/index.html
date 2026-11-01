@@ -40,49 +40,27 @@
         border-radius: 4px;
         padding: 0.25rem 0.5rem;
       }
-      /* Display ▾ dropdown menu (top bar) */
-      .display-menu {
-        position: relative;
-        display: inline-block;
+      /* Display ▾ collapsible — sits just ABOVE FORCES in the right #metrics
+         aside (between the comfort badge and .metrics-body). It carries the
+         `metrics-section` class, so the summary inherits the same small-caps
+         header + default ▸ marker as FORCES; only the panel body needs its own
+         in-flow layout (indented to align under the section headers). */
+      .display-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        margin-left: 0.5rem;
+        padding: 0.15rem 0 0.1rem;
       }
-      .display-menu > summary {
-        list-style: none;
-        cursor: pointer;
+      /* the aside's selects (Plane / Axis / Colour / Coordinates) share the
+         top-bar select skin so every dropdown looks the same. */
+      #metrics select {
         background: #1a2027;
         color: #e6edf3;
         border: 1px solid #3d4f61;
         border-radius: 4px;
-        padding: 0.25rem 0.6rem;
-        font-size: 0.9rem;
-        user-select: none;
-      }
-      .display-menu > summary::-webkit-details-marker {
-        display: none;
-      }
-      .display-menu > summary::after {
-        content: " ▾";
-        opacity: 0.7;
-      }
-      .display-menu[open] > summary::after {
-        content: " ▴";
-      }
-      .display-menu > summary:hover {
-        border-color: #2a9df4;
-      }
-      .display-panel {
-        position: absolute;
-        top: calc(100% + 6px);
-        left: 0;
-        z-index: 20;
-        display: flex;
-        flex-direction: column;
-        gap: 0.3rem;
-        min-width: 244px;
-        padding: 0.55rem 0.65rem;
-        background: #171d24;
-        border: 1px solid #3d4f61;
-        border-radius: 6px;
-        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+        padding: 0.2rem 0.4rem;
+        font-size: 0.8rem;
       }
       .display-section {
         font-size: 0.66rem;
@@ -398,9 +376,14 @@
         flex: 1;
         width: auto;
       }
-      .roi-reset {
-        align-self: flex-end;
+      .roi-buttons {
+        display: flex;
+        justify-content: flex-end;
+        gap: 0.4rem;
         margin-top: 0.15rem;
+      }
+      .roi-focus,
+      .roi-reset {
         background: #1a2027;
         color: #e6edf3;
         border: 1px solid #3d4f61;
@@ -409,8 +392,16 @@
         font-size: 0.78rem;
         cursor: pointer;
       }
-      .roi-reset:hover {
+      .roi-focus {
         border-color: #2a9df4;
+      }
+      .roi-focus:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .roi-focus:hover:not(:disabled),
+      .roi-reset:hover {
+        border-color: #4db3ff;
       }
       .note {
         font-size: 0.72rem;

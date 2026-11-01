@@ -36,4 +36,23 @@ describe("buildAxisGizmo (headless: 3 axis lines, labels skipped w/o DOM)", () =
     expect(buildAxisGizmo().children).toHaveLength(3);
     expect(buildAxisGizmo(false).children).toHaveLength(3);
   });
+
+  // The triad must show the PHYSICS (z-up) frame, not the raw three.js one.
+  // Each line's second vertex is the axis endpoint (start is the origin, and the
+  // unit basis vector × RADIUS(=1) is the direction itself). If the mapping ever
+  // regressed to three's identity frame, the green (+y) and blue (+z) arrows
+  // would swap into the wrong axes.
+  const endpoint = (line: THREE.Line): [number, number, number] => {
+    const a = (line.geometry.attributes.position as THREE.BufferAttribute)
+      .array as Float32Array;
+    return [a[3]!, a[4]!, a[5]!];
+  };
+
+  it("maps the physics basis vectors through foamToThree (z-up, +y -> three -z)", () => {
+    const g = buildAxisGizmo(false);
+    // X red, Y green, Z blue — added in that order (children 0, 1, 2).
+    expect(endpoint(g.children[0] as THREE.Line)).toEqual([1, 0, 0]); // +x
+    expect(endpoint(g.children[1] as THREE.Line)).toEqual([0, 0, -1]); // +y -> three -z
+    expect(endpoint(g.children[2] as THREE.Line)).toEqual([0, 1, 0]); // +z -> three +y (up)
+  });
 });

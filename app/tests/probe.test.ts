@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { foamToThree, type UniformField } from "../src/viewer/geometry";
-import { probeAt, threeToFoam } from "../src/viewer/probe";
+import { foamToThree, threeToFoam, type UniformField } from "../src/viewer/geometry";
+import { probeAt } from "../src/viewer/probe";
 
 function uniformField(vel: [number, number, number]): UniformField {
   const dims: [number, number, number] = [3, 3, 3];

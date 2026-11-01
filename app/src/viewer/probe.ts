@@ -4,17 +4,13 @@
 // mapped back to FOAM coordinates, and the velocity field is trilinearly
 // sampled there.
 //
-// `threeToFoam` / `probeAt` are pure (no three.js / DOM) so the coordinate map
-// and sampling are node-unit-testable; `attachProbe` is the thin browser layer
-// (raycast + marker + readout DOM), fact-checked on :5174.
+// `probeAt` is pure (no three.js / DOM) so the sampling is node-unit-testable;
+// the coordinate map it uses (`threeToFoam`) lives in ./geometry next to its
+// inverse. `attachProbe` is the thin browser layer (raycast + marker + readout
+// DOM), fact-checked on :5174.
 
 import * as THREE from "three";
-import { sampleField, type UniformField, type Vec3 } from "./geometry";
-
-/** Inverse of foamToThree (x,y,z)_foam -> (x,z,-y)_three. */
-export function threeToFoam(t: Vec3): Vec3 {
-  return [t[0]!, -t[2]!, t[1]!];
-}
+import { sampleField, threeToFoam, type UniformField, type Vec3 } from "./geometry";
 
 /** Sample a 3-channel velocity field at `p` (FOAM coords); null outside the
  *  sampleable box. Returns the velocity vector + its magnitude. */

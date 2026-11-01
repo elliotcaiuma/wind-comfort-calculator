@@ -327,8 +327,15 @@ async function main(): Promise<void> {
     // outside the region, in which case the filter drops those seeds. Kept so a
     // future seeding change can't draw outside the ROI.
     const seeds = baseSeeds.filter((s) => inRegion(s, v.region));
+    // pinned to the cut plane (v.spec.axis) so a plane mode draws a clean 2D
+    // slice for any wind direction; 3D mode (no spec) integrates the full 3D
+    // velocity. Colour/emphasis stay on the true |U| (see integrateStreamline).
     const lines = seeds.map((s) =>
-      integrateStreamline(v.vel, s, { solid: v.bbox, region: v.region })
+      integrateStreamline(v.vel, s, {
+        solid: v.bbox,
+        region: v.region,
+        ...(v.spec ? { planeAxis: v.spec.axis } : {}),
+      })
     );
     if (stream) {
       handles.scene.remove(stream);
@@ -480,8 +487,16 @@ async function main(): Promise<void> {
       syncPlaneDomain(controls.flow().plane);
 
       // rescale the ROI sliders to this case's domain extents (reset to full),
-      // BEFORE the flow rebuild so flowView reads the full-domain region.
-      if (slBBox && slGrid) roiControls?.setDomain(bboxCenter(slBBox), slGrid);
+      // BEFORE the flow rebuild so flowView reads the full-domain region. Also
+      // hand over the building bbox + wind direction so the "shrink to object"
+      // preset knows what to hug and which face is windward vs the wake.
+      if (slBBox && slGrid)
+        roiControls?.setDomain(
+          bboxCenter(slBBox),
+          slGrid,
+          slBBox,
+          flowDirection(entry.az, entry.el)
+        );
 
       // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
       rebuildStreamlines();
@@ -561,6 +576,14 @@ async function main(): Promise<void> {
         // coordinate + point-inspection blocks (appended to the aside at init)
         // are left untouched — no re-append needed.
         renderMetricsPanel(metricsEl, computeMetrics(entry, ped, cp));
+        // The Display menu (built detached in controls.ts) is the aside's
+        // topmost collapsible, above .metrics-body (badge + FORCES + …). Re-
+        // inserted after every render: a .metrics-body rebuild re-prepends that
+        // child, so pinning Display before it each load keeps it on top. Idempotent.
+        metricsEl.insertBefore(
+          controls.displayMenu,
+          metricsEl.querySelector(".metrics-body") ?? null
+        );
       }
 
       setStatus(

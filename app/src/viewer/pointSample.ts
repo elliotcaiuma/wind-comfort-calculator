@@ -10,11 +10,10 @@
 //   φ = azimuth in the horizontal (x,y) plane, measured from +x toward +y
 // so  x = r·sinθ·cosφ,  y = r·sinθ·sinφ,  z = r·cosθ.
 //
-// This is the physics-polar convention, but anchored in the FOAM (z-up) frame —
-// it does NOT produce the same numbers as the camera HUD (viewer/
-// cameraSpherical.ts), which works in the three.js (y-up) frame. r and θ match
-// between the two, but the azimuth is sign-flipped: because foam +y maps to
-// three −z, the same physical direction reads φ here = −(φ shown in the HUD).
+// This is the physics-polar convention, anchored in the FOAM (z-up) frame. The
+// camera HUD (viewer/cameraSpherical.ts) reports in this SAME frame (it converts
+// the three.js camera coords via threeToFoam), so a point sampled at a
+// camera-reported (r, θ, φ) lands exactly where the HUD says it is.
 
 import { sampleField, type UniformField, type Vec3 } from "./geometry";
 

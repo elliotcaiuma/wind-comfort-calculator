@@ -50,6 +50,7 @@ export function quiverStep(density: number): number {
   return Math.max(2, Math.round(10 - density * 8));
 }
 
-// `planeToAxis` moved to ./flowPlane (the flow-plane seam); re-exported here so
-// existing imports (main.ts, flowConfig.test.ts) are unchanged.
-export { planeToAxis } from "./flowPlane";
+// `planeToAxis` / `planePositionLabel` moved to ./flowPlane (the flow-plane
+// seam); re-exported here so existing imports (main.ts, controls.ts,
+// flowConfig.test.ts) are unchanged.
+export { planeToAxis, planePositionLabel } from "./flowPlane";

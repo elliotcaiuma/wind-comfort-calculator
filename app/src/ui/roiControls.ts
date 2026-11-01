@@ -10,32 +10,30 @@
 // The block defaults OPEN: it is the control that fixes the reported "vectors
 // too small" bug, so it should be visible, not buried.
 
-import { roiExtent, type RoiOffsets } from "./flowPlane";
-import { type GridBox, type Vec3 } from "../viewer/geometry";
+import { roiExtent, roiFocusOffsets, type RoiOffsets } from "./flowPlane";
+import { type BBox, type GridBox, type Vec3 } from "../viewer/geometry";
 import { makeEditableReadout } from "./editableValue";
 
-/** which ROI slider fired (the six sides + the Reset button). */
-export type RoiKey =
-  | "xNeg"
-  | "xPos"
-  | "yNeg"
-  | "yPos"
-  | "zNeg"
-  | "zPos"
-  | "reset";
+/** the six per-side extent sliders (the focus/reset button keys are not sides). */
+export type SideKey = "xNeg" | "xPos" | "yNeg" | "yPos" | "zNeg" | "zPos";
+
+/** which ROI control fired (a side slider, the focus button, or Reset). */
+export type RoiKey = SideKey | "focus" | "reset";
 
 export interface RoiControls {
   /** the block's root element (appended to the aside once; renderMetricsPanel
    *  never touches it, so it survives case reloads) */
   el: HTMLElement;
   /** rescale all six sliders to the case's domain extents and set them to full
-   *  (the reset behaviour) — called on every case load, BEFORE the flow rebuild */
-  setDomain(centre: Vec3, grid: GridBox): void;
+   *  (the reset behaviour) — called on every case load, BEFORE the flow rebuild.
+   *  `bbox` (building) + `flowDir` (wind) enable the "shrink to object" preset;
+   *  omit them (or pass null) and the focus button stays disabled. */
+  setDomain(centre: Vec3, grid: GridBox, bbox?: BBox | null, flowDir?: Vec3 | null): void;
   /** the six slider values, in metres from the building centre (>= 0 each) */
   read(): RoiOffsets;
 }
 
-const ROWS: { key: RoiKey; label: string; axis: 0 | 1 | 2; neg: boolean }[] = [
+const ROWS: { key: SideKey; label: string; axis: 0 | 1 | 2; neg: boolean }[] = [
   { key: "xNeg", label: "X−", axis: 0, neg: true },
   { key: "xPos", label: "X+", axis: 0, neg: false },
   { key: "yNeg", label: "Y−", axis: 1, neg: true },
@@ -96,6 +94,13 @@ export function buildRoiControls(
   for (const { r, slider } of rows)
     slider.addEventListener("input", () => onRoi(read(), r.key));
 
+  // the "shrink to object" preset needs the building bbox + wind direction to
+  // compute its per-side margins; main.ts supplies both on every case load.
+  // (stored as focusBox/focusWind — distinct from setDomain's bbox/flowDir
+  // params, which are the incoming values assigned here.)
+  let focusBox: BBox | null = null;
+  let focusWind: Vec3 | null = null;
+
   const reset = (): void => {
     for (const { slider, span } of rows) {
       slider.value = slider.max; // back to the full extent on that side
@@ -103,14 +108,46 @@ export function buildRoiControls(
     }
     onRoi(read(), "reset");
   };
+
+  // Set each side to the wind-aware "hug the building" margin (front / wake /
+  // side / base — see roiFocusOffsets), clamped to the side's slider domain.
+  const focus = (): void => {
+    if (!focusBox || !focusWind) return;
+    const off = roiFocusOffsets(focusBox, focusWind);
+    for (const { r, slider, span } of rows) {
+      const v = Math.min(off[r.key], Number(slider.max));
+      slider.value = String(v);
+      span.textContent = fmt(slider.value);
+    }
+    onRoi(read(), "focus");
+  };
+
   const resetBtn = document.createElement("button");
   resetBtn.type = "button";
   resetBtn.className = "roi-reset";
   resetBtn.textContent = "Reset to full domain";
   resetBtn.addEventListener("click", reset);
-  body.appendChild(resetBtn);
 
-  const setDomain = (centre: Vec3, grid: GridBox): void => {
+  const focusBtn = document.createElement("button");
+  focusBtn.type = "button";
+  focusBtn.className = "roi-focus";
+  focusBtn.textContent = "Shrink to object";
+  focusBtn.title =
+    "hug the building: ~2× its size of clearance on the front/sides/top, the wake side open to the whole domain, down to the base — re-orients to the wind";
+  focusBtn.addEventListener("click", focus);
+  focusBtn.disabled = true; // enabled by setDomain once a case loads
+
+  const buttons = document.createElement("div");
+  buttons.className = "roi-buttons";
+  buttons.append(focusBtn, resetBtn);
+  body.appendChild(buttons);
+
+  const setDomain = (
+    centre: Vec3,
+    grid: GridBox,
+    bbox: BBox | null = null,
+    flowDir: Vec3 | null = null
+  ): void => {
     for (const { r, slider, span } of rows) {
       const e = roiExtent(centre, grid, r.axis);
       const max = r.neg ? e.negMax : e.posMax;
@@ -119,6 +156,9 @@ export function buildRoiControls(
       slider.value = String(max); // full extent (the reset behaviour)
       span.textContent = fmt(slider.value);
     }
+    focusBox = bbox;
+    focusWind = flowDir;
+    focusBtn.disabled = !focusBox || !focusWind;
   };
 
   container.appendChild(details);

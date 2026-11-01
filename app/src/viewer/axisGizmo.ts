@@ -1,14 +1,18 @@
 // Axis / direction gizmo (Phase 1.5 A.3): a small XYZ triad parented to the
 // camera. `main.ts` counter-rotates it each frame (gizmo.quaternion =
 // camera.quaternion⁻¹) so its axes track the WORLD axes as the view orbits —
-// not the screen. The camera-position readout math/formatting lives in
-// cameraSpherical.ts; the gizmoLocalPosition/offset helpers here are pure and
+// not the screen. It shows the PHYSICS (z-up) frame, not the three.js one: each
+// arrow is a physics basis vector mapped through foamToThree, so up is Z and the
+// +y axis points to three -z. The camera-position readout math/formatting lives
+// in cameraSpherical.ts (same frame); the gizmoLocalPosition helper is pure and
 // unit-tested, the three.js/DOM builders thin and fact-checked on :5174.
 
 import * as THREE from "three";
+import { foamToThree, type Vec3 } from "./geometry";
 
 const RADIUS = 1.0;
 const LABEL_OFFSET = 1.5;
+// the standard physics colour convention: X red, Y green, Z (up) blue.
 const COLORS = { x: 0xef4444, y: 0x22c55e, z: 0x3b82f6 } as const;
 
 /** Place a camera-parented object so its centre sits at NDC (nx, ny) — e.g.
@@ -48,32 +52,42 @@ function makeAxisLabel(letter: string, color: number): THREE.Sprite | null {
   return spr;
 }
 
-/** A view-aligned XYZ triad (red +x, green +y, blue +z). Parent it to the
- *  camera and set its position via gizmoLocalPosition to pin it to a corner.
- *  depthTest is off so it always draws over the scene. */
+/** A view-aligned triad showing the PHYSICS (z-up) frame: red +x, green +y,
+ *  blue +z (up). Parent it to the camera and set its position via
+ *  gizmoLocalPosition to pin it to a corner. depthTest is off so it always
+ *  draws over the scene. */
 export function buildAxisGizmo(showLabels = true): THREE.Group {
   const g = new THREE.Group();
-  const axis = (dir: [number, number, number], color: number): THREE.Line => {
+  const axis = (dir: Vec3, color: number): THREE.Line => {
     const geo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
       new THREE.Vector3(...dir).multiplyScalar(RADIUS),
     ]);
     return new THREE.Line(geo, new THREE.LineBasicMaterial({ color, depthTest: false }));
   };
-  g.add(axis([1, 0, 0], COLORS.x));
-  g.add(axis([0, 1, 0], COLORS.y));
-  g.add(axis([0, 0, 1], COLORS.z));
+  // physics basis vectors expressed in three.js space via foamToThree (physics
+  // (x,y,z) -> three (x, z, -y)): up (+z) -> three +y, the +y axis -> three -z.
+  const X = foamToThree([1, 0, 0]);
+  const Y = foamToThree([0, 1, 0]);
+  const Z = foamToThree([0, 0, 1]);
+  g.add(axis(X, COLORS.x));
+  g.add(axis(Y, COLORS.y));
+  g.add(axis(Z, COLORS.z));
   if (showLabels) {
-    const add = (p: [number, number, number], letter: string, color: number) => {
+    const add = (dir: Vec3, letter: string, color: number) => {
       const s = makeAxisLabel(letter, color);
       if (s) {
-        s.position.set(p[0], p[1], p[2]);
+        s.position.set(
+          dir[0]! * LABEL_OFFSET,
+          dir[1]! * LABEL_OFFSET,
+          dir[2]! * LABEL_OFFSET
+        );
         g.add(s);
       }
     };
-    add([LABEL_OFFSET, 0, 0], "X", COLORS.x);
-    add([0, LABEL_OFFSET, 0], "Y", COLORS.y);
-    add([0, 0, LABEL_OFFSET], "Z", COLORS.z);
+    add(X, "X", COLORS.x);
+    add(Y, "Y", COLORS.y);
+    add(Z, "Z", COLORS.z);
   }
   return g;
 }
