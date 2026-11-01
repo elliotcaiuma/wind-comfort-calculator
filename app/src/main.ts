@@ -22,7 +22,7 @@ import {
   seedCount,
   type FlowPlane,
 } from "./ui/flowConfig";
-import { planeLayer, regionBox } from "./ui/flowPlane";
+import { planeLayer, regionBox, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
@@ -175,10 +175,6 @@ async function main(): Promise<void> {
   let slMode: "speed" | "cp" = "speed";
   let slBBox: BBox | null = null;
   let slGrid: GridBox | null = null;
-  // the plane the Position slider is currently scaled to; lets onFlow rescale
-  // the slider only when the plane itself changes (not on density/position
-  // drags, which must not fight the user's finger).
-  let lastPlane: FlowPlane = "3d";
 
   let man: Manifest;
   try {
@@ -231,10 +227,18 @@ async function main(): Promise<void> {
     legendEl.style.display = "";
   }
 
-  // ---- apply a display state to the scene ----
-  function applyDisplay(state: DisplayState): void {
+  // flow-object visibility only (stream/vectors). onFlow rebuilds those two and
+  // needs their .visible set, but a flow sub-control affects neither the slice
+  // nor the legend — so onFlow calls THIS, not the full applyDisplay, which
+  // would resample the slice mesh on every Position-drag event.
+  function applyFlowVisibility(state: DisplayState): void {
     if (stream) stream.visible = state.flowVisible && state.flow === "streamlines";
     if (vectors) vectors.visible = state.flowVisible && state.flow === "vectors";
+  }
+
+  // ---- apply a full display state to the scene ----
+  function applyDisplay(state: DisplayState): void {
+    applyFlowVisibility(state);
     if (windInd) windInd.visible = state.windIndicator;
     if (forces) forces.visible = state.forceArrows;
     handles.grid.visible = state.groundPlane;
@@ -264,16 +268,15 @@ async function main(): Promise<void> {
     const entry = currentEntry;
     if (!vel || !bbox || !grid || !entry) return null;
     const f = controls.flow();
-    const axis = planeToAxis(f.plane);
     // held coordinate: the Position slider's world-metre value, rescaled by
     // syncPlaneDomain on case load / plane change and defaulted to the building
-    // centre along the held axis. Snapped to the nearest voxel layer so BOTH
-    // renderers sit on the same physical layer (not one exact + one snapped).
-    const pos = axis == null ? 0 : f.position;
-    const spec = axis == null ? null : { axis, pos };
+    // centre along the held axis. resolvePlane (the pure, unit-tested seam) maps
+    // plane+pos to a spec; the layer is snapped so BOTH renderers sit on the same
+    // physical layer (not one exact + one snapped).
+    const spec = resolvePlane(f.plane, f.position);
     const layer = spec ? planeLayer(spec, grid) : null;
     const region = regionBox(bbox, grid);
-    return { vel, bbox, grid, entry, f, axis, spec, layer, region };
+    return { vel, bbox, grid, entry, f, axis: spec?.axis ?? null, spec, layer, region };
   }
 
   function rebuildStreamlines(): void {
@@ -322,22 +325,36 @@ async function main(): Promise<void> {
     handles.scene.add(vectors);
   }
 
-  // scale the flow-plane Position slider to the case's world metres along the
-  // held axis (rescaled on case load + on plane change), centred on the building.
-  // No-op for "3d" (no held axis — the row is hidden by the controls) and until
-  // a case is loaded (no grid yet). Mirrors setSliceDomain's domain math.
-  function syncPlaneDomain(plane: FlowPlane): void {
+  // the world-metre domain of one grid axis (origin … last layer, in spacing
+  // steps) + a default value at the building centre (domain mid when no bbox).
+  // Shared by the slice + flow-plane Position sliders so their domain policy
+  // (and the no-bbox fallback) can't drift between the two.
+  function axisDomain(axis: number): {
+    min: number;
+    max: number;
+    step: number;
+    centre: number;
+  } | null {
     const grid = slGrid;
-    if (!grid) return;
-    const axis = planeToAxis(plane);
-    if (axis == null) return; // 3d: nothing to sweep
+    if (!grid) return null;
     const o = grid.origin[axis]!;
     const sp = grid.spacing[axis]!;
     const n = grid.dims[axis]!;
     const centre = slBBox
       ? 0.5 * (slBBox.min[axis]! + slBBox.max[axis]!)
       : o + ((n - 1) / 2) * sp;
-    controls.setPlaneDomain(o, o + (n - 1) * sp, sp, centre);
+    return { min: o, max: o + (n - 1) * sp, step: sp, centre };
+  }
+
+  // scale the flow-plane Position slider to the case's world metres along the
+  // held axis (rescaled on case load + on plane change), centred on the building.
+  // No-op for "3d" (no held axis — the row is hidden by the controls) and until
+  // a case is loaded (no grid yet).
+  function syncPlaneDomain(plane: FlowPlane): void {
+    const axis = planeToAxis(plane);
+    const d = axis == null ? null : axisDomain(axis);
+    if (!d) return;
+    controls.setPlaneDomain(d.min, d.max, d.step, d.centre);
   }
 
   // ---- top-bar controls (DOM in ui/controls.ts) ----
@@ -347,17 +364,14 @@ async function main(): Promise<void> {
     onCaseSelect: (key) => void load(key),
     onDisplay: (state) => applyDisplay(state),
     onSlice: () => onSliceChanged(),
-    onFlow: (f) => {
+    onFlow: (f, changed) => {
       // a plane change rescales + recentres the Position slider for the new held
-      // axis BEFORE the rebuild, so flowView reads the centred value (a density /
-      // position drag keeps the plane, so it must not rescale — no fighting).
-      if (f.plane !== lastPlane) {
-        lastPlane = f.plane;
-        syncPlaneDomain(f.plane);
-      }
+      // axis BEFORE the rebuild, so flowView reads the centred value. (A density /
+      // size / position drag keeps the plane, so it must not rescale.)
+      if (changed === "plane") syncPlaneDomain(f.plane);
       rebuildStreamlines();
       rebuildVectors();
-      applyDisplay(controls.state());
+      applyFlowVisibility(controls.state());
     },
   });
   controls.setCases(man.cases);
@@ -426,8 +440,7 @@ async function main(): Promise<void> {
       // scale the flow-plane Position slider to this case's held axis, centred
       // on the building, BEFORE the flow rebuild so the first draw sits on the
       // right layer (mirrors the slice-domain rescale further down in load).
-      lastPlane = controls.flow().plane;
-      syncPlaneDomain(lastPlane);
+      syncPlaneDomain(controls.flow().plane);
 
       // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
       rebuildStreamlines();
@@ -478,14 +491,8 @@ async function main(): Promise<void> {
 
       // scale the slice position slider to this case's current axis, centred on
       // the building (falls back to the domain mid when no bbox)
-      const axis = controls.slice().axis;
-      const o = slGrid!.origin[axis]!;
-      const sp = slGrid!.spacing[axis]!;
-      const n = slGrid!.dims[axis]!;
-      const centre = slBBox
-        ? 0.5 * (slBBox.min[axis]! + slBBox.max[axis]!)
-        : o + ((n - 1) / 2) * sp;
-      controls.setSliceDomain(o, o + (n - 1) * sp, sp, centre);
+      const sd = axisDomain(controls.slice().axis)!; // slGrid is set above in load
+      controls.setSliceDomain(sd.min, sd.max, sd.step, sd.centre);
 
       // apply the current display state (visibility + slice + legend)
       applyDisplay(controls.state());

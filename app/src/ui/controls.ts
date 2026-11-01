@@ -42,14 +42,18 @@ export interface SliceChange {
 /** What changed when a display-state mutation is emitted. */
 export type DisplayChange = OverlayKey | "flow" | "flowVisible";
 
+/** Which flow sub-control fired — the DOM layer knows, so it tells main (the
+ *  same discriminator idiom as `DisplayChange`); main only branches on "plane". */
+export type FlowSubKey = "plane" | "density" | "size" | "position";
+
 export interface ControlsHandlers {
   onCaseSelect: (key: string) => void;
   /** a display-state overlay / flow-mode change */
   onDisplay: (state: DisplayState, changed: DisplayChange) => void;
   /** a slice sub-control (axis/position/mode/opacity) changed */
   onSlice: (s: SliceChange) => void;
-  /** a flow sub-control (plane/density/vector size) changed */
-  onFlow: (f: FlowChange) => void;
+  /** a flow sub-control changed; `changed` names which one fired */
+  onFlow: (f: FlowChange, changed: FlowSubKey) => void;
 }
 
 export interface Controls {
@@ -478,11 +482,11 @@ export function buildControls(
   });
   planeSel.addEventListener("change", () => {
     syncPlaneOptions();
-    handlers.onFlow(readFlow());
+    handlers.onFlow(readFlow(), "plane");
   });
-  densitySlider.addEventListener("input", () => handlers.onFlow(readFlow()));
-  sizeSlider.addEventListener("input", () => handlers.onFlow(readFlow()));
-  planePosSlider.addEventListener("input", () => handlers.onFlow(readFlow()));
+  densitySlider.addEventListener("input", () => handlers.onFlow(readFlow(), "density"));
+  sizeSlider.addEventListener("input", () => handlers.onFlow(readFlow(), "size"));
+  planePosSlider.addEventListener("input", () => handlers.onFlow(readFlow(), "position"));
 
   // ── OVERLAYS ──
   section("Overlays");
@@ -512,6 +516,25 @@ export function buildControls(
 
   // the slice group renders after the overlays
   panel.appendChild(sliceGroup);
+
+  // rescale a range slider to a world-metre domain and refresh its readout from
+  // the SNAPPED value: the browser clamps `value` to the step grid, so the
+  // readout must show where the thumb (and hence the drawn layer) actually sits,
+  // not the requested centre. Shared by the slice + flow-plane Position sliders.
+  const scaleSlider = (
+    slider: HTMLInputElement,
+    readout: HTMLElement,
+    min: number,
+    max: number,
+    step: number,
+    value: number
+  ): void => {
+    slider.min = String(min);
+    slider.max = String(max);
+    slider.step = String(step);
+    slider.value = String(value);
+    readout.textContent = `${Number(slider.value).toFixed(1)} m`;
+  };
 
   return {
     state: () => state,
@@ -545,20 +568,10 @@ export function buildControls(
       if (cb) cb.disabled = !ok;
       if (l) l.classList.toggle("disabled", !ok);
     },
-    setSliceDomain: (min, max, step, value) => {
-      posSlider.min = String(min);
-      posSlider.max = String(max);
-      posSlider.step = String(step);
-      posSlider.value = String(value);
-      posVal.textContent = `${Number(value).toFixed(1)} m`;
-    },
-    setPlaneDomain: (min, max, step, value) => {
-      planePosSlider.min = String(min);
-      planePosSlider.max = String(max);
-      planePosSlider.step = String(step);
-      planePosSlider.value = String(value);
-      planePosVal.textContent = `${Number(value).toFixed(1)} m`;
-    },
+    setSliceDomain: (min, max, step, value) =>
+      scaleSlider(posSlider, posVal, min, max, step, value),
+    setPlaneDomain: (min, max, step, value) =>
+      scaleSlider(planePosSlider, planePosVal, min, max, step, value),
     sync: (s) => {
       state = s;
       for (const [k, input] of overlayInputs) input.checked = s[k];
