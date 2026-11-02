@@ -40,6 +40,11 @@ import type { GalleryCard } from "./ui/galleryCard";
 import { makeUpload } from "./ui/upload";
 import { makeSetup } from "./ui/setup";
 import { bakeConfigStore } from "./data/bakeConfigStore";
+import {
+  bakeTransform,
+  placeFlipped,
+  transformThreeVertices,
+} from "./data/bakeConfig";
 import { objectStore } from "./data/objectStore";
 import {
   axisSeedPlane,
@@ -588,8 +593,13 @@ async function main(): Promise<void> {
     // three.js scene, and a hidden WebGL canvas spinning at 60fps is wasted work
     // (on headless software-GL it starves the main thread). Pause whichever
     // scene's page is hidden; resume the one now shown.
-    if (page === "viewer") handles.resume();
-    else handles.pause();
+    if (page === "viewer") {
+      handles.resume();
+      // the canvas was first sized while #page-viewer was display:none (so the
+      // scene fell back to an 800px width); re-measure now that it's visible so
+      // the viewport fills the row and #metrics isn't pushed off-screen.
+      handles.resize();
+    } else handles.pause();
     if (page === "setup") setup.resume();
     else setup.pause();
     // the Setup page reloads its object list on show (a fresh upload appears
@@ -691,14 +701,29 @@ async function main(): Promise<void> {
     const { mesh, bbox } = parseBuildingPly(obj.ply);
     if (!current()) return; // superseded
     clearFieldAndOverlays();
-    setBuilding({ mesh, bbox });
-    // default freestream arrow (+x) at the object's centre — the direction the
-    // (future) Phase 3B solve would assume until the user picks one.
-    rebuildWindIndicator(0, 0, bboxCenter(bbox));
+    // Reflect the saved Setup config (flip + wind) — the Setup tab persists it to
+    // IndexedDB and the Viewer must show the object the way the solve will bake
+    // it, not raw. A saved flip re-orients the mesh in place and re-seats it via
+    // the same pure transform the Setup preview uses; no config → the raw mesh +
+    // a default +x freestream arrow (the Phase 3B solve's assumed direction).
+    const cfg = await bakeConfigStore.get(id);
+    if (!current()) return; // superseded
+    let placed: BBox = bbox;
+    if (cfg) {
+      const t = bakeTransform(bbox, cfg.flip);
+      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+      pos.array.set(transformThreeVertices(pos.array as Float32Array, t));
+      pos.needsUpdate = true;
+      placed = placeFlipped(bbox, cfg.flip);
+      rebuildWindIndicator(cfg.windAzimuth, cfg.windElevation, bboxCenter(placed));
+    } else {
+      rebuildWindIndicator(0, 0, bboxCenter(bbox));
+    }
+    setBuilding({ mesh, bbox: placed });
     // frame the object (the field-only legend stays hidden — clearFieldAndOverlays
     // hid it) and record the loaded field's bbox for the reset-view button.
-    applyDefaultView(handles.camera, handles.controls, bbox);
-    slBBox = bbox;
+    applyDefaultView(handles.camera, handles.controls, placed);
+    slBBox = placed;
     currentObjectId = id;
     setObjectModeBlock(obj.name);
     setStatus(`previewing "${obj.name}" — CFD solve is Phase 3B`);

@@ -10,6 +10,7 @@ import {
   IDENTITY_FLIP,
   applyFlip,
   bakeTransform,
+  coalesceBakeConfig,
   defaultBakeConfig,
   domainBox,
   objectMaxDim,
@@ -17,10 +18,11 @@ import {
   presetDomainSide,
   presetForSide,
   transformForBake,
+  transformThreeVertices,
   type BakeConfig,
   type Flip,
 } from "../src/data/bakeConfig";
-import type { BBox, Vec3 } from "../src/viewer/geometry";
+import { foamToThree, type BBox, type Vec3 } from "../src/viewer/geometry";
 
 const near = (a: Vec3, b: Vec3): boolean =>
   Math.abs(a[0]! - b[0]!) < 1e-9 && Math.abs(a[1]! - b[1]!) < 1e-9 && Math.abs(a[2]! - b[2]!) < 1e-9;
@@ -85,6 +87,61 @@ describe("defaultBakeConfig", () => {
     expect(c.windAzimuth).toBe(0);
     expect(c.windElevation).toBe(0);
     expect(c.updatedAt).toBe(123);
+  });
+  it("defaults the mesh + solver detail (medium, boundary layer, k-ω SST, 500 iters)", () => {
+    const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
+    expect(c.meshRefinement).toBe("medium");
+    expect(c.boundaryLayer).toBe(true);
+    expect(c.turbulenceModel).toBe("kOmegaSST");
+    expect(c.iterations).toBe(500);
+  });
+});
+
+describe("coalesceBakeConfig (a stale saved config still gets the new defaults)", () => {
+  const defaults = defaultBakeConfig("obj-9", 4, 123);
+
+  it("returns the defaults when nothing is saved", () => {
+    expect(coalesceBakeConfig(undefined, defaults)).toEqual(defaults);
+  });
+
+  it("saved fields override the defaults, new fields fall back", () => {
+    // a record written before meshRefinement/boundaryLayer/turbulenceModel/
+    // iterations existed (Phase 3C S2) — those keys are simply absent.
+    const stale: Partial<BakeConfig> = {
+      objectId: "obj-9",
+      flip: { x: 1, y: 0, z: 0 },
+      domainSide: 20,
+      windSpeed: 15,
+      windAzimuth: 90,
+      windElevation: 30,
+      updatedAt: 50,
+    };
+    const c = coalesceBakeConfig(stale, defaults);
+    expect(c.flip).toEqual({ x: 1, y: 0, z: 0 });
+    expect(c.domainSide).toBe(20);
+    expect(c.windSpeed).toBe(15);
+    expect(c.windAzimuth).toBe(90);
+    expect(c.windElevation).toBe(30);
+    expect(c.updatedAt).toBe(50);
+    // the four fields a stale record lacks are back-filled from the defaults
+    expect(c.meshRefinement).toBe("medium");
+    expect(c.boundaryLayer).toBe(true);
+    expect(c.turbulenceModel).toBe("kOmegaSST");
+    expect(c.iterations).toBe(500);
+  });
+
+  it("a fully-specified saved config keeps its own mesh/solver values", () => {
+    const full: Partial<BakeConfig> = {
+      meshRefinement: "fine",
+      boundaryLayer: false,
+      turbulenceModel: "kEpsilon",
+      iterations: 1500,
+    };
+    const c = coalesceBakeConfig(full, defaults);
+    expect(c.meshRefinement).toBe("fine");
+    expect(c.boundaryLayer).toBe(false);
+    expect(c.turbulenceModel).toBe("kEpsilon");
+    expect(c.iterations).toBe(1500);
   });
 });
 
@@ -188,5 +245,72 @@ describe("bakeTransform / transformForBake (preview lines up with the placed bbo
     const bbox = box([-1, -1, 0], [1, 1, 3]); // already centred + grounded
     const t = bakeTransform(bbox, IDENTITY_FLIP);
     expect(transformForBake([0.5, -0.5, 2], t)).toEqual([0.5, -0.5, 2]);
+  });
+});
+
+describe("transformThreeVertices (THREE-space flip, for a parseBuildingPly mesh)", () => {
+  it("is the identity for the identity flip on a centred/grounded box", () => {
+    // a centred + grounded box + identity flip -> transformForBake is identity,
+    // so the THREE-space loop must return the input unchanged (the FOAM round-trip
+    // is the inverse of the parse-time remap).
+    const t = bakeTransform(box([-1, -1, 0], [1, 1, 3]), IDENTITY_FLIP);
+    const src = new Float32Array([0.5, 2, -0.5, -1, 1, 3]);
+    expect([...transformThreeVertices(src, t)]).toEqual([0.5, 2, -0.5, -1, 1, 3]);
+  });
+
+  it("agrees with transformForBake through the FOAM round-trip", () => {
+    // for any FOAM vertex v, transformThreeVertices(foamToThree(v)) must equal
+    // foamToThree(transformForBake(v)) — i.e. threeToFoam really inverts
+    // foamToThree, so the Viewer's flipped mesh matches the Setup preview's.
+    const bbox = box([3, -1, 2], [9, 4, 11]);
+    const t = bakeTransform(bbox, { x: 1, y: 2, z: 1 });
+    const verts: Vec3[] = [[3, -1, 2], [9, 4, 11], [6, 1.5, 7], [8, 0, 10]];
+    for (const v of verts) {
+      const expected = foamToThree(transformForBake(v, t));
+      const got = transformThreeVertices(new Float32Array(foamToThree(v)), t);
+      expect([...got]).toEqual(expected);
+    }
+  });
+
+  it("maps the 8 THREE-space corners onto placeFlipped's bbox", () => {
+    // the full-corner invariant for the THREE-space path: transform the 8 corners
+    // (converted to THREE) and their axis-aligned bbox must equal the THREE-space
+    // image of placeFlipped's bbox — the Viewer frames/resets against it.
+    const bbox = box([3, -1, 2], [9, 4, 11]);
+    const flips: Flip[] = [
+      { x: 0, y: 0, z: 0 },
+      { x: 1, y: 0, z: 0 },
+      { x: 0, y: 1, z: 1 },
+      { x: 2, y: 3, z: 1 },
+    ];
+    for (const f of flips) {
+      const t = bakeTransform(bbox, f);
+      const cornersTHREE: number[] = [];
+      for (const x of [bbox.min[0]!, bbox.max[0]!])
+        for (const y of [bbox.min[1]!, bbox.max[1]!])
+          for (const z of [bbox.min[2]!, bbox.max[2]!])
+            cornersTHREE.push(...foamToThree([x, y, z]));
+      const out = transformThreeVertices(new Float32Array(cornersTHREE), t);
+      const min: Vec3 = [Infinity, Infinity, Infinity];
+      const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < out.length; i += 3)
+        for (let a = 0; a < 3; a++) {
+          if (out[i + a]! < min[a]!) min[a] = out[i + a]!;
+          if (out[i + a]! > max[a]!) max[a] = out[i + a]!;
+        }
+      const placed = placeFlipped(bbox, f);
+      const pmin = foamToThree(placed.min);
+      const pmax = foamToThree(placed.max);
+      expect(min).toEqual([
+        Math.min(pmin[0]!, pmax[0]!),
+        Math.min(pmin[1]!, pmax[1]!),
+        Math.min(pmin[2]!, pmax[2]!),
+      ]);
+      expect(max).toEqual([
+        Math.max(pmin[0]!, pmax[0]!),
+        Math.max(pmin[1]!, pmax[1]!),
+        Math.max(pmin[2]!, pmax[2]!),
+      ]);
+    }
   });
 });

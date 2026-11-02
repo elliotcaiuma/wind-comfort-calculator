@@ -7,7 +7,7 @@
 // take its types without a runtime coupling). The IndexedDB store that persists
 // a config per object (data/bakeConfigStore.ts) is a thin browser adapter,
 // mirroring the objectModel/objectStore split.
-import type { BBox, Vec3 } from "../viewer/geometry";
+import { foamToThree, threeToFoam, type BBox, type Vec3 } from "../viewer/geometry";
 
 /** Domain-size preset → the domain side as a multiple of the object's largest
  *  dimension, so the obstacle fills 1/f of the domain: small 1/2, medium 1/4,
@@ -31,6 +31,16 @@ export interface Flip {
 }
 export const IDENTITY_FLIP: Flip = { x: 0, y: 0, z: 0 };
 
+/** Overall mesh density for the (future) OpenFOAM bake — the obstacle's cell
+ *  size, coarse → fine. A display-only convenience label the solver maps to a
+ *  cell-size scale; the config stores the discrete level, not a concrete metre
+ *  value (the solver's mesh pipeline resolves that in Phase 3B). */
+export type MeshRefinement = "coarse" | "medium" | "fine";
+
+/** The turbulence model the (future) bake solves with. `kOmegaSST` is the
+ *  default (matches the case_template's k-ω SST solver). */
+export type TurbulenceModel = "kOmegaSST" | "kEpsilon";
+
 /** The per-object bake configuration, persisted in the browser (keyed by
  *  objectId). All angles are degrees; wind follows the flowDirection convention
  *  (azimuth = the direction the wind blows TOWARD, 0 = +x; elevation + = up). */
@@ -45,6 +55,14 @@ export interface BakeConfig {
   windSpeed: number;
   windAzimuth: number;
   windElevation: number;
+  /** overall mesh density (coarse/medium/fine). */
+  meshRefinement: MeshRefinement;
+  /** whether the bake adds near-wall (boundary-layer) refinement. */
+  boundaryLayer: boolean;
+  /** the turbulence model the solve uses. */
+  turbulenceModel: TurbulenceModel;
+  /** solver iteration count. */
+  iterations: number;
   /** epoch ms — when the config was last saved (the Setup tab + a future solver
    *  both read it). */
   updatedAt: number;
@@ -64,8 +82,24 @@ export function defaultBakeConfig(
     windSpeed: 10,
     windAzimuth: 0,
     windElevation: 0,
+    meshRefinement: "medium",
+    boundaryLayer: true,
+    turbulenceModel: "kOmegaSST",
+    iterations: 500,
     updatedAt,
   };
+}
+
+/** Merge a saved config over the defaults, so every field — including ones added
+ *  to {@link BakeConfig} after the record was written — has a value. Saved fields
+ *  win where present; a field missing from an older record (the four mesh/solver
+ *  fields, pre-3C-S3) falls back to the default rather than surfacing as
+ *  `undefined` in the Setup controls. */
+export function coalesceBakeConfig(
+  saved: Partial<BakeConfig> | undefined,
+  defaults: BakeConfig
+): BakeConfig {
+  return { ...defaults, ...saved };
 }
 
 /** The object's largest dimension (metres), from its (FOAM) bbox. */
@@ -192,6 +226,27 @@ export function transformForBake(v: Vec3, t: FlipTransform): Vec3 {
     t.flip
   );
   return [r[0]! + t.offset[0]!, r[1]! + t.offset[1]!, r[2]! + t.offset[2]!];
+}
+
+/** Apply a {@link bakeTransform} to a flat N*3 array of THREE-space vertex
+ *  positions, returning the transformed positions (still THREE-space). The
+ *  round-trip through FOAM lets the Viewer apply a flip to a `parseBuildingPly`
+ *  mesh — whose vertices are already FOAM→three remapped — using the same pure
+ *  transform the Setup preview uses, so the two can't disagree. */
+export function transformThreeVertices(
+  positions: Float32Array,
+  t: FlipTransform
+): Float32Array {
+  const out = new Float32Array(positions.length);
+  for (let i = 0; i < positions.length; i += 3) {
+    const foam = threeToFoam([positions[i]!, positions[i + 1]!, positions[i + 2]!]);
+    const placed = transformForBake(foam, t);
+    const th = foamToThree(placed);
+    out[i] = th[0]!;
+    out[i + 1] = th[1]!;
+    out[i + 2] = th[2]!;
+  }
+  return out;
 }
 
 /** The domain box for a placed (grounded, centred) object: a box of side

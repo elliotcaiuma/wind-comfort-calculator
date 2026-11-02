@@ -16,6 +16,7 @@ import * as THREE from "three";
 import { bakeConfigStore } from "../data/bakeConfigStore";
 import {
   bakeTransform,
+  coalesceBakeConfig,
   defaultBakeConfig,
   domainBox,
   objectMaxDim,
@@ -25,6 +26,8 @@ import {
   transformForBake,
   type BakeConfig,
   type DomainPreset,
+  type MeshRefinement,
+  type TurbulenceModel,
 } from "../data/bakeConfig";
 import { thetaDeg } from "../data/cases";
 import { objectStore } from "../data/objectStore";
@@ -99,6 +102,29 @@ function mkRange(min: string, max: string, step: string): HTMLInputElement {
   return s;
 }
 
+/** A one-of-N segmented button group (UI-GUIDE §3a): a `.seg` span of `.seg-btn`
+ *  buttons, one per `[value, label]`, invoking `onSelect(value)` on click. Returns
+ *  the group element + a value→button map so a `sync*()` can toggle `.active`.
+ *  Shared by the preset / mesh / solver seg groups so the three can't drift. */
+function segGroup<K extends string>(
+  options: readonly (readonly [K, string])[],
+  onSelect: (value: K) => void
+): { seg: HTMLSpanElement; btns: Map<K, HTMLButtonElement> } {
+  const seg = document.createElement("span");
+  seg.className = "seg";
+  const btns = new Map<K, HTMLButtonElement>();
+  for (const [value, label] of options) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "seg-btn";
+    b.textContent = label;
+    b.addEventListener("click", () => onSelect(value));
+    seg.appendChild(b);
+    btns.set(value, b);
+  }
+  return { seg, btns };
+}
+
 /** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
 function disposeLine(line: THREE.LineSegments): void {
   line.geometry.dispose();
@@ -131,6 +157,9 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   let objMesh: THREE.Mesh | null = null;
   let domBox: THREE.LineSegments | null = null;
   let windArrow: THREE.ArrowHelper | null = null;
+  // transient (session-only) visibility for the wind arrow, matching the Viewer's
+  // "Wind indicator" overlay toggle — NOT persisted in BakeConfig.
+  let showWindArrow = true;
   let st: SetupState | null = null;
   // refresh generation: rapid page toggling re-shows the page and refires
   // refresh(); a slower in-flight read is superseded by the newer one.
@@ -193,19 +222,13 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // the 2x/4x/8x presets all sit exactly on its step grid.
   panel.appendChild(section("Domain size"));
   const presetRow = makeLabelledRow("Preset");
-  const presetGroup = document.createElement("span");
-  presetGroup.className = "seg";
-  const presetBtns = new Map<DomainPreset, HTMLButtonElement>();
-  for (const [preset, label] of [
-    ["small", "Small"],
-    ["medium", "Medium"],
-    ["large", "Large"],
-  ] as const) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "seg-btn";
-    b.textContent = label;
-    b.addEventListener("click", () => {
+  const { seg: presetGroup, btns: presetBtns } = segGroup<DomainPreset>(
+    [
+      ["small", "Small"],
+      ["medium", "Medium"],
+      ["large", "Large"],
+    ],
+    (preset) => {
       if (!st) return;
       const side = presetDomainSide(objectMaxDim(st.bbox), preset);
       st.config.domainSide = side;
@@ -213,10 +236,8 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       domainVal.set(side);
       syncDomainControls();
       rebuildDomainBox();
-    });
-    presetGroup.appendChild(b);
-    presetBtns.set(preset, b);
-  }
+    }
+  );
   presetRow.slot.appendChild(presetGroup);
   panel.appendChild(presetRow.row);
 
@@ -245,7 +266,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // The config stores windAzimuth (φ) / windElevation (el) — the θ slider is the
   // display frame and converts to elevation on write (el = 90 − θ).
   panel.appendChild(section("Wind"));
-  const mkWindRow = (
+  const mkSliderRow = (
     label: string,
     min: string,
     max: string,
@@ -261,9 +282,9 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     const box = makeNumberBox(slot, slider, { unit, decimals });
     return { slider, box };
   };
-  const speed = mkWindRow("Speed", "1", "30", "0.5", " m/s", 1);
-  const az = mkWindRow("φ", "0", "359", "1", " °", 0);
-  const elev = mkWindRow("θ", "0", "180", "1", " °", 0);
+  const speed = mkSliderRow("Speed", "1", "30", "0.5", " m/s", 1);
+  const az = mkSliderRow("φ", "0", "359", "1", " °", 0);
+  const elev = mkSliderRow("θ", "0", "180", "1", " °", 0);
   speed.slider.addEventListener("input", () => {
     if (!st) return;
     st.config.windSpeed = Number(speed.slider.value);
@@ -279,6 +300,74 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     // θ (polar from up) → elevation: horizontal θ=90° maps to elevation 0°.
     st.config.windElevation = thetaDeg(Number(elev.slider.value));
     rebuildWindArrow();
+  });
+  // wind-arrow visibility toggle (independent ON/OFF, not persisted). The arrow
+  // is clearer now that it can be hidden while inspecting the object/domain box.
+  const windArrowTgl = document.createElement("button");
+  windArrowTgl.type = "button";
+  windArrowTgl.className = "tgl active";
+  windArrowTgl.textContent = "Wind arrow";
+  windArrowTgl.addEventListener("click", () => {
+    showWindArrow = !showWindArrow;
+    windArrowTgl.classList.toggle("active", showWindArrow);
+    if (windArrow) windArrow.visible = showWindArrow;
+  });
+  panel.appendChild(windArrowTgl);
+
+  // mesh detail: overall density (one-of-N seg) + near-wall refinement (toggle).
+  // These only affect the future solve, not the preview — no scene rebuild.
+  panel.appendChild(section("Mesh"));
+  const refinementRow = makeLabelledRow("Refinement");
+  const { seg: meshSeg, btns: meshBtns } = segGroup<MeshRefinement>(
+    [
+      ["coarse", "Coarse"],
+      ["medium", "Medium"],
+      ["fine", "Fine"],
+    ],
+    (ref) => {
+      if (!st) return;
+      st.config.meshRefinement = ref;
+      syncMeshControls();
+    }
+  );
+  refinementRow.slot.appendChild(meshSeg);
+  panel.appendChild(refinementRow.row);
+
+  const blRow = makeLabelledRow("Boundary layer");
+  const blTgl = document.createElement("button");
+  blTgl.type = "button";
+  blTgl.className = "tgl active";
+  blTgl.textContent = "Boundary layer";
+  blTgl.addEventListener("click", () => {
+    if (!st) return;
+    st.config.boundaryLayer = !st.config.boundaryLayer;
+    syncMeshControls();
+  });
+  blRow.slot.appendChild(blTgl);
+  panel.appendChild(blRow.row);
+
+  // solver settings: turbulence model (one-of-N seg) + iterations (slider row).
+  panel.appendChild(section("Solver"));
+  const turbRow = makeLabelledRow("Model");
+  const { seg: turbSeg, btns: turbBtns } = segGroup<TurbulenceModel>(
+    [
+      ["kOmegaSST", "k-ω SST"],
+      ["kEpsilon", "k-ε"],
+    ],
+    (model) => {
+      if (!st) return;
+      st.config.turbulenceModel = model;
+      syncSolverControls();
+    }
+  );
+  turbRow.slot.appendChild(turbSeg);
+  panel.appendChild(turbRow.row);
+
+  const iters = mkSliderRow("Iterations", "100", "3000", "100", "", 0);
+  iters.slider.title = "solver iterations";
+  iters.slider.addEventListener("input", () => {
+    if (!st) return;
+    st.config.iterations = Number(iters.slider.value);
   });
 
   // actions: Save (persists the config) + Solve (the stubbed Phase 3B hook,
@@ -393,6 +482,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       len * 0.3,
       len * 0.15
     );
+    windArrow.visible = showWindArrow;
     handles.scene.add(windArrow);
   }
 
@@ -444,6 +534,29 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     az.box.set(st.config.windAzimuth);
     elev.slider.value = String(thetaDeg(st.config.windElevation));
     elev.box.set(thetaDeg(st.config.windElevation));
+  }
+
+  // The Mesh seg + boundary-layer toggle mirror the config's meshRefinement /
+  // boundaryLayer (the active seg button is set from the config, not inferred).
+  function syncMeshControls(): void {
+    if (!st) return;
+    for (const [ref, b] of meshBtns)
+      b.classList.toggle("active", ref === st.config.meshRefinement);
+    blTgl.classList.toggle("active", st.config.boundaryLayer);
+  }
+
+  // The Solver seg mirrors the config's turbulenceModel.
+  function syncSolverControls(): void {
+    if (!st) return;
+    for (const [model, b] of turbBtns)
+      b.classList.toggle("active", model === st.config.turbulenceModel);
+  }
+
+  function loadSolverControls(): void {
+    if (!st) return;
+    iters.slider.value = String(st.config.iterations);
+    iters.box.set(st.config.iterations);
+    syncSolverControls();
   }
 
   function clearPreview(): void {
@@ -503,10 +616,15 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       foamSrc,
       indices,
       bbox,
-      config: saved ?? defaultBakeConfig(id, maxDim, Date.now()),
+      // coalesce (not ??): a record saved before the mesh/solver fields existed
+      // still gets their defaults rather than surfacing `undefined` in the
+      // controls (see coalesceBakeConfig).
+      config: coalesceBakeConfig(saved, defaultBakeConfig(id, maxDim, Date.now())),
     };
     loadDomainControls(maxDim);
     loadWindControls();
+    syncMeshControls();
+    loadSolverControls();
     syncFlipState();
     rebuildAll();
     applyDefaultView(
