@@ -9,9 +9,10 @@ to break silently (one-line pointers, not a restatement of those recipes).
 
 ## The one convention that decides how you work
 
-Every module is either **pure** (no `three.js`, no DOM — runs under vitest's node
-env, so **TDD against it**) or **scene** (touches `three.js` or the DOM — **fact-check
-on :5174**). The split is deliberate and is the reason the viewer is testable at all:
+Every module is either **pure** (nothing that needs the browser — no `three.js`, no
+DOM, no `indexedDB` — so it runs under vitest's node env; **TDD against it**) or
+**scene** (needs the browser — `three.js`, the DOM, or another browser-only API like
+`indexedDB` — **fact-check on :5174**). The split is deliberate and is the reason the viewer is testable at all:
 complex math lives in pure modules, and the thin three.js/DOM layer only assembles
 their output. A module marked `P` below is a seam you can develop and test in
 isolation; a module marked `S` you verify by driving the browser. Where a module has
@@ -23,7 +24,9 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 
 ## The map
 
-`data/` — model + math, all pure. No three.js, no DOM.
+`data/` — model + math, all pure (node-testable) except one browser adapter:
+`objectStore.ts` (IndexedDB) is **scene** (S) — a browser API, fact-checked on
+:5174. No three.js or DOM anywhere else here.
 
 | module | role | kind |
 |---|---|---|
@@ -32,6 +35,7 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `metrics.ts` | Lawson comfort, facade Cp, percentile (port of RTWT `wind_metrics.py`) | P |
 | `npz.ts` | `.npz` (float32) loader via `fflate` | P |
 | `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName` (pure; the P3.3 IndexedDB store persists it) | P |
+| `objectStore.ts` | IndexedDB persistence for uploads — `add · list · get · rename · remove` (browser API, fact-checked) | S |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
 
