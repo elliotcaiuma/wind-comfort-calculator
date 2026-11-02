@@ -31,6 +31,7 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `cases.ts` | `CaseEntry` / `GridInfo` / `ForcesInfo` model + manifest & sidecar parsing | P |
 | `metrics.ts` | Lawson comfort, facade Cp, percentile (port of RTWT `wind_metrics.py`) | P |
 | `npz.ts` | `.npz` (float32) loader via `fflate` | P |
+| `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName` (pure; the P3.3 IndexedDB store persists it) | P |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
 
