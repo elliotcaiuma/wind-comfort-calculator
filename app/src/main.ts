@@ -25,7 +25,20 @@ import {
 } from "./ui/flowConfig";
 import { planeLayer, planeReach, resolveFlowPlane, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
-import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
+import { loadBuildingPly, parseBuildingPly, type BuildingMesh } from "./viewer/building";
+import { makeNav } from "./ui/nav";
+import {
+  DEFAULT_PAGE,
+  PAGES,
+  targetPage,
+  topbarVisibility,
+  type Page,
+  type ViewerMode,
+} from "./ui/pages";
+import { makeGallery } from "./ui/gallery";
+import type { GalleryCard } from "./ui/galleryCard";
+import { makeUpload } from "./ui/upload";
+import { objectStore } from "./data/objectStore";
 import {
   axisSeedPlane,
   bboxCenter,
@@ -69,9 +82,39 @@ const AXIS_NORMAL: Vec3[] = [
 const viewportEl = document.getElementById("viewport");
 const statusEl = document.getElementById("status");
 const metricsEl = document.getElementById("metrics");
-if (!app || !viewportEl) throw new Error("#app/#viewport missing");
-// capture the narrowed (non-null) element for use inside async closures
+// three-page routing (P3.8): the nav slot, the viewer's case picker, the
+// object-mode block, and the three page bodies. main.ts shows/hides these.
+const navEl = document.getElementById("nav");
+const controlsEl = document.getElementById("controls");
+const objectModeEl = document.getElementById("object-mode");
+const pageGalleryEl = document.getElementById("page-gallery");
+const pageUploadEl = document.getElementById("page-upload");
+const pageViewerEl = document.getElementById("page-viewer");
+// the top-bar nav + case picker + object-mode block, and the three page bodies,
+// are all required — the app can't function without them, so guard-and-throw
+// (like #app/#viewport above) and use them directly from here on.
+if (
+  !app ||
+  !viewportEl ||
+  !navEl ||
+  !controlsEl ||
+  !objectModeEl ||
+  !pageGalleryEl ||
+  !pageUploadEl ||
+  !pageViewerEl
+)
+  throw new Error("#app/#viewport/#topbar/#pages element missing");
+// The `throw` guard above narrows these at module scope, but that narrowing does
+// not cross into main()'s nested closures — so bind each required element to a
+// non-null const here (the same idiom as `viewport` below) and use those from
+// inside main. The nullable *El lookups exist only to feed the guard.
 const viewport: HTMLElement = viewportEl;
+const navBar: HTMLElement = navEl;
+const controlBar: HTMLElement = controlsEl;
+const objectMode: HTMLElement = objectModeEl;
+const galleryPage: HTMLElement = pageGalleryEl;
+const uploadPage: HTMLElement = pageUploadEl;
+const viewerPage: HTMLElement = pageViewerEl;
 
 function setStatus(t: string): void {
   if (statusEl) statusEl.textContent = t;
@@ -196,6 +239,9 @@ async function main(): Promise<void> {
   let gen = 0;
   // the currently-loaded case (read by the Ground/Float toggle handler)
   let currentEntry: CaseEntry | null = null;
+  // the currently-viewed uploaded object (set in loadObject, read by
+  // resyncObjectMode to keep the object-mode block in sync on rename/delete).
+  let currentObjectId: string | null = null;
 
   // per-case field state (set in load)
   let slVel: UniformField | null = null;
@@ -210,6 +256,13 @@ async function main(): Promise<void> {
   // view" button re-applies it on demand (both use the current building bbox).
   let hasFramed = false;
 
+  // Which thing the Viewer page is showing right now: nothing yet (empty cache,
+  // or a not-yet-loaded object page), a baked CFD case (full field), or an
+  // uploaded object (mesh only — no field until Phase 3B). Drives the top bar:
+  // the case picker shows only in "case" mode, the object-mode block only in
+  // "object" mode, and the metrics aside only when a case's field is loaded.
+  let viewerMode: ViewerMode = "empty";
+
   let man: Manifest;
   try {
     man = await loadManifest();
@@ -217,9 +270,11 @@ async function main(): Promise<void> {
     setStatus(`no cache yet (run scripts/stage_public.py): ${(e as Error).message}`);
     return;
   }
+  // No baked cases isn't fatal: the viewer can still show uploaded objects and
+  // the upload page is always available, so don't bail here — just note it.
+  // (The old early-return made a fresh clone with no cache show a blank app.)
   if (man.cases.length === 0) {
-    setStatus("cache is empty — no pre-baked cases yet");
-    return;
+    setStatus("no pre-baked cases yet — upload a PLY to get started");
   }
 
   // ---- legend: the streamline/vector LUT is |U| (speed) ----
@@ -458,7 +513,7 @@ async function main(): Promise<void> {
   // ---- top-bar controls (DOM in ui/controls.ts) ----
   // The hoisted functions above and `load` read `controls`; that is safe — a
   // function body only runs once `controls` is set.
-  const controls: Controls = buildControls(document.getElementById("controls"), {
+  const controls: Controls = buildControls(controlBar, {
     onCaseSelect: (key) => void load(key),
     onDisplay: (state) => applyDisplay(state),
     onFlow: (f, changed) => {
@@ -483,14 +538,222 @@ async function main(): Promise<void> {
   });
   controls.setCases(man.cases);
 
+  // ---- three-page routing (P3.8) ----
+  // The nav (ui/nav.ts) drives which page is shown. `viewerMode` decides what
+  // the Viewer page shows — a baked CFD case (full field) vs an uploaded mesh-
+  // only object (no field until Phase 3B) — and, via syncTopbar, which top-bar
+  // block is visible (the case picker vs the object-mode block). The pure
+  // routing decisions (which page an action lands on) live in ui/pages.ts;
+  // this block is the thin DOM adapter over them.
+  let currentPage: Page = DEFAULT_PAGE;
+  const nav = makeNav(DEFAULT_PAGE, (p) => showPage(p));
+  navBar.appendChild(nav.el);
+  const pageEls: Record<Page, HTMLElement> = {
+    gallery: galleryPage,
+    upload: uploadPage,
+    viewer: viewerPage,
+  };
+
+  // Show/hide the three top-bar blocks for the current (page, viewerMode) pair.
+  // The mapping is the pure topbarVisibility() in ui/pages.ts (node-tested); this
+  // is the thin DOM adapter that applies its three booleans. metricsEl is the
+  // only optional element (the app degrades without a #metrics aside).
+  function syncTopbar(): void {
+    const vis = topbarVisibility(currentPage, viewerMode);
+    controlBar.style.display = vis.casePicker ? "flex" : "none";
+    objectMode.style.display = vis.objectMode ? "flex" : "none";
+    if (metricsEl) metricsEl.style.display = vis.metrics ? "" : "none";
+  }
+
+  function showPage(page: Page): void {
+    currentPage = page;
+    for (const p of PAGES) pageEls[p].classList.toggle("active", p === page);
+    nav.setActive(page);
+    syncTopbar();
+  }
+
+  // Swap the scene's building mesh for `next` (disposing the old one's geometry
+  // + material). Shared by load (case mesh) and loadObject (uploaded mesh) so the
+  // disposal lives in one place.
+  function setBuilding(next: BuildingMesh | null): void {
+    if (building) {
+      handles.scene.remove(building.mesh);
+      building.mesh.geometry.dispose();
+      const bm = building.mesh.material as THREE.Material | THREE.Material[];
+      (Array.isArray(bm) ? bm : [bm]).forEach((m) => m.dispose());
+    }
+    building = next;
+    if (next) handles.scene.add(next.mesh);
+  }
+
+  // Rebuild the wind-direction arrow (freestream arrow + ground compass) at the
+  // given az/el, centred on `centre`. Shared by load (the case's az/el) and
+  // loadObject (a default +x arrow for a not-yet-solved upload).
+  function rebuildWindIndicator(az: number, el: number, centre: Vec3): void {
+    if (windInd) {
+      handles.scene.remove(windInd);
+      disposeGroup(windInd);
+    }
+    windInd = buildWindIndicator(az, el, centre);
+    handles.scene.add(windInd);
+  }
+
+  // Tear down a loaded CFD field + every per-case scene object back to the empty
+  // state. loadObject uses it as the "clear the stale case" step before showing an
+  // uploaded mesh; resyncObjectMode uses it when the viewed object is deleted.
+  function clearFieldAndOverlays(): void {
+    slVel = null;
+    slPres = null;
+    slPRef = 0;
+    slQ = 1;
+    slVMax = null;
+    slGrid = null;
+    slBBox = null;
+    currentEntry = null;
+    currentObjectId = null;
+    setBuilding(null);
+    if (windInd) {
+      handles.scene.remove(windInd);
+      disposeGroup(windInd);
+      windInd = null;
+    }
+    if (stream) {
+      handles.scene.remove(stream);
+      stream.geometry.dispose();
+      stream = null;
+    }
+    if (vectors) {
+      handles.scene.remove(vectors);
+      disposeGroup(vectors);
+      vectors = null;
+    }
+    if (forces) {
+      handles.scene.remove(forces);
+      disposeGroup(forces);
+      forces = null;
+    }
+    planeHandle?.dispose();
+    planeHandle = null;
+    probe?.dispose();
+    probe = null;
+    probeEl.style.display = "none";
+    legendEl.style.display = "none";
+  }
+
+  // "View" on a gallery card: a baked case loads its full field (load); an
+  // uploaded object loads its mesh only (loadObject). Both land on the Viewer.
+  async function viewCard(card: GalleryCard): Promise<void> {
+    const isBaked = card.kind === "baked";
+    viewerMode = isBaked ? "case" : "object";
+    showPage(targetPage({ type: "view-object" }));
+    if (isBaked) await load(card.id);
+    else await loadObject(card.id);
+  }
+
+  // Load an uploaded object into the Viewer: parse its PLY, clear the stale case
+  // + every CFD overlay (no field exists yet — the solve is Phase 3B), then show
+  // the mesh + a default wind arrow. A gen guard (shared with load) supersedes a
+  // view still in flight when a newer one starts.
+  async function loadObject(id: string): Promise<void> {
+    const myGen = ++gen;
+    const current = () => myGen === gen; // false once a newer load / view starts
+    const obj = await objectStore.get(id);
+    if (!current()) return; // superseded
+    if (!obj) {
+      setStatus(`object not found (${id})`);
+      return;
+    }
+    const { mesh, bbox } = parseBuildingPly(obj.ply);
+    if (!current()) return; // superseded
+    clearFieldAndOverlays();
+    setBuilding({ mesh, bbox });
+    // default freestream arrow (+x) at the object's centre — the direction the
+    // (future) Phase 3B solve would assume until the user picks one.
+    rebuildWindIndicator(0, 0, bboxCenter(bbox));
+    // frame the object (the field-only legend stays hidden — clearFieldAndOverlays
+    // hid it) and record the loaded field's bbox for the reset-view button.
+    applyDefaultView(handles.camera, handles.controls, bbox);
+    slBBox = bbox;
+    currentObjectId = id;
+    setObjectModeBlock(obj.name);
+    setStatus(`previewing "${obj.name}" — CFD solve is Phase 3B`);
+  }
+
+  // The object-mode top-bar block: the object's name + a stubbed "Simulate"
+  // button (the OpenFOAM solve ships in Phase 3B).
+  function setObjectModeBlock(name: string): void {
+    objectMode.replaceChildren();
+    const label = document.createElement("span");
+    label.className = "obj-viewing";
+    label.textContent = "Viewing:";
+    const nameEl = document.createElement("span");
+    nameEl.className = "obj-name";
+    nameEl.textContent = name;
+    const sim = document.createElement("button");
+    sim.type = "button";
+    sim.className = "reset-view";
+    sim.textContent = "Simulate";
+    sim.addEventListener("click", () =>
+      setStatus("Simulate is stubbed — the OpenFOAM solve ships in Phase 3B.")
+    );
+    objectMode.append(label, nameEl, sim);
+  }
+
+  // Keep the object-mode block in sync when the gallery's object set changes
+  // (rename / delete) while we're viewing an object: a rename refreshes the name,
+  // a delete (the object is gone) clears the Viewer back to the empty state.
+  async function resyncObjectMode(): Promise<void> {
+    if (viewerMode !== "object") return;
+    const id = currentObjectId;
+    if (!id) return;
+    const obj = await objectStore.get(id);
+    // the viewed object / mode changed while the read was in flight — give up.
+    if (viewerMode !== "object" || currentObjectId !== id) return;
+    if (!obj) {
+      clearFieldAndOverlays();
+      viewerMode = "empty";
+      showPage(currentPage);
+      return;
+    }
+    setObjectModeBlock(obj.name); // rename → refresh (idempotent if unchanged)
+  }
+
+  // gallery + upload pages: the gallery lists baked + uploaded cards (view /
+  // rename / delete); a successful upload refreshes it and returns to the gallery.
+  // onObjectsChanged fires after a rename or delete, so it also resyncs the
+  // object-mode block in case one of those acted on the currently-viewed object.
+  const gallery = makeGallery(galleryPage, man.cases, {
+    onView: (card) => void viewCard(card),
+    onObjectsChanged: () => {
+      void gallery.refresh();
+      void resyncObjectMode();
+    },
+  });
+  makeUpload(uploadPage, {
+    onUploaded: () => {
+      showPage(targetPage({ type: "after-upload" }));
+      void gallery.refresh();
+    },
+  });
+
+  // ---- startup: land on the gallery and auto-load the first baked case so the
+  // Viewer is populated the moment it's opened (the old single-page default).
+  // The auto-load runs even while the gallery is shown — it populates the hidden
+  // Viewer page; a fresh clone with no cases skips it (viewerMode stays "empty").
+  showPage(DEFAULT_PAGE);
+  viewerMode = man.cases.length > 0 ? "case" : "empty";
+  if (man.cases.length > 0) await load(man.cases[0]!.key);
+
   // ---- load a case: build every scene object, then apply the display state ----
   async function load(key: string): Promise<void> {
     const myGen = ++gen;
     const current = () => myGen === gen; // false once a newer load starts
     // stale-read guard: the Ground/Float toggle reads currentEntry to resolve
     // the paired key; clear it while this load is in flight so a toggle click
-    // mid-load can't act on the previous case (repopulated on resolve).
+    // mid-load can't act on the previous case (repopulated on resolve). A baked
+    // case load also ends any object view, so clear currentObjectId too.
     currentEntry = null;
+    currentObjectId = null;
     try {
       setStatus(`loading ${key} …`);
       const { entry, npz } = await loadCase(man, key);
@@ -501,14 +764,7 @@ async function main(): Promise<void> {
         entry.floatHeight ?? 0
       );
       if (!current()) return; // superseded by a newer case
-      if (building) {
-        handles.scene.remove(building.mesh);
-        building.mesh.geometry.dispose();
-        const bm = building.mesh.material as THREE.Material | THREE.Material[];
-        (Array.isArray(bm) ? bm : [bm]).forEach((m) => m.dispose());
-      }
-      building = b;
-      handles.scene.add(b.mesh);
+      setBuilding(b);
 
       const f = entry.forces;
       // shared per-voxel coordinates (feed the metrics panel + the Cp pRef)
@@ -580,18 +836,10 @@ async function main(): Promise<void> {
       // centre + ROI); a no-op that disposes it when the plane is a preset / 3D.
       syncPlaneHandle();
 
-      // wind indicator: freestream arrow upstream + ground compass at az/el
-      const bc: Vec3 = [
-        0.5 * (b.bbox.min[0]! + b.bbox.max[0]!),
-        0.5 * (b.bbox.min[1]! + b.bbox.max[1]!),
-        0.5 * (b.bbox.min[2]! + b.bbox.max[2]!),
-      ];
-      if (windInd) {
-        handles.scene.remove(windInd);
-        disposeGroup(windInd);
-      }
-      windInd = buildWindIndicator(entry.az, entry.el, bc);
-      handles.scene.add(windInd);
+      // wind indicator: freestream arrow upstream + ground compass at az/el,
+      // centred on the building (bc is reused as the probe's raycast target below).
+      const bc: Vec3 = bboxCenter(b.bbox);
+      rebuildWindIndicator(entry.az, entry.el, bc);
 
       // force arrows at the CofR (only for cases with a forces block)
       if (f) {
@@ -668,8 +916,6 @@ async function main(): Promise<void> {
       setStatus(`load failed: ${(e as Error).message}`);
     }
   }
-
-  await load(man.cases[0]!.key);
 }
 
 void main();

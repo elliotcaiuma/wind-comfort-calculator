@@ -26,11 +26,36 @@
         font-weight: 600;
         margin: 0;
       }
+      /* the top bar: the page nav (.seg) + the viewer's case picker (#controls,
+         shown only in the Viewer's baked-case mode) + the object-mode block
+         (#object-mode, shown only when the Viewer shows an uploaded object). */
+      #topbar,
       #controls {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 0.35rem 0.9rem;
+      }
+      #controls {
+        flex: 1;
+        min-width: 0;
+      }
+      #object-mode {
+        display: none;
+        align-items: center;
+        gap: 0.5rem;
+        font-size: 0.85rem;
+      }
+      #object-mode .obj-name {
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      #object-mode .obj-viewing {
+        opacity: 0.7;
+      }
+      #object-mode .reset-view {
+        width: auto;
+        padding: 0.2rem 0.6rem;
       }
       /* the shared control skin (ONE source): every themed select, the typeable
          number boxes (.display-val), and the point-inspector fields share this
@@ -331,6 +356,27 @@
       .upload-status:empty {
         display: none;
       }
+      /* the three pages: only the .active one is shown. The Viewer page carries
+         the existing #main (viewport + metrics); the Gallery + Upload pages
+         scroll their own content. */
+      #pages {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+      .page {
+        display: none;
+        flex: 1;
+        min-height: 0;
+      }
+      #page-viewer.active {
+        display: flex;
+      }
+      #page-gallery.active,
+      #page-upload.active {
+        display: block;
+        overflow-y: auto;
+      }
       #main {
         display: flex;
         flex: 1;
@@ -614,10 +660,25 @@
   <body>
     <div id="app">
       <h1>Wind Comfort Calculator</h1>
-      <div id="controls"></div>
-      <div id="main">
-        <div id="viewport"></div>
-        <aside id="metrics"></aside>
+      <!-- the top bar: the page nav (.seg, built by ui/nav.ts) + the viewer's
+           case picker (#controls, shown only in the Viewer's baked-case mode) +
+           the object-mode block (#object-mode, shown only when the Viewer shows
+           an uploaded object: the name + the stubbed Simulate). main.ts (P3.8)
+           drives all three. -->
+      <div id="topbar">
+        <span id="nav"></span>
+        <div id="controls"></div>
+        <div id="object-mode"></div>
+      </div>
+      <div id="pages">
+        <div id="page-gallery" class="page"></div>
+        <div id="page-upload" class="page"></div>
+        <div id="page-viewer" class="page">
+          <div id="main">
+            <div id="viewport"></div>
+            <aside id="metrics"></aside>
+          </div>
+        </div>
       </div>
       <p id="status">loading…</p>
     </div>

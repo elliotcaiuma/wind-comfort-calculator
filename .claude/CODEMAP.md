@@ -80,9 +80,11 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `axisGizmo.ts` | XYZ triad parented to camera | S |
 | `scene.ts` | renderer / camera / OrbitControls / ground | S |
 
-`main.ts` (~622 lines) — **the composition root**. It wires data → ui → viewer and
-applies control events to the scene. When "which module actually applies my new
-setting" is unclear, the answer is almost always here.
+`main.ts` (~920 lines) — **the composition root**. It wires data → ui → viewer and
+applies control events to the scene, and owns the three-page routing (show/hide the
+pages + the top-bar blocks via the pure `topbarVisibility`, load a case's field, or
+load an uploaded object's mesh). When "which module actually applies my new setting"
+is unclear, the answer is almost always here.
 
 Tests mirror modules: `app/tests/<name>.test.ts`. `factcheck-*.test.ts` run a real
 staged case and are skipped when `app/public/cache` isn't staged.

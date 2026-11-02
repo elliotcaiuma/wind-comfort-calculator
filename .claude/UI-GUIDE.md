@@ -6,27 +6,51 @@ new control shapes. If a new primitive seems necessary, that's a signal to stop
 and reconsider — the panel should stay one visual family.
 
 All CSS lives in the inline `<style>` in **`app/index.html`** (there is no
-`.css` file). Control DOM is built in **`app/src/ui/controls.ts`** (top bar +
-the Display panel), **`app/src/ui/metricsPanel.ts`** (the metric sections), and
-the gallery/upload pages (**`ui/gallery.ts`**, **`ui/upload.ts`**); the
-always-on typeable number box is **`ui/editableValue.ts`** and the labelled row
-**`ui/row.ts`**. Every one of these composes the primitives below.
+`.css` file). Control DOM is built in **`app/src/ui/controls.ts`** (the Viewer's
+case picker + the Display panel), **`app/src/ui/metricsPanel.ts`** (the metric
+sections), the page nav (**`ui/nav.ts`**), and the gallery/upload pages
+(**`ui/gallery.ts`**, **`ui/upload.ts`**); the always-on typeable number box is
+**`ui/editableValue.ts`** and the labelled row **`ui/row.ts`**. The object-mode
+top-bar block (object name + the stubbed Simulate button) is assembled inline in
+**`main.ts`** (`setObjectModeBlock`) — it's a one-off, not a `ui/` module. Every
+one of these composes the primitives below.
 
 ## 1. Layout
+
+The app is **three pages** (Gallery / Upload / Viewer) under one top bar; the
+nav drives which page is shown (`.active`), and `main.ts`'s `showPage` /
+`syncTopbar` wire the pages + the top-bar blocks to the current
+`(page, viewerMode)` pair — that mapping is the pure, node-tested
+`topbarVisibility` in **`ui/pages.ts`**.
 
 ```
 #app (flex column)
 ├─ h1  (title)
-├─ #controls  (top bar — the case selector: building / facade / speed /
-│              azimuth / placement; a horizontal wrap of themed selects)
-├─ #main (flex row, the body)
-│  ├─ #viewport (the three.js canvas; flex:1)
-│  │  ├─ .legend         (top-right colorbar overlay)
-│  │  ├─ .gizmo-readout  (bottom-left camera/axis readout)
-│  │  └─ .probe-readout  (click-to-probe tooltip, positioned by JS)
-│  └─ #metrics  (right aside, fixed 244px, scrolls; the metric + control stack)
+├─ #topbar
+│  ├─ #nav          (the .seg Gallery/Upload/Viewer page nav — ui/nav.ts)
+│  ├─ #controls     (the Viewer's case picker: building / facade / speed /
+│  │                 azimuth / placement; shown ONLY in the Viewer's case mode)
+│  └─ #object-mode  (the object-mode block: object name + stubbed Simulate;
+│                    shown ONLY in the Viewer's object mode — built in main.ts)
+├─ #pages  (only the .active .page is shown)
+│  ├─ #page-gallery  (the gallery card grid — baked + uploaded)
+│  ├─ #page-upload   (the upload form: PLY picker + name + Upload)
+│  └─ #page-viewer   (the viewer body)
+│     └─ #main (flex row)
+│        ├─ #viewport (the three.js canvas; flex:1)
+│        │  ├─ .legend         (top-right colorbar overlay)
+│        │  ├─ .gizmo-readout  (bottom-left camera/axis readout)
+│        │  └─ .probe-readout  (click-to-probe tooltip, positioned by JS)
+│        └─ #metrics  (right aside, fixed 244px, scrolls; the metric + control
+│                      stack — shown only while a case's field is loaded)
 └─ #status  (bottom status bar: case label + voxel count + Cd)
 ```
+
+**Top-bar block visibility** (from `topbarVisibility(page, viewerMode)`): the
+case picker `#controls` shows only in the Viewer's `case` mode, the object-mode
+block `#object-mode` only in the Viewer's `object` mode, and the `#metrics`
+aside only while a case's field is loaded (any page). Off the Viewer page the
+top-bar blocks are always hidden.
 
 ### The `#metrics` aside — order (top to bottom)
 

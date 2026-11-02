@@ -27,3 +27,31 @@ export function targetPage(action: PageAction): Page {
       return "gallery";
   }
 }
+
+/** What the Viewer page is showing: nothing yet, a baked CFD case (full field),
+ *  or an uploaded object (mesh only — no field until the solve). Drives the
+ *  top bar (the case picker vs the object-mode block vs neither). */
+export type ViewerMode = "empty" | "case" | "object";
+
+/** Which top-bar / aside blocks are visible for a (page, viewer-mode) pair.
+ *  Pure so main.ts stays a thin DOM adapter and the mapping stays node-testable. */
+export interface TopbarVisibility {
+  /** the baked-case picker (building / facade / speed / azimuth). */
+  casePicker: boolean;
+  /** the object-mode block (object name + the stubbed Simulate). */
+  objectMode: boolean;
+  /** the metrics aside (+ the Display menu inside it) — only with a loaded field. */
+  metrics: boolean;
+}
+
+/** The (page, viewer-mode) -> top-bar visibility mapping. The Viewer page shows
+ *  the case picker in "case" mode and the object-mode block in "object" mode;
+ *  the metrics aside is only meaningful once a case's field is loaded. */
+export function topbarVisibility(page: Page, mode: ViewerMode): TopbarVisibility {
+  const inViewer = page === "viewer";
+  return {
+    casePicker: inViewer && mode === "case",
+    objectMode: inViewer && mode === "object",
+    metrics: mode === "case",
+  };
+}
