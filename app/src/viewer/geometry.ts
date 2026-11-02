@@ -297,6 +297,53 @@ export function axisSeedPlane(
   return pts;
 }
 
+/** Seed grid on an ARBITRARY plane: `point` + a constant-spacing rectangular
+ *  grid along the in-plane basis `u`/`v`, spanning the `region` (ROI)'s
+ *  projection onto those axes (project the region's 8 corners onto u/v, take
+ *  min/max, relative to `point`'s own projection so the grid is centred on the
+ *  anchor). The per-axis count comes from `gridCount`, so the seed density stays
+ *  seeds-per-metre exactly like `axisSeedPlane`. Generalizes `axisSeedPlane`'s
+ *  region path to a slanted plane; the caller's `inRegion` seed filter + the
+ *  integrator's region/domain stops drop any seed that falls outside the
+ *  (axis-aligned) ROI in the normal direction. */
+export function planeSeedGrid(
+  point: Vec3,
+  u: Vec3,
+  v: Vec3,
+  spacing: number,
+  region: BBox
+): Vec3[] {
+  const dot = (a: Vec3, b: Vec3): number => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+  let uLo = Infinity,
+    uHi = -Infinity,
+    vLo = Infinity,
+    vHi = -Infinity;
+  const pu0 = dot(point, u),
+    pv0 = dot(point, v);
+  for (const mx of [region.min[0]!, region.max[0]!])
+    for (const my of [region.min[1]!, region.max[1]!])
+      for (const mz of [region.min[2]!, region.max[2]!]) {
+        const c: Vec3 = [mx, my, mz];
+        const pu = dot(c, u) - pu0;
+        const pv = dot(c, v) - pv0;
+        if (pu < uLo) uLo = pu;
+        if (pu > uHi) uHi = pu;
+        if (pv < vLo) vLo = pv;
+        if (pv > vHi) vHi = pv;
+      }
+  const uPos = gridPositions(uLo, uHi, spacing);
+  const vPos = gridPositions(vLo, vHi, spacing);
+  const pts: Vec3[] = [];
+  for (const pv of vPos)
+    for (const pu of uPos)
+      pts.push([
+        point[0]! + pu * u[0]! + pv * v[0]!,
+        point[1]! + pu * u[1]! + pv * v[1]!,
+        point[2]! + pu * u[2]! + pv * v[2]!,
+      ]);
+  return pts;
+}
+
 export interface StreamlineOpts {
   /** arc-length step in meters (default 0.5, per PHASE-1-VIEWER.md) */
   step?: number;
@@ -314,15 +361,18 @@ export interface StreamlineOpts {
    *  not appended and integration stops — the streamline ends at the box edge.
    *  At the full-domain region this coincides with the sampleable-box stop. */
   region?: BBox;
-  /** when set (0|1|2), the path is pinned to the plane that holds `axis`
-   *  constant: each integration step advances along the velocity's IN-PLANE
-   *  components only (the held axis is zeroed), so a cut plane shows a clean
-   *  2D slice for ANY wind direction — a wind-perpendicular cut's out-of-plane
-   *  freestream simply has no in-plane motion and the line stays put. The
-   *  recorded `speeds`/`dirs` still use the TRUE 3D field at each point, so the
-   *  |U| colour and the emphasis fade stay physically correct (a head-on
-   *  freestream point reads U∞ even though it is stationary in the plane). */
-  planeAxis?: 0 | 1 | 2;
+  /** when set (a unit normal), the path is pinned to the plane with that
+   *  normal: each integration step advances along the velocity's IN-PLANE
+   *  components only (the normal component is zeroed, w −= (w·n)·n), so a cut
+   *  plane shows a clean 2D slice for ANY wind direction — a wind-perpendicular
+   *  cut's out-of-plane freestream simply has no in-plane motion and the line
+   *  stays put. An axis-aligned plane is the special case normal = ±axis, so
+   *  this one code path covers both the XY/YZ/XZ presets and an arbitrary
+   *  (self-defined) plane. The recorded `speeds`/`dirs` still use the TRUE 3D
+   *  field at each point, so the |U| colour and the emphasis fade stay
+   *  physically correct (a head-on freestream point reads U∞ even though it is
+   *  stationary in the plane). */
+  planeNormal?: Vec3;
 }
 
 export interface Streamline {
@@ -340,9 +390,9 @@ export interface Streamline {
  *  RK2 midpoint method, dt = `step` meters. Stops when |U| < minSpeed (the
  *  final point is recorded), when a path point would enter `solid`, when it
  *  leaves the `region` box, when it leaves the sampleable box, or at
- *  maxSteps. With `planeAxis` set, the path is pinned to that plane (the held
- *  axis is held constant and only the in-plane velocity components advance the
- *  point) — see StreamlineOpts.planeAxis. */
+ *  maxSteps. With `planeNormal` set, the path is pinned to that plane (only the
+ *  in-plane velocity components advance the point) — see
+ *  StreamlineOpts.planeNormal. */
 export function integrateStreamline(
   f: UniformField,
   seed: Vec3,
@@ -366,13 +416,20 @@ export function integrateStreamline(
   const dirs: Vec3[] = [];
   const sp = (a: number[]) => Math.hypot(a[0]!, a[1]!, a[2]!);
   // Unit direction used to ADVANCE the path: the full velocity, or its in-plane
-  // projection (held axis zeroed) when pinned to a plane, so a cut stays a clean
-  // 2D slice for any wind direction. Null when the (in-plane) speed is ~0 — a
-  // head-on freestream has no motion within the plane, so the line stays put.
-  const hold = opts.planeAxis;
+  // projection (normal component zeroed) when pinned to a plane, so a cut stays
+  // a clean 2D slice for any wind direction. Null when the (in-plane) speed is
+  // ~0 — a head-on freestream has no motion within the plane, so the line stays
+  // put.
+  const pin = opts.planeNormal;
   const advance = (vv: number[]): Vec3 | null => {
     const w = [vv[0]!, vv[1]!, vv[2]!];
-    if (hold !== undefined) w[hold] = 0;
+    if (pin !== undefined) {
+      // w -= (w·n)·n : drop the component along the plane normal.
+      const d = w[0]! * pin[0]! + w[1]! * pin[1]! + w[2]! * pin[2]!;
+      w[0] = w[0]! - d * pin[0]!;
+      w[1] = w[1]! - d * pin[1]!;
+      w[2] = w[2]! - d * pin[2]!;
+    }
     const m = Math.hypot(w[0]!, w[1]!, w[2]!);
     return m > 1e-9 ? [w[0]! / m, w[1]! / m, w[2]! / m] : null;
   };

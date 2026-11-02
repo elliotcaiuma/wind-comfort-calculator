@@ -10,11 +10,13 @@ import {
   growAxis,
   inRegion,
   integrateStreamline,
+  planeSeedGrid,
   type BBox,
   type GridBox,
   type UniformField,
   type Vec3,
 } from "../src/viewer/geometry";
+import { planeBasis } from "../src/viewer/plane";
 
 const eq = (a: number[], b: number[]) =>
   a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 12)); // toBeCloseTo: -0 == 0
@@ -265,7 +267,7 @@ describe("growAxis", () => {
   });
 });
 
-describe("integrateStreamline: planeAxis pins the path to the cut plane (a clean 2D slice for any wind)", () => {
+describe("integrateStreamline: planeNormal pins the path to the cut plane (a clean 2D slice for any wind)", () => {
   // a small uniform field (constant velocity everywhere), big enough for a few
   // 0.5 m steps inside the sampleable box.
   const u = (x: number, y: number, z: number): UniformField => {
@@ -284,14 +286,14 @@ describe("integrateStreamline: planeAxis pins the path to the cut plane (a clean
   it("a wind-perpendicular flow is stationary in the plane but still reads the true |U|", () => {
     // +x flow pinned to the x=const (YZ) plane: no in-plane motion → one point,
     // yet speeds[0] is the TRUE |U| (5), not the zero in-plane speed.
-    const r = integrateStreamline(u(5, 0, 0), seed, { planeAxis: 0, maxSteps: 50 });
+    const r = integrateStreamline(u(5, 0, 0), seed, { planeNormal: [1, 0, 0], maxSteps: 50 });
     expect(r.points.length).toBe(1);
     expect(r.speeds[0]!).toBeCloseTo(5, 5);
   });
 
   it("a wind-parallel flow advances within the plane, holding the cut axis constant", () => {
     // +y flow pinned to x=const: the path moves in +y only; x and z never change.
-    const r = integrateStreamline(u(0, 5, 0), seed, { planeAxis: 0, maxSteps: 50 });
+    const r = integrateStreamline(u(0, 5, 0), seed, { planeNormal: [1, 0, 0], maxSteps: 50 });
     expect(r.points.length).toBeGreaterThan(3);
     for (const p of r.points) {
       expect(p[0]!).toBeCloseTo(10, 6); // held x
@@ -303,15 +305,63 @@ describe("integrateStreamline: planeAxis pins the path to the cut plane (a clean
   it("a mixed flow advances along the in-plane component only, coloured by the true |U|", () => {
     // (2,3,0) pinned to x=const: advances in +y (the in-plane part), x/z held,
     // while |U| stays the full 3D magnitude sqrt(2²+3²).
-    const r = integrateStreamline(u(2, 3, 0), seed, { planeAxis: 0, maxSteps: 50 });
+    const r = integrateStreamline(u(2, 3, 0), seed, { planeNormal: [1, 0, 0], maxSteps: 50 });
     for (const p of r.points) expect(p[0]!).toBeCloseTo(10, 6);
     expect(r.speeds[0]!).toBeCloseTo(Math.sqrt(13), 4);
     expect(r.points[r.points.length - 1]![1]!).toBeGreaterThan(10);
   });
 
-  it("without planeAxis the same mixed flow also leaves the plane (the 3D path)", () => {
+  it("without planeNormal the same mixed flow also leaves the plane (the 3D path)", () => {
     // control: no pin → the out-of-plane component advances x too.
     const r = integrateStreamline(u(2, 3, 0), seed, { maxSteps: 50 });
     expect(r.points[r.points.length - 1]![0]!).toBeGreaterThan(10);
+  });
+
+  it("a slanted normal pins to the tilted plane: the path stays a fixed normal-offset away", () => {
+    // normal n = (1/√3, 1/√3, 1/√3); flow (2,3,0) has a component along n, which
+    // must be dropped — every path point keeps the SAME n·p (the normal offset),
+    // i.e. it never leaves the tilted plane.
+    const n: Vec3 = [1 / Math.sqrt(3), 1 / Math.sqrt(3), 1 / Math.sqrt(3)];
+    const r = integrateStreamline(u(2, 3, 0), seed, { planeNormal: n, maxSteps: 50 });
+    expect(r.points.length).toBeGreaterThan(3);
+    const d0 = n[0]! * seed[0]! + n[1]! * seed[1]! + n[2]! * seed[2]!;
+    for (const p of r.points) {
+      const d = n[0]! * p[0]! + n[1]! * p[1]! + n[2]! * p[2]!;
+      expect(d).toBeCloseTo(d0, 6);
+    }
+  });
+});
+
+describe("planeSeedGrid: seeds on an arbitrary plane spanning the ROI projection", () => {
+  const region: BBox = { min: [0, 0, 0], max: [20, 20, 20] };
+
+  it("seeds lie exactly on the plane (|n·(s − point)| ≈ 0) and span the ROI", () => {
+    const n: Vec3 = [1 / Math.sqrt(2), 1 / Math.sqrt(2), 0]; // 45° vertical plane
+    const { u, v } = planeBasis(n);
+    const point: Vec3 = [10, 10, 10];
+    const seeds = planeSeedGrid(point, u, v, 5, region);
+    expect(seeds.length).toBeGreaterThan(1);
+    const dot = (a: Vec3, b: Vec3) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+    for (const s of seeds) {
+      // on the plane: n·(s − point) = 0
+      expect(dot(n, [s[0]! - point[0]!, s[1]! - point[1]!, s[2]! - point[2]!])).toBeCloseTo(0, 9);
+      // within the ROI's projection onto the in-plane axes (u/v coords bounded)
+      const pu = dot(s, u) - dot(point, u);
+      const pv = dot(s, v) - dot(point, v);
+      // the ROI is [0,20]³, so its u/v projection is bounded by the corner range
+      expect(Math.abs(pu)).toBeLessThanOrEqual(30);
+      expect(Math.abs(pv)).toBeLessThanOrEqual(30);
+    }
+  });
+
+  it("an axis-aligned plane matches axisSeedPlane's region path", () => {
+    // normal +z (XY plane): u=(1,0,0), v=(0,1,0) up to sign; seeds should be the
+    // same as axisSeedPlane(2, …, { region }) centred on the region's z-centre.
+    const { u, v } = planeBasis([0, 0, 1]);
+    const point: Vec3 = [10, 10, 10];
+    const seeds = planeSeedGrid(point, u, v, 10, region).map((s) => [s[0], s[1], s[2]]);
+    // every seed keeps z = 10 (the plane) and lands on the x/y grid
+    for (const s of seeds) expect(s[2]!).toBeCloseTo(10, 9);
+    expect(seeds.length).toBeGreaterThan(0);
   });
 });

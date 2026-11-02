@@ -53,6 +53,16 @@ import { buildVectorQuiver, quiverSamples } from "./viewer/vectors";
 import { buildWindIndicator } from "./viewer/windIndicator";
 
 const app = document.getElementById("app");
+
+// Unit normals of the three axis-aligned planes, indexed by held axis
+// (0=YZ/x, 1=XZ/y, 2=XY/z). The plane pinning zeroes the component along ±n,
+// so the sign is irrelevant — one shared mapping for the XY/YZ/XZ presets until
+// the arbitrary (self-defined) plane supplies its own normal.
+const AXIS_NORMAL: Vec3[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+];
 const viewportEl = document.getElementById("viewport");
 const statusEl = document.getElementById("status");
 const metricsEl = document.getElementById("metrics");
@@ -284,16 +294,17 @@ async function main(): Promise<void> {
     // outside the region, in which case the filter drops those seeds. Kept so a
     // future seeding change can't draw outside the ROI.
     const seeds = baseSeeds.filter((s) => inRegion(s, v.region));
-    // Pinned (default, v.f.pinToPlane): hold the cut-plane axis (v.spec.axis) so
-    // a plane mode draws a clean 2D slice for any wind direction. Free: omit it
-    // — integrate the full 3D velocity so the path may leave the plane (only the
-    // seed stays on it). 3D mode (no spec) integrates the full 3D velocity either
-    // way. Colour/emphasis stay on the true |U| (see integrateStreamline).
+    // Pinned (default, v.f.pinToPlane): hold the cut plane (the axis-aligned
+    // normal for the XY/YZ/XZ presets) so a plane mode draws a clean 2D slice
+    // for any wind direction. Free: omit it — integrate the full 3D velocity so
+    // the path may leave the plane (only the seed stays on it). 3D mode (no
+    // spec) integrates the full 3D velocity either way. Colour/emphasis stay on
+    // the true |U| (see integrateStreamline).
     const lines = seeds.map((s) =>
       integrateStreamline(v.vel, s, {
         solid: v.bbox,
         region: v.region,
-        ...(v.spec && v.f.pinToPlane ? { planeAxis: v.spec.axis } : {}),
+        ...(v.spec && v.f.pinToPlane ? { planeNormal: AXIS_NORMAL[v.spec.axis] } : {}),
       })
     );
     if (stream) {
