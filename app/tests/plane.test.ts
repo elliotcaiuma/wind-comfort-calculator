@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  equationFromPlane,
-  normalAzEl,
+  normalSpherical,
   planeAt,
   planeBasis,
-  planeFromEquation,
   planeOffset,
-  type Plane,
 } from "../src/viewer/plane";
 import type { Vec3 } from "../src/viewer/geometry";
 
@@ -35,43 +32,6 @@ describe("planeBasis: two orthonormal in-plane axes", () => {
   }
 });
 
-describe("equation ↔ plane round-trip", () => {
-  const center: Vec3 = [40, 20, 10];
-  const cases: [number, number, number, number][] = [
-    [0, 0, 1, 25], // horizontal z = 25
-    [1, 0, 0, 40], // yz-plane x = 40
-    [0, 1, 0, 20], // xz-plane y = 20
-    [1, 1, 0, 60], // 45° vertical: x + y = 60
-    [1, 1, 1, 70], // slanted
-  ];
-  for (const [a, b, c, d] of cases) {
-    it(`recovers ${a}x + ${b}y + ${c}z = ${d}`, () => {
-      const p = planeFromEquation(a, b, c, d, center)!;
-      expect(p).not.toBeNull();
-      const eq = equationFromPlane(p);
-      // the plane satisfies a·x + b·y + c·z = d at its anchor point
-      expect(
-        eq.a * p.point[0]! + eq.b * p.point[1]! + eq.c * p.point[2]!
-      ).toBeCloseTo(eq.d, 9);
-      // normalised: the equation is the SAME plane, scaled
-      expect(eq.a).toBeCloseTo(a / Math.hypot(a, b, c), 12);
-      expect(eq.d).toBeCloseTo(d / Math.hypot(a, b, c), 12);
-    });
-  }
-
-  it("rejects a degenerate (zero) normal", () => {
-    expect(planeFromEquation(0, 0, 0, 1, center)).toBeNull();
-  });
-
-  it("a non-unit normal is normalised to the same plane", () => {
-    const a = planeFromEquation(0, 0, 2, 50, center)!;
-    const b = planeFromEquation(0, 0, 1, 25, center)!;
-    // 2z = 50 and z = 25 are the same plane: same offset from centre
-    expect(planeOffset(a, center)).toBeCloseTo(planeOffset(b, center), 9);
-    expect(a.normal[2]).toBeCloseTo(1, 12);
-  });
-});
-
 describe("planeAt / planeOffset", () => {
   const center: Vec3 = [40, 20, 10];
   it("offset is the signed distance along the normal", () => {
@@ -88,38 +48,31 @@ describe("planeAt / planeOffset", () => {
   });
 });
 
-describe("planeFromEquation: anchor sits at the building centre + offset", () => {
-  const center: Vec3 = [40, 20, 10];
-  it("places the point on the plane through the centre-relative offset", () => {
-    // z = 25 with centre z = 10 -> offset +15 along +z
-    const p = planeFromEquation(0, 0, 1, 25, center)!;
-    expect(planeOffset(p, center)).toBeCloseTo(15, 9);
-    expect(p.point[2]!).toBeCloseTo(25, 9);
+describe("normalSpherical: the derived readout's direction in degrees", () => {
+  it("+x is θ 90° (from +z), φ 0°", () => {
+    expect(normalSpherical([1, 0, 0])).toEqual({ thetaDeg: 90, phiDeg: 0 });
   });
-});
-
-describe("normalAzEl: the derived readout's direction in degrees", () => {
-  it("+x is azimuth 0°, elevation 0°", () => {
-    expect(normalAzEl([1, 0, 0])).toEqual({ azDeg: 0, elDeg: 0 });
+  it("+y is θ 90°, φ 90°", () => {
+    expect(normalSpherical([0, 1, 0])).toEqual({ thetaDeg: 90, phiDeg: 90 });
   });
-  it("+y is azimuth 90°", () => {
-    expect(normalAzEl([0, 1, 0])).toEqual({ azDeg: 90, elDeg: 0 });
+  it("−x wraps to φ 180°", () => {
+    expect(normalSpherical([-1, 0, 0])).toEqual({ thetaDeg: 90, phiDeg: 180 });
   });
-  it("−x wraps to azimuth 180°", () => {
-    expect(normalAzEl([-1, 0, 0])).toEqual({ azDeg: 180, elDeg: 0 });
+  it("−y wraps to φ 270° (not −90)", () => {
+    expect(normalSpherical([0, -1, 0])).toEqual({ thetaDeg: 90, phiDeg: 270 });
   });
-  it("−y wraps to 270° (not −90)", () => {
-    expect(normalAzEl([0, -1, 0])).toEqual({ azDeg: 270, elDeg: 0 });
+  it("+z is θ 0° (φ of a vertical normal is its x/y projection, 0 here)", () => {
+    const { thetaDeg, phiDeg } = normalSpherical([0, 0, 1]);
+    expect(thetaDeg).toBeCloseTo(0, 9);
+    expect(phiDeg).toBe(0); // atan2(0, 0) = 0
   });
-  it("+z is elevation +90° (azimuth of a vertical normal is its x/y projection)", () => {
-    const { azDeg, elDeg } = normalAzEl([0, 0, 1]);
-    expect(elDeg).toBeCloseTo(90, 9);
-    expect(azDeg).toBe(0); // atan2(0, 0) = 0
+  it("−z is θ 180° (straight down)", () => {
+    expect(normalSpherical([0, 0, -1]).thetaDeg).toBeCloseTo(180, 9);
   });
-  it("a slanted normal reads the expected az/el", () => {
+  it("a slanted normal reads the expected θ/φ", () => {
     const n = 1 / Math.sqrt(2);
-    const { azDeg, elDeg } = normalAzEl([n, n, 0]);
-    expect(azDeg).toBeCloseTo(45, 9);
-    expect(elDeg).toBeCloseTo(0, 9);
+    const { thetaDeg, phiDeg } = normalSpherical([n, n, 0]);
+    expect(thetaDeg).toBeCloseTo(90, 9); // in the horizontal plane
+    expect(phiDeg).toBeCloseTo(45, 9);
   });
 });

@@ -1,8 +1,10 @@
 // The arbitrary ("self-defined") plane seam: a plane in FOAM coordinates as a
-// unit normal + any point on it, its in-plane basis, and the conversions to/from
-// the Hessian-normal plane equation a·x + b·y + c·z = d (unit (a,b,c)) the user
-// types in the panel. Pure (no three.js, FOAM coords) and node-unit-tested; the
-// axis-aligned flow planes (XY/YZ/XZ) are the special case normal = ±axis.
+// unit normal + any point on it, plus its in-plane basis, offset, and the
+// normal's spherical direction. The panel drives it as (xyz direction, offset
+// distance) — the direction is the unit normal, the offset is the signed distance
+// from the building centre along it. Pure (no three.js, FOAM coords) and
+// node-unit-tested; the axis-aligned flow planes (XY/YZ/XZ) are the special case
+// normal = ±axis.
 
 import type { Vec3 } from "./geometry";
 
@@ -66,40 +68,13 @@ export function planeAt(normal: Vec3, offset: number, center: Vec3): Plane {
   };
 }
 
-/** The plane equation coefficients: unit (a,b,c) = the normal, and d = n·point
- *  (so the plane is exactly a·x + b·y + c·z = d). The normal is already unit by
- *  construction, but re-normalised defensively so any float noise is cancelled. */
-export function equationFromPlane(plane: Plane): { a: number; b: number; c: number; d: number } {
-  const n = plane.normal;
-  return { a: n[0]!, b: n[1]!, c: n[2]!, d: dot(n, plane.point) };
-}
-
-/** Build a plane from the equation a·x + b·y + c·z = d (Hessian-normal after
- *  normalising). Returns null for a degenerate normal (|(a,b,c)| ≈ 0). `center`
- *  is the reference point the plane's offset is measured from — the plane itself
- *  is absolute, so any `center` yields the same `{ normal, point }` up to a
- *  different `point` on the same plane; we anchor it at `center + offset·normal`
- *  so the returned `point` is the building-centre-relative anchor the UI and the
- *  drag handle expect. */
-export function planeFromEquation(
-  a: number,
-  b: number,
-  c: number,
-  d: number,
-  center: Vec3
-): Plane | null {
-  const n = unit([a, b, c]);
-  if (!n) return null;
-  const dN = d / Math.hypot(a, b, c); // normalised RHS: n·x = dN
-  const offset = dN - dot(n, center);
-  return planeAt(n, offset, center);
-}
-
-/** The normal's azimuth/elevation in degrees, for the derived readout (the wind
- *  frame: azimuth 0° = +x, positive toward; elevation + = up). Azimuth wraps to
- *  [0, 360); elevation clamps the (unit) normal's z to asin's domain. */
-export function normalAzEl(normal: Vec3): { azDeg: number; elDeg: number } {
-  const az = (Math.atan2(normal[1]!, normal[0]!) * 180) / Math.PI;
-  const el = (Math.asin(Math.min(1, Math.max(-1, normal[2]!))) * 180) / Math.PI;
-  return { azDeg: az < 0 ? az + 360 : az, elDeg: el };
+/** The normal's direction in spherical coordinates (degrees), for the derived
+ *  readout: θ = polar angle from +z (0..180, +z up), φ = azimuth from +x
+ *  (wrapped to [0, 360)). Replaces the old azimuth/elevation readout — the panel
+ *  now speaks xyz (the a/b/c sliders) + spherical (this), not az/el. */
+export function normalSpherical(normal: Vec3): { thetaDeg: number; phiDeg: number } {
+  const nz = Math.min(1, Math.max(-1, normal[2]!));
+  const theta = (Math.acos(nz) * 180) / Math.PI;
+  const phi = (Math.atan2(normal[1]!, normal[0]!) * 180) / Math.PI;
+  return { thetaDeg: theta, phiDeg: phi < 0 ? phi + 360 : phi };
 }

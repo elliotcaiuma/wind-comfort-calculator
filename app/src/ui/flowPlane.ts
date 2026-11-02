@@ -152,6 +152,21 @@ export function roiExtent(
   };
 }
 
+/** The self-defined plane's `d` slider reach: `radius` = the distance from the
+ *  building centre to the farthest sampleable-domain corner, so the plane can be
+ *  slid to cover the whole solved domain (offset ∈ [−radius, radius] reaches every
+ *  domain point), and `step` = the finest voxel spacing (the slider's step). */
+export function planeReach(center: Vec3, grid: GridBox): { radius: number; step: number } {
+  const dom = sampleBounds(grid.origin, grid.spacing, grid.dims);
+  let radius = 0;
+  for (const x of [dom.min[0]!, dom.max[0]!])
+    for (const y of [dom.min[1]!, dom.max[1]!])
+      for (const z of [dom.min[2]!, dom.max[2]!])
+        radius = Math.max(radius, Math.hypot(x - center[0]!, y - center[1]!, z - center[2]!));
+  const step = Math.min(grid.spacing[0]!, grid.spacing[1]!, grid.spacing[2]!);
+  return { radius, step };
+}
+
 /** Full-domain offsets: each side reaches that axis's domain edge (>= 0).
  *  `roiBox(centre, grid, roiDefaults(...))` is exactly the sampleable box — the
  *  region defaults to the whole domain the CFD was solved on (D1), so the arrows

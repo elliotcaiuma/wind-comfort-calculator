@@ -9,7 +9,6 @@
 
 import type { PlaneKind } from "./flowPlane";
 import type { Vec3 } from "../viewer/geometry";
-import { equationFromPlane, planeAt } from "../viewer/plane";
 
 export type FlowPlane = PlaneKind;
 
@@ -61,18 +60,6 @@ export function defaultFlow(): FlowChange {
  *  building centre — what the "Custom" choice initializes to. */
 export function customPlane(): { normal: Vec3; offset: number } {
   return { normal: [1, 0, 0], offset: 0 };
-}
-
-/** The self-defined plane's Hessian-normal equation a·x + b·y + c·z = d (unit
- *  (a,b,c)) from its unit `normal` + signed `offset` measured from the building
- *  `center`. The pure math is `equationFromPlane`/`planeAt` (viewer/plane); this
- *  is the config-level accessor the panel's equation readouts bind to. */
-export function planeEquation(
-  normal: Vec3,
-  offset: number,
-  center: Vec3
-): { a: number; b: number; c: number; d: number } {
-  return equationFromPlane(planeAt(normal, offset, center));
 }
 
 /** Streamline seed **spacing** (metres between neighbouring seeds) from the

@@ -23,7 +23,7 @@ import {
   seedSpacing,
   type FlowPlane,
 } from "./ui/flowConfig";
-import { planeLayer, resolveFlowPlane, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
+import { planeLayer, planeReach, resolveFlowPlane, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
@@ -531,8 +531,10 @@ async function main(): Promise<void> {
       };
       slBBox = b.bbox;
       // the self-defined plane's offset + equation `d` measure from this centre;
-      // hand it over so the equation readouts are correct before the first draw.
-      controls.setPlaneCenter(bboxCenter(slBBox));
+      // hand it over (with the d slider's reach + step) so the equation readouts
+      // are correct before the first draw.
+      const reach = planeReach(bboxCenter(slBBox), slGrid);
+      controls.setPlaneCenter(bboxCenter(slBBox), reach.radius, reach.step);
       // first load only: frame the camera on the building's geometry (the
       // adaptive default). Later loads keep the user's orbited view; the
       // "Back to default view" button re-applies it on demand.

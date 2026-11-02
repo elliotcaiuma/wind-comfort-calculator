@@ -25,14 +25,13 @@ import {
 import {
   customPlane,
   defaultFlow,
-  planeEquation,
   planePositionLabel,
   planeToAxis,
   type FlowChange,
   type FlowPlane,
 } from "./flowConfig";
 import type { Vec3 } from "../viewer/geometry";
-import { normalAzEl, planeFromEquation, planeOffset } from "../viewer/plane";
+import { normalSpherical } from "../viewer/plane";
 import { makeNumberBox, type NumberBoxOpts } from "./editableValue";
 
 /** What changed when a display-state mutation is emitted. */
@@ -67,8 +66,10 @@ export interface Controls {
    *  No-op from main.ts when the plane is "3d" (nothing to sweep). */
   setPlaneDomain: (min: number, max: number, step: number, value: number) => void;
   /** the building centre (FOAM) the self-defined plane's offset + equation `d`
-   *  are measured from. Called on load; refreshes the equation readouts. */
-  setPlaneCenter: (center: Vec3) => void;
+   *  are measured from, plus the `d` slider's reach (`radius` = distance to the
+   *  farthest domain corner) and step. Called on load; refreshes the equation
+   *  readouts and rescales the `d` slider. */
+  setPlaneCenter: (center: Vec3, radius: number, step: number) => void;
   /** mirror a drag-handle change into the self-defined plane state + the equation
    *  readouts (no emit — the handle already drove a rebuild). */
   setCustomPlane: (normal: Vec3, offset: number) => void;
@@ -119,6 +120,10 @@ export function buildControls(
   let customNormal: Vec3 = [cp.normal[0]!, cp.normal[1]!, cp.normal[2]!];
   let customOffset = cp.offset;
   let planeCenter: Vec3 | null = null;
+  // the d slider's reach (metres from centre) + step — placeholders until
+  // setPlaneCenter rescales them to the case's domain (like the Position slider).
+  let planeRadius = 50;
+  let planeStep = 0.1;
 
   // ---- grouped case selector: building → facade → speed → az → placement ----
   // Each level lists only values that have a cached case for the levels above
@@ -378,84 +383,97 @@ export function buildControls(
   // it per plane so the readout names the physics coordinate it sweeps.
   const planePosLabel = planePosRow.row.firstElementChild as HTMLElement;
 
-  // ── self-defined plane equation (Custom only) ──
-  // Four typeable coefficients a·x + b·y + c·z = d (Hessian-normal: editing any of
-  // a/b/c re-normalises to a unit (a,b,c) and rescales d), plus a read-only derived
-  // line naming the normal's azimuth/elevation (full words, per §5). Shown only for
-  // Plane = Custom (syncPlaneOptions); the number inputs are plain `display-val`
-  // boxes, NOT the `editableValue` readout used by the slider rows — those are
-  // double-click-to-edit *behind a slider*, and these four coefficients have no
-  // slider to sit behind (they are pure typed values, not a sweep). This matches
-  // the point-inspector precedent (pointInspector.ts:96) for raw typed values.
+  // ── self-defined plane (Custom only) ──
+  // Four sliders in the SAME row shape as the Region-of-interest block (a narrow
+  // `display-rowlabel` + a full-width range slider + a typeable `makeNumberBox`
+  // readout), not the old type-only boxes. a/b/c are the unit normal's xyz
+  // components (each −1..1): dragging any re-normalises to a unit direction,
+  // KEEPING the offset, so the plane tilts around the building centre. d is the
+  // plane's signed distance from the centre along the normal (metres, the offset
+  // itself — the intuitive "how far from the building"), rescaled to the case's
+  // domain by setPlaneCenter. A read-only derived line names the normal in
+  // spherical coordinates (θ from +z, φ from +x) — the panel speaks xyz +
+  // spherical now, not azimuth/elevation.
   const eqBlock = document.createElement("div");
   eqBlock.className = "equation-block";
   panel.appendChild(eqBlock);
   section("Plane equation", eqBlock);
-  const mkEqInput = (label: string): HTMLInputElement => {
-    const { slot } = labelledRow(label, eqBlock);
-    const input = document.createElement("input");
-    input.type = "number";
-    input.step = "any";
-    input.className = "display-val";
-    input.title = "plane equation coefficient";
-    slot.appendChild(input);
-    return input;
+  const mkEqRow = (
+    label: string,
+    min: string,
+    max: string,
+    step: string,
+    opts: NumberBoxOpts = {}
+  ): { slider: HTMLInputElement; box: HTMLInputElement } => {
+    const { row, slot } = labelledRow(label, eqBlock);
+    row.className += " roi-row"; // full-width slider + narrow label (the ROI look)
+    const slider = mkRange(min, max, step, "0", "plane equation coefficient");
+    slot.appendChild(slider);
+    const box = makeNumberBox(slot, slider, opts);
+    return { slider, box };
   };
-  const aInput = mkEqInput("a");
-  const bInput = mkEqInput("b");
-  const cInput = mkEqInput("c");
-  const dInput = mkEqInput("d");
+  const aEq = mkEqRow("a", "-1", "1", "0.01", { decimals: 2 });
+  const bEq = mkEqRow("b", "-1", "1", "0.01", { decimals: 2 });
+  const cEq = mkEqRow("c", "-1", "1", "0.01", { decimals: 2 });
+  // d is a distance (metres): a " m" suffix + one decimal, rescaled on load.
+  const dEq = mkEqRow("d", "-50", "50", "0.1", { unit: " m", decimals: 1 });
   const dirRow = labelledRow("Normal direction", eqBlock);
   const dirVal = document.createElement("span");
   dirRow.slot.appendChild(dirVal);
 
-  // rewrite the a/b/c/d boxes + the derived direction line from the live
+  // rewrite the four sliders + boxes + the derived direction line from the live
   // normal/offset/centre. Blanks everything until a case supplies a centre.
   function refreshEquation(): void {
     if (!planeCenter) {
-      aInput.value = bInput.value = cInput.value = dInput.value = "";
+      aEq.slider.value = bEq.slider.value = cEq.slider.value = dEq.slider.value = "0";
+      aEq.box.value = bEq.box.value = cEq.box.value = dEq.box.value = "";
       dirVal.textContent = "—";
       return;
     }
-    const eq = planeEquation(customNormal, customOffset, planeCenter);
-    aInput.value = eq.a.toFixed(3);
-    bInput.value = eq.b.toFixed(3);
-    cInput.value = eq.c.toFixed(3);
-    dInput.value = eq.d.toFixed(1);
-    const { azDeg, elDeg } = normalAzEl(customNormal);
-    dirVal.textContent = `azimuth ${azDeg.toFixed(0)}° · elevation ${elDeg.toFixed(0)}°`;
+    aEq.slider.value = String(customNormal[0]);
+    bEq.slider.value = String(customNormal[1]);
+    cEq.slider.value = String(customNormal[2]);
+    aEq.box.value = customNormal[0]!.toFixed(2);
+    bEq.box.value = customNormal[1]!.toFixed(2);
+    cEq.box.value = customNormal[2]!.toFixed(2);
+    // d = the offset (distance from centre): a fixed ±reach range, independent of
+    // the normal — tilting the plane never shifts it along the normal.
+    dEq.slider.min = String(-planeRadius);
+    dEq.slider.max = String(planeRadius);
+    dEq.slider.step = String(planeStep);
+    dEq.slider.value = String(customOffset);
+    dEq.box.value = customOffset.toFixed(1);
+    const { thetaDeg, phiDeg } = normalSpherical(customNormal);
+    dirVal.textContent = `θ ${thetaDeg.toFixed(0)}° · φ ${phiDeg.toFixed(0)}°`;
   }
   refreshEquation();
 
-  // commit the four typed coefficients: build the plane (degenerate → revert),
-  // fold its normal + offset into the live state, then re-render + emit.
-  function applyEquation(): void {
-    if (!planeCenter) return;
-    const p = planeFromEquation(
-      Number(aInput.value),
-      Number(bInput.value),
-      Number(cInput.value),
-      Number(dInput.value),
-      planeCenter
-    );
-    if (!p) {
-      refreshEquation();
+  // a/b/c → tilt the plane: re-normalise the three components to a unit direction
+  // (degenerate → revert) and KEEP the offset, so the plane rotates about the
+  // centre rather than sliding. d → slide the plane: set the offset directly.
+  // Wired to each slider's `input` (live drag) AND each box's `change` (via
+  // makeNumberBox, which writes the slider + dispatches `input`), so dragging and
+  // typing both drive them.
+  function applyDirection(): void {
+    const a = Number(aEq.slider.value);
+    const b = Number(bEq.slider.value);
+    const c = Number(cEq.slider.value);
+    const m = Math.hypot(a, b, c);
+    if (m < 1e-9) {
+      refreshEquation(); // all-zero normal is degenerate — revert
       return;
     }
-    customNormal = p.normal;
-    customOffset = planeOffset(p, planeCenter);
+    customNormal = [a / m, b / m, c / m];
     refreshEquation();
     handlers.onFlow(readFlow(), "equation");
   }
-  for (const inp of [aInput, bInput, cInput, dInput]) {
-    inp.addEventListener("change", applyEquation);
-    inp.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        inp.blur();
-      }
-    });
+  function applyOffset(): void {
+    customOffset = Number(dEq.slider.value);
+    refreshEquation();
+    handlers.onFlow(readFlow(), "equation");
   }
+  for (const { slider } of [aEq, bEq, cEq]) slider.addEventListener("input", applyDirection);
+  dEq.slider.addEventListener("input", applyOffset);
 
   // a function declaration: hoisted, so the planeSel handler below can call it.
   // The Position row is only meaningful for a cut plane (xy/yz/xz), not "3d"; the
@@ -646,8 +664,10 @@ export function buildControls(
     },
     setPlaneDomain: (min, max, step, value) =>
       scaleSlider(planePosSlider, planePosVal, min, max, step, value),
-    setPlaneCenter: (center) => {
+    setPlaneCenter: (center, radius, step) => {
       planeCenter = [center[0]!, center[1]!, center[2]!];
+      planeRadius = radius;
+      planeStep = step;
       refreshEquation();
     },
     setCustomPlane: (normal, offset) => {

@@ -3,6 +3,7 @@ import { sampleBounds, type BBox, type Vec3 } from "../src/viewer/geometry";
 import {
   planeLayer,
   planePositionLabel,
+  planeReach,
   planeToAxis,
   regionBox,
   resolvePlane,
@@ -154,6 +155,30 @@ describe("roiExtent / roiDefaults / roiBox: the region-of-interest seam", () => 
     const r = roiBox(centre, grid, off);
     expect(r.min[0]).toBe(-49);
     expect(r.max[0]).toBe(49);
+  });
+});
+
+describe("planeReach: the self-defined plane's d-slider reach", () => {
+  const grid: GridBox = { origin: [-49, -49, 0], spacing: [2, 2, 2], dims: [50, 50, 40] };
+  const centre: Vec3 = [0, 0, 25];
+
+  it("radius = distance from centre to the farthest domain corner", () => {
+    // corners: (±49, ±49, 0 or 78). Farthest from (0,0,25) is (±49,±49,78) —
+    // 53 m above vs 25 m below: sqrt(49² + 49² + 53²).
+    const { radius, step } = planeReach(centre, grid);
+    expect(radius).toBeCloseTo(Math.hypot(49, 49, 53), 9);
+    expect(step).toBe(2); // the finest voxel spacing
+  });
+
+  it("radius covers the whole domain (every corner within reach)", () => {
+    const { radius } = planeReach(centre, grid);
+    const dom = sampleBounds(grid.origin, grid.spacing, grid.dims);
+    for (const x of [dom.min[0]!, dom.max[0]!])
+      for (const y of [dom.min[1]!, dom.max[1]!])
+        for (const z of [dom.min[2]!, dom.max[2]!])
+          expect(Math.hypot(x - centre[0]!, y - centre[1]!, z - centre[2]!)).toBeLessThanOrEqual(
+            radius + 1e-9
+          );
   });
 });
 
