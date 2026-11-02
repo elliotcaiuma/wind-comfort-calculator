@@ -223,6 +223,14 @@ export function caseMode(c: CaseEntry): GroundFloatMode {
   return (c.floatHeight ?? 0) > 0 ? "float" : "ground";
 }
 
+/** The " (float h=N)" suffix a float case's label/title carries; "" for a
+ *  ground case. Shared by casePicker's caseLabel (ui/casePicker.ts) and the
+ *  gallery card title (ui/galleryCard.ts) so the float-label convention has one
+ *  source of truth. */
+export function floatSuffix(c: CaseEntry): string {
+  return caseMode(c) === "float" ? ` (float h=${c.floatHeight})` : "";
+}
+
 /** Key of the case in `mode` for the same (building, facade, speed, az, el) as
  *  `entry`, or null when no such case is cached. Used by the Ground/Float
  *  toggle to load the paired case (or disable the option when unpaired). */

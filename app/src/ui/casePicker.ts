@@ -2,7 +2,7 @@
 // load the selected case's NPZ (+ mesh via viewer/building.ts).
 
 import {
-  caseMode,
+  floatSuffix,
   parseManifest,
   type CaseEntry,
   type Manifest,
@@ -15,11 +15,10 @@ export interface LoadedCase {
 }
 
 export function caseLabel(c: CaseEntry): string {
-  const mode = caseMode(c) === "float" ? ` (float h=${c.floatHeight})` : "";
   // wind direction in FULL words (azimuth / elevation) — the D4 coordinate
   // unification. The data-layer c.az/c.el fields + the cache-key "az=;el="
   // attribute are unchanged (hash + sidecar contract); only the display changes.
-  return `${c.building} ${c.facade} — ${c.speed} m/s — azimuth ${c.az}° · elevation ${c.el}°${mode}`;
+  return `${c.building} ${c.facade} — ${c.speed} m/s — azimuth ${c.az}° · elevation ${c.el}°${floatSuffix(c)}`;
 }
 
 export async function loadManifest(
