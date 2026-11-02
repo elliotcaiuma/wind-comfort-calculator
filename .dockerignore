@@ -1,0 +1,35 @@
+# Dependencies (installed in-container / at image-build time)
+node_modules/
+app/node_modules/
+server/node_modules/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Git
+.git/
+.gitignore
+
+# Builds / staged output (not needed to build the foam image)
+dist/
+public-site/
+
+# Generated CFD artifacts (local-only)
+data/cases/
+data/building_cache/
+data/prebake_state.json
+
+# Logs
+build-verify.log
+*.log
+
+# Editor / OS / tooling
+.vscode/
+.idea/
+.gstack/
+.DS_Store
+Thumbs.db
