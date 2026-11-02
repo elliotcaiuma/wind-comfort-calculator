@@ -11,18 +11,19 @@ export interface BuildingMesh {
   bbox: BBox;
 }
 
-/** Load a building PLY. `zOffset` (metres, FOAM z) lifts the whole solid —
- *  used for floating cases, where the cached field has the building elevated
- *  off the ground plane but the PLY file is still the base-at-z=0 mesh. The
- *  offset is applied to both the remapped vertices and the returned FOAM bbox
- *  (so solid-masking, the probe target, and slices line up with the field). */
-export async function loadBuildingPly(
-  url: string,
+/** Parse a building PLY from a buffer. `zOffset` (metres, FOAM z) lifts the
+ *  whole solid — used for floating cases, where the cached field has the
+ *  building elevated off the ground plane but the PLY file is still the
+ *  base-at-z=0 mesh. The offset is applied to both the remapped vertices and
+ *  the returned FOAM bbox (so solid-masking, the probe target, and slices line
+ *  up with the field). This is the buffer-based seam the upload path (Phase 3)
+ *  calls with a `File.arrayBuffer()` directly; only the FOAM→three remap + bbox
+ *  + normals run here, so it is node-testable (no fetch, no WebGL). */
+export function parseBuildingPly(
+  arrayBuffer: ArrayBuffer,
   zOffset = 0
-): Promise<BuildingMesh> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`mesh: HTTP ${res.status} for ${url}`);
-  const geo = new PLYLoader().parse(await res.arrayBuffer()) as THREE.BufferGeometry;
+): BuildingMesh {
+  const geo = new PLYLoader().parse(arrayBuffer) as THREE.BufferGeometry;
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
@@ -52,4 +53,16 @@ export async function loadBuildingPly(
       })
     ),
   };
+}
+
+/** Load a building PLY from a URL: `fetch` → {@link parseBuildingPly} — the
+ *  baked-case path in main.ts. The Phase 3 upload path skips the fetch and calls
+ *  `parseBuildingPly` on a `File.arrayBuffer()` directly. */
+export async function loadBuildingPly(
+  url: string,
+  zOffset = 0
+): Promise<BuildingMesh> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`mesh: HTTP ${res.status} for ${url}`);
+  return parseBuildingPly(await res.arrayBuffer(), zOffset);
 }

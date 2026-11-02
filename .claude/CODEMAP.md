@@ -63,7 +63,7 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `legend.ts` | `scaleForMode` pure / DOM colorbar | P / S |
 | `streamlines.ts` | streamline `LineSegments`, per-vertex color baked to bg | S |
 | `slicePlane.ts` | slice mesh, speed or Cp LUT, bbox-transparent | S |
-| `building.ts` | PLY (FOAM) → three mesh | S |
+| `building.ts` | PLY (FOAM) → three mesh; `parseBuildingPly` is a node-tested buffer seam, `loadBuildingPly` the fetch wrapper | S |
 | `probe.ts` | click-to-probe raycast | S |
 | `windIndicator.ts` | wind-direction arrow | S |
 | `axisGizmo.ts` | XYZ triad parented to camera | S |
