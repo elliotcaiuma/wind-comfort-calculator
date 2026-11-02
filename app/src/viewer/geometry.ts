@@ -297,22 +297,19 @@ export function axisSeedPlane(
   return pts;
 }
 
-/** Seed grid on an ARBITRARY plane: `point` + a constant-spacing rectangular
- *  grid along the in-plane basis `u`/`v`, spanning the `region` (ROI)'s
- *  projection onto those axes (project the region's 8 corners onto u/v, take
- *  min/max, relative to `point`'s own projection so the grid is centred on the
- *  anchor). The per-axis count comes from `gridCount`, so the seed density stays
- *  seeds-per-metre exactly like `axisSeedPlane`. Generalizes `axisSeedPlane`'s
- *  region path to a slanted plane; the caller's `inRegion` seed filter + the
- *  integrator's region/domain stops drop any seed that falls outside the
- *  (axis-aligned) ROI in the normal direction. */
-export function planeSeedGrid(
+/** The in-plane extents of a `region` (ROI) box projected onto an arbitrary
+ *  plane's basis `u`/`v`: the [uLo,uHi] × [vLo,vHi] rectangle the plane's
+ *  footprint spans, measured RELATIVE to `point` (so the rectangle is centred
+ *  on the anchor). The extreme u/v of a box under a linear map sit at its 8
+ *  corners, so each corner is projected and the min/max taken. Shared by the
+ *  arbitrary-plane seeder and the drag-handle quad so the seed footprint and the
+ *  drawn plane agree by construction. */
+export function planeExtent(
   point: Vec3,
   u: Vec3,
   v: Vec3,
-  spacing: number,
   region: BBox
-): Vec3[] {
+): { uLo: number; uHi: number; vLo: number; vHi: number } {
   const dot = (a: Vec3, b: Vec3): number => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
   let uLo = Infinity,
     uHi = -Infinity,
@@ -331,6 +328,25 @@ export function planeSeedGrid(
         if (pv < vLo) vLo = pv;
         if (pv > vHi) vHi = pv;
       }
+  return { uLo, uHi, vLo, vHi };
+}
+
+/** Seed grid on an ARBITRARY plane: `point` + a constant-spacing rectangular
+ *  grid along the in-plane basis `u`/`v`, spanning the `region` (ROI)'s
+ *  projection onto those axes (`planeExtent`). The per-axis count comes from
+ *  `gridCount`, so the seed density stays seeds-per-metre exactly like
+ *  `axisSeedPlane`. Generalizes `axisSeedPlane`'s region path to a slanted
+ *  plane; the caller's `inRegion` seed filter + the integrator's region/domain
+ *  stops drop any seed that falls outside the (axis-aligned) ROI in the normal
+ *  direction. */
+export function planeSeedGrid(
+  point: Vec3,
+  u: Vec3,
+  v: Vec3,
+  spacing: number,
+  region: BBox
+): Vec3[] {
+  const { uLo, uHi, vLo, vHi } = planeExtent(point, u, v, region);
   const uPos = gridPositions(uLo, uHi, spacing);
   const vPos = gridPositions(vLo, vHi, spacing);
   const pts: Vec3[] = [];
