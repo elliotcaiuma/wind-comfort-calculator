@@ -131,10 +131,11 @@ export function buildPlaneHandle(opts: {
   // ---- drag interaction (snapshot the grab-time state so main.ts updating the
   // handle mid-drag can't feed back into the math) ----
   let dragMode: "slide" | "rotate" | null = null;
-  let dragNormal = new THREE.Vector3();
-  let dragPoint = new THREE.Vector3();
-  let dragCenter = new THREE.Vector3();
-  let dragFrom = new THREE.Vector3(); // sphere point at grab (rotate)
+  // the grab-time snapshot (never reassigned — mutated in place), so const
+  const dragNormal = new THREE.Vector3();
+  const dragPoint = new THREE.Vector3();
+  const dragCenter = new THREE.Vector3();
+  const dragFrom = new THREE.Vector3(); // sphere point at grab (rotate)
   let dragSlide = 0; // rayPlaneSlide at grab (slide)
 
   const ndc = new THREE.Vector2();
