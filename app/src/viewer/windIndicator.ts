@@ -1,16 +1,18 @@
 // Wind-direction indicator (Phase 1 S6): a freestream arrow upstream of the
 // building pointing along the flow, plus a ground compass ring with 45° ticks
-// and a marker at the current azimuth θ. All pure geometry is in FOAM
+// and a marker at the current azimuth. All pure geometry is in FOAM
 // coordinates (the single source of truth is `geometry.ts`); the three.js
 // builder maps every point through `foamToThree`.
 //
-// Convention (geometry.ts): azimuth θ is the direction the wind blows TOWARD
-// (0° = +x), elevation φ positive up. d(θ,φ) = (cosφ·cosθ, cosφ·sinθ, sinφ).
+// Convention (geometry.ts): azimuth is the direction the wind blows TOWARD
+// (0° = +x), elevation positive up; d = (cos(el)cos(az), cos(el)sin(az), sin(el)).
+// Azimuth/elevation are the WIND frame — distinct from the camera/point polar
+// frame's θ/φ. Full words here, no θ/φ (Phase 1.12 D4: two frames).
 
 import * as THREE from "three";
 import { flowDirection, foamToThree, type Vec3 } from "./geometry";
 
-const ACCENT = 0x2a9df4; // flow accent (arrow + θ marker)
+const ACCENT = 0x2a9df4; // flow accent (arrow + azimuth marker)
 const RING = 0x55677a; // compass ring + ticks
 
 /** Freestream arrow geometry in FOAM coordinates: the base sits `upstreamM`
@@ -53,7 +55,7 @@ export function compassTick(
   ];
 }
 
-/** The current-θ marker position (FOAM, on the ground z=0). */
+/** The current-azimuth marker position (FOAM, on the ground z=0). */
 export function azimuthMarker(
   azDeg: number,
   center: Vec3,
@@ -87,7 +89,7 @@ export interface WindIndicatorOpts {
 /** Build the indicator as a THREE.Group. `center` is the building's bbox
  *  center (FOAM); the arrow sits at that height, the compass ring on the
  *  ground (z=0) under the building's x/y center. Repositions purely from
- *  the case's az/el — static per case in Phase 1 (live controls = Phase 3). */
+ *  the case's azimuth/elevation — static per case in Phase 1 (live controls = Phase 3). */
 export function buildWindIndicator(
   azDeg: number,
   elDeg: number,
@@ -129,7 +131,7 @@ export function buildWindIndicator(
   const tickGeo = new THREE.BufferGeometry().setFromPoints(tickPts);
   group.add(new THREE.LineSegments(tickGeo, new THREE.LineBasicMaterial({ color: RING })));
 
-  // current-θ marker: an accent tick (extended past the ring) + a dot
+  // current-azimuth marker: an accent tick (extended past the ring) + a dot
   const mk = azimuthMarker(azDeg, ringCenter, rOut);
   const mkInner = azimuthMarker(azDeg, ringCenter, rIn);
   const mkTick = new THREE.BufferGeometry().setFromPoints([t3(mkInner), t3(mk)]);

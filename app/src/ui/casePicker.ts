@@ -16,7 +16,10 @@ export interface LoadedCase {
 
 export function caseLabel(c: CaseEntry): string {
   const mode = caseMode(c) === "float" ? ` (float h=${c.floatHeight})` : "";
-  return `${c.building} ${c.facade} — ${c.speed} m/s — az ${c.az}° el ${c.el}°${mode}`;
+  // wind direction in FULL words (azimuth / elevation) — the D4 coordinate
+  // unification. The data-layer c.az/c.el fields + the cache-key "az=;el="
+  // attribute are unchanged (hash + sidecar contract); only the display changes.
+  return `${c.building} ${c.facade} — ${c.speed} m/s — azimuth ${c.az}° · elevation ${c.el}°${mode}`;
 }
 
 export async function loadManifest(

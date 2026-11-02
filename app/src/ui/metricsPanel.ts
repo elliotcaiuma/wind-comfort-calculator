@@ -91,8 +91,8 @@ export function computeMetrics(
         { label: "Aref", value: `${f.Aref_m2.toFixed(0)} m²` },
         { label: "U∞", value: `${f.U_inf_mps.toFixed(1)} m/s` },
         { label: "Re", value: `${fmtRe(re)} (${flowRegime(re)})` },
-        { label: "az", value: `${entry.az}°` },
-        { label: "el", value: `${entry.el}°` },
+        { label: "azimuth", value: `${entry.az}°` },
+        { label: "elevation", value: `${entry.el}°` },
       ],
     });
 
