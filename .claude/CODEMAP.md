@@ -36,6 +36,7 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `npz.ts` | `.npz` (float32) loader via `fflate` | P |
 | `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName`/`uploadName` (pure; the P3.3 IndexedDB store persists it) | P |
 | `objectStore.ts` | IndexedDB persistence for uploads — `add · list · get · rename · remove` (browser API, fact-checked) | S |
+| `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`domainBox`/`presetDomainSide`); wind reuses `flowDirection`. The S2 `bakeConfigStore` (IndexedDB) persists a config per `objectId` | P |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
 
