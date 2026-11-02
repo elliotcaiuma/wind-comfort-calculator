@@ -1,0 +1,126 @@
+# Code map — where things live
+
+A fast orientation for `app/` (the three.js viewer). Read this before opening
+source files; it tells you which module does what and **whether you can unit-test
+it or must fact-check it in the browser**. The full pipeline, the cache-key
+recipe, and the house loop live in `CLAUDE.md` / `README.md` — this file is the
+module map + change guide; its "Contracts" section flags the invariants easiest
+to break silently (one-line pointers, not a restatement of those recipes).
+
+## The one convention that decides how you work
+
+Every module is either **pure** (no `three.js`, no DOM — runs under vitest's node
+env, so **TDD against it**) or **scene** (touches `three.js` or the DOM — **fact-check
+on :5174**). The split is deliberate and is the reason the viewer is testable at all:
+complex math lives in pure modules, and the thin three.js/DOM layer only assembles
+their output. A module marked `P` below is a seam you can develop and test in
+isolation; a module marked `S` you verify by driving the browser. Where a module has
+both, the pure half is named — test that, fact-check the rest.
+
+If you need a function to run headlessly, **split the math out** of the three.js
+code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
+`forceArrows`, `pointSample`, and `metricsPanel.computeMetrics` are already shaped.
+
+## The map
+
+`data/` — model + math, all pure. No three.js, no DOM.
+
+| module | role | kind |
+|---|---|---|
+| `cachekey.ts` | 16-hex-char case key — **must byte-match** `scripts/convert_building_cfd.py` | P |
+| `cases.ts` | `CaseEntry` / `GridInfo` / `ForcesInfo` model + manifest & sidecar parsing | P |
+| `metrics.ts` | Lawson comfort, facade Cp, percentile (port of RTWT `wind_metrics.py`) | P |
+| `npz.ts` | `.npz` (float32) loader via `fflate` | P |
+
+`ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
+
+| module | role | kind |
+|---|---|---|
+| `casePicker.ts` | fetch manifest, list cases, load NPZ + mesh | S |
+| `controls.ts` | top bar: case picker + the Display ▾ menu (largest file, ~645 lines) | S |
+| `displayConfig.ts` | which scene overlays are visible | P |
+| `flowConfig.ts` | flow mode / density / vector size + plane-region mapping | P |
+| `flowPlane.ts` | **single source of truth** for "which plane/region" — read by seeder *and* quiver | P |
+| `editableValue.ts` | double-click-to-edit number readout, shared by every slider | S |
+| `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
+| `pointInspector.ts` | "read U, p, Cp at a point" block | S |
+| `roiControls.ts` | six Region-of-interest sliders → one `BBox` | S |
+
+`viewer/` — rendering. three.js, with the geometry/color math kept pure.
+
+| module | role | kind |
+|---|---|---|
+| `geometry.ts` | **the geometry seam**: `foamToThree`/`threeToFoam`, trilinear sample, RK2 streamline step (~434 lines) | P |
+| `color.ts` | speed + RdBu LUTs, scene bg | P |
+| `colorScale.ts` | colorbar gradient + ticks | P |
+| `flowEmphasis.ts` | per-point draw weight (fades freestream, stands out near the building) | P |
+| `cameraSpherical.ts` | camera → physics-frame angle/coord readout | P |
+| `cameraView.ts` | "back to default" framing math (target + distance) | P |
+| `pointSample.ts` | user point (Cartesian or r,θ,φ) → FOAM → sample U/p | P |
+| `slice.ts` | `SliceGrid` model + `sliceNodeCoord` | P |
+| `forceArrows.ts` | `spec`/`length` pure / three.js arrow builder | P / S |
+| `vectors.ts` | `quiverSamples` pure / three.js quiver | P / S |
+| `legend.ts` | `scaleForMode` pure / DOM colorbar | P / S |
+| `streamlines.ts` | streamline `LineSegments`, per-vertex color baked to bg | S |
+| `slicePlane.ts` | slice mesh, speed or Cp LUT, bbox-transparent | S |
+| `building.ts` | PLY (FOAM) → three mesh | S |
+| `probe.ts` | click-to-probe raycast | S |
+| `windIndicator.ts` | wind-direction arrow | S |
+| `axisGizmo.ts` | XYZ triad parented to camera | S |
+| `scene.ts` | renderer / camera / OrbitControls / ground | S |
+
+`main.ts` (~622 lines) — **the composition root**. It wires data → ui → viewer and
+applies control events to the scene. When "which module actually applies my new
+setting" is unclear, the answer is almost always here.
+
+Tests mirror modules: `app/tests/<name>.test.ts`. `factcheck-*.test.ts` run a real
+staged case and are skipped when `app/public/cache` isn't staged.
+
+## Seams — jump straight to the logic
+
+- **Physics numbers (Lawson, Cp, percentile)** → `data/metrics.ts`. What a case
+  carries → `data/cases.ts`.
+- **Why is this case named that / does the key match the pipeline?** →
+  `data/cachekey.ts` (byte-match with `scripts/convert_building_cfd.py`; golden
+  vectors in `tests/python/test_convert.py`).
+- **FOAM ↔ three.js coordinates, field sampling, streamline stepping** →
+  `viewer/geometry.ts`.
+- **Which plane/region do streamlines and vectors both draw?** → `ui/flowPlane.ts`.
+- **Why is the freestream faded and the near-building flow emphasized?** →
+  `viewer/flowEmphasis.ts`.
+- **How is a slider's number formatted / edited?** → `ui/editableValue.ts`.
+
+## Contracts (silent-to-break, expensive to rediscover)
+
+- **Cache key byte-match.** `data/cachekey.ts` and `scripts/convert_building_cfd.py`
+  must emit the same 16-hex key. Golden vectors live in *both* test suites — change
+  one, change both.
+- **The manifest is pipeline-owned.** `app/public/cache/manifest.json` is written only
+  by `scripts/stage_public.py`; never hand-edit. Per-entry optional blocks (`forces`,
+  `mesh_quality`, `solver`) mean the viewer **omits a section when the block is
+  absent** — never render blanks (the honest-claims rule).
+- **One coordinate truth.** FOAM (z-up) is the user-facing frame; three.js is y-up.
+  Cross only via `foamToThree`/`threeToFoam` in `viewer/geometry.ts`. Don't add a third
+  transform.
+- **The UI is one family.** Every control comes from the primitives in
+  `UI-GUIDE.md`; don't invent a new shape.
+- **Pure modules stay three.js/DOM-free.** That is what lets them run headlessly.
+
+## Change guide
+
+- **New viewer overlay** → state in `ui/displayConfig.ts` (P, tested) · menu entry in
+  `ui/controls.ts` · the object in `viewer/*.ts` · applied in `main.ts`.
+- **New metric row or section** → compute in `data/metrics.ts` (P) · format in
+  `ui/metricsPanel.ts` (P) · it appears once the manifest block exists.
+- **New pipeline output block** → write it in `scripts/stage_public.py` (or a
+  `postprocess_*.py`) · type it in `data/cases.ts` · render it in `ui/metricsPanel.ts`.
+- **Change a cache field** → `data/cachekey.ts` **and** `scripts/convert_building_cfd.py`
+  **and** both golden-vector test files.
+- **Restyle any control** → read `UI-GUIDE.md` first.
+
+## Verifying
+
+The per-stage loop (implement → fact-check on **:5174**, never 5173 → code-review →
+commit + push) is in `CLAUDE.md`. On this Windows host, type-check with
+`node ../node_modules/typescript/lib/tsc.js --noEmit` from `app/` (bare `npx tsc`
+hits EPERM on the workspace symlink).

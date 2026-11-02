@@ -585,7 +585,7 @@ async function main(): Promise<void> {
 
       // metrics panel: forces + Lawson badge + facade Cp + convergence
       if (metricsEl) {
-        const ped = pedestrianZoneStats(npz.mag, x, y, z, entry.grid);
+        const ped = pedestrianZoneStats(npz.mag, x, y, z);
         const bBbox: [[number, number], [number, number], [number, number]] = [
           [b.bbox.min[0]!, b.bbox.max[0]!],
           [b.bbox.min[1]!, b.bbox.max[1]!],

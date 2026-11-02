@@ -61,7 +61,7 @@ export function buildSlicePlane(s: SliceGrid, opts: SlicePlaneOpts): THREE.Mesh 
     !!bb &&
     p[0]! > bb.min[0]! && p[0]! < bb.max[0]! &&
     p[1]! > bb.min[1]! && p[1]! < bb.max[1]! &&
-    p[2]! > bb.min[2]! && p[2]! < bb.max[2]!!;
+    p[2]! > bb.min[2]! && p[2]! < bb.max[2]!;
 
   for (let ib = 0; ib < height; ib++) {
     for (let ia = 0; ia < width; ia++) {

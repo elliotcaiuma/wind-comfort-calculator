@@ -90,8 +90,7 @@ export function pedestrianZoneStats(
   mag: Float32Array,
   x: Float32Array,
   y: Float32Array,
-  z: Float32Array,
-  grid: GridInfo
+  z: Float32Array
 ): PedestrianStats {
   const vals: number[] = [];
   for (let i = 0; i < mag.length; i++) {

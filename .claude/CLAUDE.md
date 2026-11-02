@@ -47,6 +47,13 @@ convert (port of convert_building_cfd.py) → data/building_cache/<sha256>.npz +
 view: streamlines colored by |U|, rotate/zoom + Lawson category / Cp readout
 ```
 
+## Where is X? (code map)
+
+For "where does this module live / can I unit-test it, or must I fact-check it?"
+lookups, read **`.claude/CODEMAP.md`** — the per-file map of `app/src` split into
+**pure (node-testable seams)** vs **scene (fact-check on :5174)**, plus the change
+guide. It does not repeat the pipeline, cache-key recipe, or house loop above.
+
 ## Agent workflows (skills)
 
 Two skill packs drive the per-stage loop. Invoke via the `Skill` tool or the matching slash command.

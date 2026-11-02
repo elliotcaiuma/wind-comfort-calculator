@@ -152,6 +152,113 @@ def test_stage_public_malformed_wind_direction_degrades_to_zero(
     assert c["el"] == 0.0
 
 
+TEMPLATE_DIR = REPO / "data" / "case_template"
+
+
+def test_solver_info_parses_repo_template():
+    # the block the viewer's Solver section renders must describe the real
+    # template the pre-baked matrix was solved with
+    info = sp.solver_info(TEMPLATE_DIR)
+    assert info is not None
+    assert info["application"] == "simpleFoam"
+    assert info["model"] == "kOmegaSST"
+    assert info["turbulence"] == "RAS"
+    solvers = {g["equations"]: g for g in info["solvers"]}
+    assert solvers["p"]["solver"] == "GAMG"
+    assert solvers["p"]["tolerance"] == 1e-6
+    assert solvers["p"]["relTol"] == 0.1
+    assert solvers["U|k|omega|nut"]["solver"] == "PBiCGStab"
+    assert solvers["U|k|omega|nut"]["tolerance"] == 1e-6
+    assert solvers["U|k|omega|nut"]["relTol"] == 0.3
+    # the `*Final` corrector groups (relTol 0) are not the run tolerances —
+    # they must not leak into the readout
+    assert all(not g["equations"].endswith("Final") for g in info["solvers"])
+
+
+def test_solver_info_degrades_to_none_on_missing_template(tmp_path):
+    assert sp.solver_info(tmp_path) is None  # no files at all
+    # a template missing just the model file still must not assert a model
+    partial = tmp_path / "partial"
+    (partial / "system").mkdir(parents=True)
+    (partial / "system" / "controlDict").write_text("application simpleFoam;\n")
+    assert sp.solver_info(partial) is None
+
+
+def test_solver_info_skips_commented_lines(tmp_path):
+    # `// tolerance 1e-3;` is a comment, not a setting — the live value wins
+    (tmp_path / "system").mkdir(parents=True)
+    (tmp_path / "system" / "controlDict").write_text("application  simpleFoam ;\n")
+    (tmp_path / "system" / "fvSolution").write_text(
+        "solvers\n{\n"
+        "    p\n    {\n"
+        "        solver       GAMG;\n"
+        "        // tolerance 1e-3;\n"
+        "        tolerance    1e-6;\n"
+        "        relTol       0.1;\n"
+        "    }\n"
+        "}\n"
+    )
+    (tmp_path / "constant").mkdir()
+    (tmp_path / "constant" / "turbulenceProperties").write_text(
+        "simulationType  RAS;\nRAS\n{\n    RASModel  kEpsilon;\n}\n"
+    )
+    info = sp.solver_info(tmp_path)
+    assert info["application"] == "simpleFoam"
+    assert info["model"] == "kEpsilon"
+    assert info["solvers"][0]["tolerance"] == 1e-6
+
+
+def test_solver_info_omits_turbulence_when_absent(tmp_path):
+    # no `simulationType` line -> the key is OMITTED (not null), matching the
+    # "absent means not present" convention of the other manifest blocks.
+    (tmp_path / "system").mkdir(parents=True)
+    (tmp_path / "system" / "controlDict").write_text("application  simpleFoam ;\n")
+    (tmp_path / "system" / "fvSolution").write_text(
+        "solvers\n{\n    p\n    {\n        tolerance    1e-6;\n    }\n}\n"
+    )
+    (tmp_path / "constant").mkdir()
+    (tmp_path / "constant" / "turbulenceProperties").write_text(
+        "RAS\n{\n    RASModel  kOmegaSST;\n}\n"
+    )
+    info = sp.solver_info(tmp_path)
+    assert info["application"] == "simpleFoam"
+    assert info["model"] == "kOmegaSST"
+    assert "turbulence" not in info
+
+
+def test_stage_public_carries_solver_block(cache_dir, _mesh_dir, tmp_path):
+    out = tmp_path / "public"
+    assert sp.main([
+        "--cache-dir", str(cache_dir),
+        "--mesh-dir", str(_mesh_dir),
+        "--out", str(out),
+        "--template-dir", str(TEMPLATE_DIR),
+    ]) == 0
+    man = json.loads((out / "cache" / "manifest.json").read_text())
+    # every entry gets the (shared) template-derived solver block
+    assert len(man["cases"]) == 2
+    for c in man["cases"]:
+        assert c["solver"]["application"] == "simpleFoam"
+        assert c["solver"]["model"] == "kOmegaSST"
+
+
+def test_stage_public_without_template_dir_has_no_solver_block(
+    cache_dir, _mesh_dir, tmp_path
+):
+    # a missing/unparseable template degrades: no solver key, no crash
+    out = tmp_path / "public"
+    assert sp.main([
+        "--cache-dir", str(cache_dir),
+        "--mesh-dir", str(_mesh_dir),
+        "--out", str(out),
+        "--template-dir", str(tmp_path / "no_such_template"),
+    ]) == 0
+    man = json.loads((out / "cache" / "manifest.json").read_text())
+    assert len(man["cases"]) == 2
+    for c in man["cases"]:
+        assert "solver" not in c
+
+
 def test_stage_public_carries_mesh_quality(cache_dir, _mesh_dir, tmp_path):
     # a sidecar's mesh_quality block must be carried into the manifest entry
     key = conv.cache_key({

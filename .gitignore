@@ -15,6 +15,9 @@ data/prebake_state.json
 build-verify.log
 *.log
 
+# Agent tooling artifacts (browse reports, etc.)
+.gstack/
+
 # Python
 __pycache__/
 *.pyc

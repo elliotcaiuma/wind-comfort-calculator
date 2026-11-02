@@ -8,11 +8,13 @@ and forces blocks. Re-running is idempotent: staged files are replaced.
 
 Usage:
     python3 scripts/stage_public.py [--cache-dir DIR] [--mesh-dir DIR] [--out DIR]
+                                    [--template-dir DIR]
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -59,6 +61,95 @@ def entry_from_sidecar(path: Path) -> dict:
     return entry
 
 
+# ---------------------------------------------------------------------------
+# Solver block: derive what the pre-baked cases were actually solved with from
+# data/case_template/ (the single template every bake is generated from). It is
+# computed once and stamped per-entry into the manifest, so the block can later
+# be overridden per case. Best-effort: a missing template or unparseable model
+# degrades to no block rather than asserting a setting we didn't read.
+# ---------------------------------------------------------------------------
+
+
+def _strip_comments(text: str) -> str:
+    # OpenFOAM line comments start with //; none of the values we parse
+    # contain //, so a per-line cut is safe for these controlled files.
+    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+
+
+def _foam_value(text: str, key: str) -> str | None:
+    """First `<key>  <value> ;` in an OpenFOAM dict (whitespace-tolerant)."""
+    m = re.search(rf"^\s*{re.escape(key)}\s+([^\s;/][^;\n]*?)\s*;\s*$", text, re.M)
+    return m.group(1).strip() if m else None
+
+
+def _body_from_brace(text: str, brace_idx: int) -> str | None:
+    """Text inside the braces opened at `brace_idx`, by counting, or None."""
+    depth, i = 1, brace_idx + 1
+    while i < len(text) and depth:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+        i += 1
+    return text[brace_idx + 1 : i - 1] if depth == 0 else None
+
+
+def _balanced_block(text: str, opener: str, start: int = 0) -> str | None:
+    """Body of `opener { ... }` (searching from `start`), or None."""
+    m = re.search(re.escape(opener) + r"\s*\{", text, start)
+    return _body_from_brace(text, m.end() - 1) if m else None
+
+
+def _solver_groups(fv_solution: str) -> list[dict]:
+    """The solvers{} sub-dicts (equation name -> solver/tolerance/relTol).
+    The `*Final` corrector groups run at relTol 0 by design and are not the
+    run tolerances, so they are excluded from the readout."""
+    body = _balanced_block(_strip_comments(fv_solution), "solvers")
+    groups = []
+    if not body:
+        return groups
+    for gm in re.finditer(r'(?:"([^"]+)"|([A-Za-z0-9_]+))\s*\{', body):
+        name = gm.group(1) or gm.group(2)
+        # quoted names are OpenFOAM regex forms — strip the wrapper parens so
+        # the manifest carries the plain equation set (U|k|omega|nut)
+        if name.startswith("(") and name.endswith(")"):
+            name = name[1:-1]
+        if name.endswith("Final"):
+            continue
+        gbody = _body_from_brace(body, body.index("{", gm.start())) or ""
+        g = {"equations": name}
+        for k in ("solver", "tolerance", "relTol"):
+            v = _foam_value(gbody, k)
+            if v is not None:
+                g[k] = float(v) if k != "solver" else v
+        groups.append(g)
+    return groups
+
+
+def solver_info(template_dir: Path) -> dict | None:
+    """Solver/model/tolerance block for the manifest, from the case template.
+    Returns None when the template (or the application/model line) can't be
+    read — the viewer omits the Solver section rather than show blanks."""
+    sys_dir = template_dir / "system"
+    const_dir = template_dir / "constant"
+    ctrl = sys_dir / "controlDict"
+    fv = sys_dir / "fvSolution"
+    turb = const_dir / "turbulenceProperties"
+    if not (ctrl.is_file() and fv.is_file() and turb.is_file()):
+        return None
+    application = _foam_value(_strip_comments(ctrl.read_text()), "application")
+    turb_text = _strip_comments(turb.read_text())
+    model = _foam_value(_balanced_block(turb_text, "RAS") or "", "RASModel")
+    if not application or not model:
+        return None
+    info = {"application": application, "model": model}
+    turbulence = _foam_value(turb_text, "simulationType")
+    if turbulence is not None:
+        info["turbulence"] = turbulence
+    info["solvers"] = _solver_groups(fv.read_text())
+    return info
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Stage cache + meshes into app/public (+ manifest.json)"
@@ -66,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cache-dir", default=str(REPO / "data/building_cache"))
     ap.add_argument("--mesh-dir", default=str(REPO / "data/building_meshes"))
     ap.add_argument("--out", default=str(REPO / "app/public"))
+    ap.add_argument(
+        "--template-dir",
+        default=str(REPO / "data/case_template"),
+        help="case template the bakes were generated from (solver block source)",
+    )
     args = ap.parse_args(argv)
 
     cache_src, mesh_src, out = (
@@ -83,6 +179,10 @@ def main(argv: list[str] | None = None) -> int:
     for f in list(mesh_dst.glob("*.ply")):
         f.unlink()
 
+    # Solver block (per entry — see solver_info): derived once from the
+    # template the bakes were generated from; None when it can't be read.
+    solver = solver_info(Path(args.template_dir))
+
     cases = []
     for jf in sorted(cache_src.glob("*.json")):
         if jf.name == "manifest.json":
@@ -91,7 +191,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"skip {jf.name}: no matching .npz", file=sys.stderr)
             continue
         shutil.copy2(jf, cache_dst / jf.name)
-        cases.append(entry_from_sidecar(jf))
+        entry = entry_from_sidecar(jf)
+        if solver is not None:
+            entry["solver"] = solver
+        cases.append(entry)
     for nf in sorted(cache_src.glob("*.npz")):
         if (cache_src / f"{nf.stem}.json").exists():
             shutil.copy2(nf, cache_dst / nf.name)

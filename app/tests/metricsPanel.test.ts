@@ -5,8 +5,11 @@ import { describe, expect, it } from "vitest";
 import {
   computeMetrics,
   flowRegime,
+  fmtTol,
   gridExtent,
   reynolds,
+  solverEquationsLabel,
+  solverModelLabel,
   type MetricSection,
 } from "../src/ui/metricsPanel";
 import type { CaseEntry } from "../src/data/cases";
@@ -209,6 +212,89 @@ describe("computeMetrics: no mesh block -> no mesh rows", () => {
     // the non-mesh rows are still there
     expect(labels.has("Domain")).toBe(true);
     expect(labels.has("Cp max")).toBe(true);
+  });
+});
+
+// The solver block as scripts/stage_public.py derives it from
+// data/case_template/ (the pre-baked matrix's actual settings).
+const SOLVER = {
+  application: "simpleFoam",
+  model: "kOmegaSST",
+  turbulence: "RAS",
+  solvers: [
+    { equations: "p", solver: "GAMG", tolerance: 1e-6, relTol: 0.1 },
+    { equations: "U|k|omega|nut", solver: "PBiCGStab", tolerance: 1e-6, relTol: 0.3 },
+  ],
+};
+
+describe("computeMetrics: solver block (from the case template)", () => {
+  const m = byLabel(computeMetrics({ ...entry, solver: SOLVER }, ped, cp).sections);
+  it("shows model, application, linear solver and tolerances", () => {
+    expect(m("model")).toBe("k-ω SST (RAS)");
+    expect(m("solver")).toBe("simpleFoam");
+    // the linear solvers differ per group -> one labelled value per group
+    expect(m("linear solver")).toBe("GAMG (p) · PBiCGStab (U, k, ω, νt)");
+    // every group shares the absolute tolerance -> one bare value
+    expect(m("abs tol")).toBe("1e-6");
+    // the relative tolerances differ -> one labelled value per group
+    expect(m("rel tol")).toBe("0.1 (p) · 0.3 (U, k, ω, νt)");
+  });
+  it("lands in its own section, after Mesh quality", () => {
+    const sections = computeMetrics(
+      { ...entry, solver: SOLVER, mesh_quality: MESH_QUALITY },
+      ped,
+      cp
+    ).sections;
+    const ids = sections.map((s) => s.id);
+    expect(ids.at(-1)).toBe("solver");
+    expect(ids[ids.indexOf("solver") - 1]).toBe("mesh");
+    const rows = sections.find((s) => s.id === "solver")?.rows.map((r) => r.label);
+    expect(rows).toEqual(["model", "solver", "linear solver", "abs tol", "rel tol"]);
+  });
+  it("degrades to model + application only when no solvers were parsed", () => {
+    const m = byLabel(
+      computeMetrics({ ...entry, solver: { ...SOLVER, solvers: [] } }, ped, cp).sections
+    );
+    expect(m("model")).toBe("k-ω SST (RAS)");
+    expect(m("solver")).toBe("simpleFoam");
+    expect(m("linear solver")).toBeUndefined();
+    expect(m("abs tol")).toBeUndefined();
+    expect(m("rel tol")).toBeUndefined();
+  });
+});
+
+describe("computeMetrics: no solver block -> no solver rows", () => {
+  const labels = new Set(
+    computeMetrics(entry, ped, cp).sections.flatMap((s) => s.rows.map((r) => r.label))
+  );
+  it("omits the solver rows when the block is absent", () => {
+    expect(labels.has("model")).toBe(false);
+    expect(labels.has("solver")).toBe(false);
+    expect(labels.has("linear solver")).toBe(false);
+    expect(labels.has("abs tol")).toBe(false);
+    expect(labels.has("rel tol")).toBe(false);
+    // the non-solver rows are still there
+    expect(labels.has("Domain")).toBe(true);
+  });
+});
+
+describe("solverModelLabel / solverEquationsLabel / fmtTol (pure helpers)", () => {
+  it("maps OpenFOAM RAS model ids to display names; unknown ids pass through", () => {
+    expect(solverModelLabel("kOmegaSST")).toBe("k-ω SST");
+    expect(solverModelLabel("kEpsilon")).toBe("k-ε");
+    expect(solverModelLabel("SpalartAllmaras")).toBe("Spalart-Allmaras");
+    expect(solverModelLabel("Mymodel2027")).toBe("Mymodel2027");
+  });
+  it("labels equation sets with the Greek forms (omega -> ω, nut -> νt)", () => {
+    expect(solverEquationsLabel("U|k|omega|nut")).toBe("U, k, ω, νt");
+    expect(solverEquationsLabel("p")).toBe("p");
+  });
+  it("formats tolerances without float noise", () => {
+    expect(fmtTol(1e-6)).toBe("1e-6");
+    expect(fmtTol(1e-7)).toBe("1e-7");
+    expect(fmtTol(1.5e-5)).toBe("1.5e-5");
+    expect(fmtTol(0.1)).toBe("0.1");
+    expect(fmtTol(0.3)).toBe("0.3");
   });
 });
 

@@ -57,7 +57,7 @@ export function sampleBounds(origin: Vec3, spacing: Vec3, dims: [number, number,
  *  sampleable box (the half-voxel band around the center grid is clamped to
  *  the nearest center). Exact for plane (multilinear) fields. */
 export function sampleField(f: UniformField, p: Vec3): number[] | null {
-  const [nx, ny, nz] = f.dims;
+  const [nx, ny] = f.dims;
   const i0: number[] = [];
   const i1: number[] = [];
   const w: number[] = [];

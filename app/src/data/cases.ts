@@ -90,6 +90,35 @@ export interface MeshQuality {
   mesh_ok?: boolean;
 }
 
+/** Solver/model settings the case was solved with. Derived by
+ *  scripts/stage_public.py from `data/case_template/` (the single template
+ *  every bake is generated from) — computed once, then stamped per-entry into
+ *  the manifest so the block can later be overridden per case. Absent on
+ *  manifests staged before the block existed — the metrics panel omits the
+ *  section. */
+export interface SolverTolerance {
+  /** Equation set as solved (e.g. "p", "U|k|omega|nut"). */
+  equations: string;
+  /** Linear solver (e.g. "GAMG", "PBiCGStab"). */
+  solver?: string;
+  /** Absolute residual tolerance (OpenFOAM `tolerance`). */
+  tolerance?: number;
+  /** Relative residual tolerance (OpenFOAM `relTol`). */
+  relTol?: number;
+}
+
+export interface SolverInfo {
+  /** Solver application (e.g. "simpleFoam"). */
+  application: string;
+  /** Turbulence model id (e.g. "kOmegaSST"). */
+  model: string;
+  /** "RAS" | "LES" | "laminar" (turbulenceProperties simulationType). */
+  turbulence?: string;
+  /** Per-equation-group solver settings; the `*Final` corrector groups
+   *  (relTol 0) are deliberately not in the block. */
+  solvers?: SolverTolerance[];
+}
+
 export interface CaseEntry {
   key: string;
   building: string;
@@ -101,6 +130,8 @@ export interface CaseEntry {
   forces?: ForcesInfo;
   /** checkMesh quality of the snappyHexMesh the solve ran on. */
   mesh_quality?: MeshQuality;
+  /** Solver/model/tolerances of the bake (template-derived, see above). */
+  solver?: SolverInfo;
   /** Building base height above the ground plane, m. Present (> 0) only for
    *  floating cases; the mesh is lifted by this in three coords to match the
    *  field, and the cache key is distinct from the on-ground counterpart. */

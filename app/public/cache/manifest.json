@@ -125,6 +125,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -252,6 +271,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -379,6 +417,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -506,6 +563,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -633,6 +709,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -760,6 +855,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -887,6 +1001,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1014,6 +1147,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1141,6 +1293,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1268,6 +1439,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1395,6 +1585,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1522,6 +1731,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1649,6 +1877,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1776,6 +2023,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -1905,6 +2171,25 @@
         "avg_non_orthogonality": 4.5529,
         "max_skewness": 0.468106,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2035,6 +2320,25 @@
         "avg_non_orthogonality": 5.70626,
         "max_skewness": 0.705893,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2162,6 +2466,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2289,6 +2612,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2416,6 +2758,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2543,6 +2904,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2670,6 +3050,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2797,6 +3196,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -2924,6 +3342,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -3051,6 +3488,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     },
     {
@@ -3178,6 +3634,25 @@
         "avg_non_orthogonality": 4.76283,
         "max_skewness": 0.468267,
         "mesh_ok": true
+      },
+      "solver": {
+        "application": "simpleFoam",
+        "model": "kOmegaSST",
+        "turbulence": "RAS",
+        "solvers": [
+          {
+            "equations": "p",
+            "solver": "GAMG",
+            "tolerance": 1e-06,
+            "relTol": 0.1
+          },
+          {
+            "equations": "U|k|omega|nut",
+            "solver": "PBiCGStab",
+            "tolerance": 1e-06,
+            "relTol": 0.3
+          }
+        ]
       }
     }
   ]

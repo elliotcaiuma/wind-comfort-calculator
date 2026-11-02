@@ -40,7 +40,7 @@ describe.skipIf(!staged)(`S7 metrics panel on real case ${CASE}`, () => {
       new Uint8Array(readFileSync(path.join(PUB, `${CASE}.npz`)))
     );
     const { x, y, z } = gridCoordArrays(entry!.grid);
-    const ped = pedestrianZoneStats(npz.mag, x, y, z, entry!.grid);
+    const ped = pedestrianZoneStats(npz.mag, x, y, z);
     const bBbox: [[number, number], [number, number], [number, number]] = [
       [-15, 15],
       [-10, 10],

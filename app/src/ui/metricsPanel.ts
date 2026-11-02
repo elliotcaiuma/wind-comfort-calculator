@@ -3,7 +3,11 @@
 // case sidecar to 3 decimals); `renderMetricsPanel` is the thin DOM assembly
 // and is only called from the browser entry point.
 
-import type { CaseEntry, GridInfo } from "../data/cases";
+import type {
+  CaseEntry,
+  GridInfo,
+  SolverTolerance,
+} from "../data/cases";
 import type { CpStats, LawsonCategory, PedestrianStats } from "../data/metrics";
 
 export interface MetricRow {
@@ -12,7 +16,14 @@ export interface MetricRow {
 }
 /** A collapsible group of metric rows (Phase 1.6 F.3). */
 export interface MetricSection {
-  id: "forces" | "flow" | "convergence" | "pressure" | "mesh" | "domain";
+  id:
+    | "forces"
+    | "flow"
+    | "convergence"
+    | "pressure"
+    | "mesh"
+    | "domain"
+    | "solver";
   title: string;
   rows: MetricRow[];
 }
@@ -55,6 +66,35 @@ export function gridExtent(g: GridInfo): [number, number, number] {
 /** Compact Re formatting: 3.3e7 for 3.3e7, plain integer below 1e6. */
 const fmtRe = (re: number): string =>
   re >= 1e6 ? re.toExponential(1).replace("e+", "e") : re.toFixed(0);
+
+/** OpenFOAM RAS model id → display name; unknown ids pass through raw
+ *  (never invent a name for a model we don't recognise). */
+export function solverModelLabel(model: string): string {
+  switch (model) {
+    case "kOmegaSST":
+      return "k-ω SST";
+    case "kEpsilon":
+      return "k-ε";
+    case "SpalartAllmaras":
+      return "Spalart-Allmaras";
+    default:
+      return model;
+  }
+}
+
+/** OpenFOAM equation-set name → compact label: "U|k|omega|nut" → "U, k, ω, νt". */
+export function solverEquationsLabel(equations: string): string {
+  return equations
+    .split("|")
+    .map((e) => (e === "omega" ? "ω" : e === "nut" ? "νt" : e))
+    .join(", ");
+}
+
+/** Tolerance formatting without float noise: 1e-6 → "1e-6", 0.1 → "0.1". */
+export function fmtTol(n: number): string {
+  if (n >= 1e-3) return String(n);
+  return n.toExponential().replace(/\.?0+e/, "e");
+}
 
 export function computeMetrics(
   entry: CaseEntry,
@@ -164,6 +204,47 @@ export function computeMetrics(
       value: mq.mesh_ok === false ? "broken" : mq.mesh_ok === true ? "OK" : "n/a",
     });
     sections.push({ id: "mesh", title: "Mesh quality", rows: mesh });
+  }
+
+  // Solver (from the template-derived block): what the solve was actually run
+  // with. Absent on cases staged before the solver block existed — omit the
+  // section rather than show blanks, mirroring the mesh-quality treatment.
+  const sv = entry.solver;
+  if (sv) {
+    const model = solverModelLabel(sv.model);
+    const solver: MetricRow[] = [
+      { label: "model", value: sv.turbulence ? `${model} (${sv.turbulence})` : model },
+      { label: "solver", value: sv.application },
+    ];
+    const groups = sv.solvers ?? [];
+    // One row summarising a per-group attribute: a bare value when every group
+    // shares it, else one labelled value per group ("0.1 (p) · 0.3 (U, k, ω,
+    // νt)"). null when no group carries the attribute.
+    const groupRow = (
+      pick: (g: SolverTolerance) => string | undefined
+    ): string | null => {
+      const vals = groups.map(pick).filter((v): v is string => v != null);
+      if (vals.length === 0) return null;
+      if (vals.every((v) => v === vals[0])) return vals[0]!;
+      return groups
+        .map((g) =>
+          pick(g) != null ? `${pick(g)} (${solverEquationsLabel(g.equations)})` : null
+        )
+        .filter((s): s is string => s != null)
+        .join(" · ");
+    };
+    const tol = (pick: (g: SolverTolerance) => number | undefined) =>
+      groupRow((g) => {
+        const v = pick(g);
+        return v != null ? fmtTol(v) : undefined;
+      });
+    const lin = groupRow((g) => g.solver);
+    const abs = tol((g) => g.tolerance);
+    const rel = tol((g) => g.relTol);
+    if (lin != null) solver.push({ label: "linear solver", value: lin });
+    if (abs != null) solver.push({ label: "abs tol", value: abs });
+    if (rel != null) solver.push({ label: "rel tol", value: rel });
+    sections.push({ id: "solver", title: "Solver", rows: solver });
   }
 
   const badge = {

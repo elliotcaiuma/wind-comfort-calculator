@@ -32,12 +32,6 @@ describe("lawsonCategory (most restrictive threshold NOT exceeded)", () => {
 // Grid: 8x8x8, spacing 1, origin (0,0,0) → coords 0.5..7.5. The "building"
 // bbox is (3.5..4.5)^3 (a single interior voxel, zero-filled); every other
 // voxel is fluid with |U| = 5.0.
-const GRID: GridInfo = {
-  origin: [0, 0, 0],
-  spacing: [1, 1, 1],
-  dims: [8, 8, 8],
-};
-
 function magArray(): Float32Array {
   const m = new Float32Array(8 * 8 * 8).fill(5.0);
   m[(3 * 8 + 3) * 8 + 3] = 0.0; // building-interior voxel (4,4,4)
@@ -61,7 +55,7 @@ function coords(): [Float32Array, Float32Array, Float32Array] {
 describe("pedestrianZoneStats", () => {
   it("restricts to 0 <= z <= 2.5, |x|,|y| <= 60 and skips zero-filled voxels", () => {
     const [x, y, z] = coords();
-    const r = pedestrianZoneStats(magArray(), x, y, z, GRID);
+    const r = pedestrianZoneStats(magArray(), x, y, z);
     // z-slices 0.5, 1.5, 2.5 (zone is 0 <= z <= 2.5, inclusive) → 3 * 64
     // = 192 fluid voxels (none zero-filled)
     expect(r.n).toBe(192);
@@ -77,7 +71,7 @@ describe("pedestrianZoneStats", () => {
     // zero at (4,4,0) → z=0.5, inside the zone
     m[(0 * 8 + 3) * 8 + 3] = 0.0;
     m[(3 * 8 + 3) * 8 + 3] = 5.0;
-    const r = pedestrianZoneStats(m, x, y, z, GRID);
+    const r = pedestrianZoneStats(m, x, y, z);
     expect(r.n).toBe(191);
     expect(r.p10).toBeCloseTo(5.0, 6);
   });
@@ -90,7 +84,7 @@ describe("pedestrianZoneStats", () => {
     for (let k = 0; k < 2; k++)
       for (let j = 0; j < 8; j++)
         for (let i = 0; i < 8; i++) m[(k * 8 + j) * 8 + i] = v++;
-    const r = pedestrianZoneStats(m, x, y, z, GRID);
+    const r = pedestrianZoneStats(m, x, y, z);
     // 10th percentile of 1..128 (linear): idx = 0.10*(128-1) = 12.7
     // → 13 + 0.7*(14-13) = 13.7
     expect(r.p10).toBeCloseTo(13.7, 6);
