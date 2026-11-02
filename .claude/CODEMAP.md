@@ -48,6 +48,8 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `flowPlane.ts` | **single source of truth** for "which plane/region" — read by seeder *and* quiver | P |
 | `editableValue.ts` | always-on typeable number box (`makeNumberBox`), shared by every slider | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
+| `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Viewer control (thin DOM over `pages.ts`) | S |
+| `pages.ts` | page router's pure state — `Page` set + `targetPage(action)` | P |
 | `pointInspector.ts` | "read U, p, Cp at a point" block | S |
 | `roiControls.ts` | six Region-of-interest sliders → one `BBox` | S |
 
@@ -91,6 +93,7 @@ staged case and are skipped when `app/public/cache` isn't staged.
 - **FOAM ↔ three.js coordinates, field sampling, streamline stepping** →
   `viewer/geometry.ts`.
 - **Which plane/region do streamlines and vectors both draw?** → `ui/flowPlane.ts`.
+- **Which page does a nav / View / upload action land on?** → `ui/pages.ts`.
 - **Why is the freestream faded and the near-building flow emphasized?** →
   `viewer/flowEmphasis.ts`.
 - **How is a slider's number formatted / edited?** → `ui/editableValue.ts`.
