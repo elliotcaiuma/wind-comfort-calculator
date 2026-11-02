@@ -19,8 +19,6 @@ export interface MetricSection {
 export interface MetricsData {
   badge: { label: string; value: string; level: LawsonCategory } | null;
   sections: MetricSection[];
-  /** Small-print caveats (e.g. the momentum-balance diagnostic note). */
-  notes: string[];
 }
 
 const kN = (n: number): string => `${(n / 1000).toFixed(3)} kN`;
@@ -64,7 +62,6 @@ export function computeMetrics(
   cp: CpStats
 ): MetricsData {
   const sections: MetricSection[] = [];
-  const notes: string[] = [];
   const f = entry.forces;
 
   if (f) {
@@ -113,7 +110,6 @@ export function computeMetrics(
     if (mb.ratio != null) {
       const suffix = mb.passed ? "" : " (diagnostic)";
       conv.push({ label: "momentum", value: `${mb.ratio.toFixed(3)}${suffix}` });
-      if (mb.note) notes.push(mb.note);
     }
     sections.push({ id: "convergence", title: "Convergence", rows: conv });
   }
@@ -176,7 +172,7 @@ export function computeMetrics(
     level: ped.category,
   };
 
-  return { badge, sections, notes };
+  return { badge, sections };
 }
 
 /**
@@ -248,11 +244,5 @@ export function renderMetricsPanel(el: HTMLElement, data: MetricsData): void {
     }
     details.appendChild(list);
     body.appendChild(details);
-  }
-  for (const n of data.notes) {
-    const p = document.createElement("p");
-    p.className = "note";
-    p.textContent = n;
-    body.appendChild(p);
   }
 }
