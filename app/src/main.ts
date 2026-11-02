@@ -47,7 +47,7 @@ import {
 } from "./viewer/axisGizmo";
 import { formatReadout, type CoordMode } from "./viewer/cameraSpherical";
 import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
-import { createScene } from "./viewer/scene";
+import { applyDefaultView, createScene } from "./viewer/scene";
 import { sliceField } from "./viewer/slice";
 import { buildSlicePlane } from "./viewer/slicePlane";
 import { buildStreamlines } from "./viewer/streamlines";
@@ -192,6 +192,10 @@ async function main(): Promise<void> {
   let slMode: "speed" | "cp" = "speed";
   let slBBox: BBox | null = null;
   let slGrid: GridBox | null = null;
+  // the adaptive default framing is applied ONCE (the first load), so a case
+  // switch doesn't yank the user's orbited camera back; the "Back to default
+  // view" button re-applies it on demand (both use the current building bbox).
+  let hasFramed = false;
 
   let man: Manifest;
   try {
@@ -417,6 +421,11 @@ async function main(): Promise<void> {
       rebuildVectors();
       applyFlowVisibility(controls.state());
     },
+    onResetView: () => {
+      // "Back to default view": re-apply the geometry-driven default framing to
+      // the currently-loaded building (no-op until a case is loaded).
+      if (slBBox) applyDefaultView(handles.camera, handles.controls, slBBox);
+    },
   });
   controls.setCases(man.cases);
 
@@ -467,6 +476,13 @@ async function main(): Promise<void> {
         dims: entry.grid.dims,
       };
       slBBox = b.bbox;
+      // first load only: frame the camera on the building's geometry (the
+      // adaptive default). Later loads keep the user's orbited view; the
+      // "Back to default view" button re-applies it on demand.
+      if (!hasFramed) {
+        applyDefaultView(handles.camera, handles.controls, b.bbox);
+        hasFramed = true;
+      }
       slQ = 0.5 * RHO * uInf * uInf;
       slVMax = entry.speed;
       slPRef = freestreamPRef(npz.pressure, x, y, z);

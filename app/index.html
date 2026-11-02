@@ -179,6 +179,23 @@
         opacity: 0.45;
         cursor: not-allowed;
       }
+      /* "Back to default view" — an action button (not a state toggle): outlined
+         with the accent text, distinct from the filled .tgl overlay buttons. */
+      .reset-view {
+        width: 100%;
+        box-sizing: border-box;
+        background: transparent;
+        color: #2a9df4;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        padding: 0.32rem 0.6rem;
+        font-size: 0.8rem;
+        cursor: pointer;
+      }
+      .reset-view:hover {
+        border-color: #4db3ff;
+        background: #14232f;
+      }
       #main {
         display: flex;
         flex: 1;

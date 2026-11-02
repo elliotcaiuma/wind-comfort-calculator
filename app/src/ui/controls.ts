@@ -56,6 +56,8 @@ export interface ControlsHandlers {
   onSlice: (s: SliceChange) => void;
   /** a flow sub-control changed; `changed` names which one fired */
   onFlow: (f: FlowChange, changed: FlowSubKey) => void;
+  /** "Back to default view" — reset the camera to the geometry-driven default */
+  onResetView: () => void;
 }
 
 export interface Controls {
@@ -519,6 +521,17 @@ export function buildControls(
 
   // the slice group renders after the overlays
   panel.appendChild(sliceGroup);
+
+  // "Back to default view" — an ACTION button (not a state toggle) at the bottom
+  // of the Display panel. It emits onResetView; main.ts applies the adaptive
+  // default framing to the loaded building's bbox. Always visible (there is
+  // always a loaded case once the panel is shown).
+  const resetViewBtn = document.createElement("button");
+  resetViewBtn.type = "button";
+  resetViewBtn.className = "reset-view";
+  resetViewBtn.textContent = "Back to default view";
+  resetViewBtn.addEventListener("click", () => handlers.onResetView());
+  panel.appendChild(resetViewBtn);
 
   // rescale a range slider to a world-metre domain and refresh its readout from
   // the SNAPPED value: the browser clamps `value` to the step grid, so the

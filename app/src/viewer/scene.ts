@@ -4,6 +4,8 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { DEFAULT_VIEW_DIR, defaultView } from "./cameraView";
+import type { BBox } from "./geometry";
 
 export interface SceneHandles {
   scene: THREE.Scene;
@@ -31,6 +33,9 @@ export function createScene(container: HTMLElement): SceneHandles {
   scene.background = new THREE.Color(0x101418);
   scene.fog = new THREE.Fog(0x101418, 500, 1500);
 
+  // Pre-first-load placeholder: there is no geometry yet, so the camera sits on
+  // the tower's historical framing. The FIRST load() overrides both with the
+  // geometry-driven default (applyDefaultView below, from the building bbox).
   const camera = new THREE.PerspectiveCamera(45, w0 / h0, 0.1, 3000);
   camera.position.set(150, 90, 150);
 
@@ -86,4 +91,24 @@ export function createScene(container: HTMLElement): SceneHandles {
   });
 
   return handles;
+}
+
+/** Move the camera to the building's default framing (see ./cameraView for the
+ *  pure math). Target = the building centre; distance ∝ the building's largest
+ *  dimension; a fixed 3/4 direction. Called on the first load and by the
+ *  "Back to default view" button. Thin three.js layer over the pure
+ *  `defaultView`. */
+export function applyDefaultView(
+  camera: THREE.PerspectiveCamera,
+  controls: OrbitControls,
+  bbox: BBox,
+): void {
+  const { target, distance } = defaultView(bbox);
+  controls.target.set(target[0]!, target[1]!, target[2]!);
+  camera.position.set(
+    controls.target.x + DEFAULT_VIEW_DIR[0]! * distance,
+    controls.target.y + DEFAULT_VIEW_DIR[1]! * distance,
+    controls.target.z + DEFAULT_VIEW_DIR[2]! * distance,
+  );
+  controls.update();
 }
