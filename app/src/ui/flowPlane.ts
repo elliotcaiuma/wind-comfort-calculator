@@ -17,9 +17,11 @@ import {
   type GridBox,
   type Vec3,
 } from "../viewer/geometry";
+import { planeAt, type Plane } from "../viewer/plane";
 
-/** which cut: a held-FOAM-axis plane, or "3d" (no plane — the full volume). */
-export type PlaneKind = "3d" | "xy" | "yz" | "xz";
+/** which cut: a held-FOAM-axis plane ("xy/yz/xz"), a self-defined plane
+ *  ("custom"), or "3d" (no plane — the full volume). */
+export type PlaneKind = "3d" | "xy" | "yz" | "xz" | "custom";
 
 /** The geometric viewing plane: the coordinate on `axis` is held at `pos` (m).
  *  xy → constant z (axis 2); yz → constant x (axis 0); xz → constant y (axis 1). */
@@ -67,10 +69,36 @@ export function planePositionLabel(p: PlaneKind): string {
 }
 
 /** Resolve the user's plane selection to a PlaneSpec, or null for "3d".
- *  `position` is the held coordinate value in FOAM metres (the sweep). */
+ *  `position` is the held coordinate value in FOAM metres (the sweep). "custom"
+ *  has no held axis, so it also resolves to null here — the canonical plane comes
+ *  from `resolveFlowPlane` (the self-defined path). */
 export function resolvePlane(kind: PlaneKind, position: number): PlaneSpec | null {
   const axis = planeToAxis(kind);
   return axis == null ? null : { axis, pos: position };
+}
+
+/** Resolve the flow's plane to its canonical `{ normal, point }` — the one seam
+ *  the streamline pinning, the arbitrary-plane seeder and the drag handle all
+ *  read, so the XY/YZ/XZ presets and a self-defined plane share one downstream
+ *  path. "3d" → null (no plane). An axis-aligned kind maps to `normal = ±axis`
+ *  through `position` (the held coordinate); "custom" uses its unit `normal` +
+ *  signed `offset` measured from the building `center`, anchoring `point` at
+ *  `center + offset·normal`. */
+export function resolveFlowPlane(
+  kind: PlaneKind,
+  position: number,
+  normal: Vec3,
+  offset: number,
+  center: Vec3
+): Plane | null {
+  if (kind === "3d") return null;
+  if (kind === "custom") return planeAt(normal, offset, center);
+  const axis = planeToAxis(kind)!;
+  const n: Vec3 = [0, 0, 0];
+  n[axis] = 1;
+  // the axis-aligned plane through `position` = the centre offset by
+  // (position − center[axis]) along that axis.
+  return planeAt(n, position - center[axis]!, center);
 }
 
 /** The region of interest: the building bbox grown ×`factor` + `marginM` on

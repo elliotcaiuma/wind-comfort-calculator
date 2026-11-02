@@ -8,35 +8,71 @@
 // `planeToAxis` is re-exported from there.
 
 import type { PlaneKind } from "./flowPlane";
+import type { Vec3 } from "../viewer/geometry";
+import { equationFromPlane, planeAt } from "../viewer/plane";
 
 export type FlowPlane = PlaneKind;
 
 export interface FlowChange {
-  /** which plane the flow lives on: "3d" = full volume, else an axis-aligned
-   *  plane (xy = horizontal, yz/xz = vertical). */
+  /** which plane the flow lives on: "3d" = full volume, "xy/yz/xz" = an
+   *  axis-aligned plane, "custom" = a self-defined plane (normal + offset). */
   plane: FlowPlane;
   /** normalized density 0..1 (maps to streamline seed spacing / quiver step). */
   density: number;
   /** arrow length scale for the vector quiver (dimensionless). */
   vectorScale: number;
   /** the held coordinate of the plane, world metres along the plane's normal
-   *  axis (the sweep). Ignored for "3d". A placeholder here — the DOM slider is
-   *  rescaled to the case's real domain (and defaulted to the building centre)
-   *  by controls.setPlaneDomain on load / plane change. */
+   *  axis (the sweep). Ignored for "3d" and "custom". A placeholder here — the
+   *  DOM slider is rescaled to the case's real domain (and defaulted to the
+   *  building centre) by controls.setPlaneDomain on load / plane change. */
   position: number;
   /** Streamline path on a cut plane: `true` = PINNED to the plane (the held axis
    *  is zeroed so the path stays a clean 2D slice — the default); `false` = FREE
    *  (integrate the full 3D velocity, so only the seed sits on the plane and the
    *  path may cross out of it). Ignored for "3d" and for the vector quiver. */
   pinToPlane: boolean;
+  /** the self-defined plane's UNIT normal (FOAM coords); used only when
+   *  `plane === "custom"`. */
+  normal: Vec3;
+  /** the self-defined plane's signed offset from the building centre along
+   *  `normal` (metres) — the plane sits at `centre + offset·normal`. Used only
+   *  when `plane === "custom"`. */
+  offset: number;
 }
 
 /** The defaults the viewer opens with. Density 0.4 (≈ 11 m seed spacing /
  *  step=7 quiver) — a touch sparser than the old 0.5 so the freestream stays airy; the
  *  emphasis fade already hides the far field, so less combing reads cleaner.
- *  `position` is a placeholder (0) until setPlaneDomain rescales the slider. */
+ *  `position` is a placeholder (0) until setPlaneDomain rescales the slider; the
+ *  self-defined `normal`/`offset` default to a vertical YZ plane through the
+ *  building centre (see `customPlane`) and are inert until `plane === "custom"`. */
 export function defaultFlow(): FlowChange {
-  return { plane: "3d", density: 0.4, vectorScale: 1.0, position: 0, pinToPlane: true };
+  return {
+    plane: "3d",
+    density: 0.4,
+    vectorScale: 1.0,
+    position: 0,
+    pinToPlane: true,
+    ...customPlane(),
+  };
+}
+
+/** The default self-defined plane: a vertical YZ plane (normal +x) through the
+ *  building centre — what the "Custom" choice initializes to. */
+export function customPlane(): { normal: Vec3; offset: number } {
+  return { normal: [1, 0, 0], offset: 0 };
+}
+
+/** The self-defined plane's Hessian-normal equation a·x + b·y + c·z = d (unit
+ *  (a,b,c)) from its unit `normal` + signed `offset` measured from the building
+ *  `center`. The pure math is `equationFromPlane`/`planeAt` (viewer/plane); this
+ *  is the config-level accessor the panel's equation readouts bind to. */
+export function planeEquation(
+  normal: Vec3,
+  offset: number,
+  center: Vec3
+): { a: number; b: number; c: number; d: number } {
+  return equationFromPlane(planeAt(normal, offset, center));
 }
 
 /** Streamline seed **spacing** (metres between neighbouring seeds) from the

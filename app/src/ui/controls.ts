@@ -23,6 +23,7 @@ import {
   type OverlayKey,
 } from "./displayConfig";
 import {
+  customPlane,
   defaultFlow,
   planePositionLabel,
   planeToAxis,
@@ -404,6 +405,9 @@ export function buildControls(
     vectorScale: Number(sizeSlider.value),
     position: Number(planePosSlider.value),
     pinToPlane: flowPin,
+    // the self-defined plane is defaulted until the equation inputs wire it
+    // (Stage 6); spread so the config stays complete in the meantime.
+    ...customPlane(),
   });
   planeSel.addEventListener("change", () => {
     syncPlaneOptions();
