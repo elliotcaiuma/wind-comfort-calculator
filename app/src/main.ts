@@ -331,14 +331,16 @@ async function main(): Promise<void> {
     // outside the region, in which case the filter drops those seeds. Kept so a
     // future seeding change can't draw outside the ROI.
     const seeds = baseSeeds.filter((s) => inRegion(s, v.region));
-    // pinned to the cut plane (v.spec.axis) so a plane mode draws a clean 2D
-    // slice for any wind direction; 3D mode (no spec) integrates the full 3D
-    // velocity. Colour/emphasis stay on the true |U| (see integrateStreamline).
+    // Pinned (default, v.f.pinToPlane): hold the cut-plane axis (v.spec.axis) so
+    // a plane mode draws a clean 2D slice for any wind direction. Free: omit it
+    // — integrate the full 3D velocity so the path may leave the plane (only the
+    // seed stays on it). 3D mode (no spec) integrates the full 3D velocity either
+    // way. Colour/emphasis stay on the true |U| (see integrateStreamline).
     const lines = seeds.map((s) =>
       integrateStreamline(v.vel, s, {
         solid: v.bbox,
         region: v.region,
-        ...(v.spec ? { planeAxis: v.spec.axis } : {}),
+        ...(v.spec && v.f.pinToPlane ? { planeAxis: v.spec.axis } : {}),
       })
     );
     if (stream) {
@@ -418,7 +420,9 @@ async function main(): Promise<void> {
       // size / position drag keeps the plane, so it must not rescale.)
       if (changed === "plane") syncPlaneDomain(f.plane);
       rebuildStreamlines();
-      rebuildVectors();
+      // a pin/free toggle only re-runs the streamline integrator — the vector
+      // quiver is always sampled on the plane layer, so skip the (unneeded) rebuild.
+      if (changed !== "pin") rebuildVectors();
       applyFlowVisibility(controls.state());
     },
     onResetView: () => {

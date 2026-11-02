@@ -46,7 +46,7 @@ export type DisplayChange = OverlayKey | "flow" | "flowVisible";
 
 /** Which flow sub-control fired — the DOM layer knows, so it tells main (the
  *  same discriminator idiom as `DisplayChange`); main only branches on "plane". */
-export type FlowSubKey = "plane" | "density" | "size" | "position";
+export type FlowSubKey = "plane" | "density" | "size" | "position" | "pin";
 
 export interface ControlsHandlers {
   onCaseSelect: (key: string) => void;
@@ -297,6 +297,9 @@ export function buildControls(
 
   // ── FLOW ──
   const dfl = defaultFlow();
+  // streamline pin/free on a cut plane (the active `.seg-btn` is the source of
+  // truth; this mirrors it for readFlow). Default = pinned (clean 2D slice).
+  let flowPin = dfl.pinToPlane;
   section("Flow");
 
   // mode: streamlines (default) or the vector quiver — a segmented button
@@ -320,6 +323,7 @@ export function buildControls(
       for (const x of flowModeBtns.values()) x.classList.toggle("active", x === b);
       state = setFlow(state, mode as FlowMode);
       syncFlowOptions();
+      syncPathOptions();
       emit("flow");
     });
     modeGroup.appendChild(b);
@@ -487,9 +491,11 @@ export function buildControls(
     density: Number(densitySlider.value),
     vectorScale: Number(sizeSlider.value),
     position: Number(planePosSlider.value),
+    pinToPlane: flowPin,
   });
   planeSel.addEventListener("change", () => {
     syncPlaneOptions();
+    syncPathOptions();
     handlers.onFlow(readFlow(), "plane");
   });
   densitySlider.addEventListener("input", () => handlers.onFlow(readFlow(), "density"));
@@ -518,6 +524,46 @@ export function buildControls(
     panel.appendChild(b);
     overlayButtons.set(key, b);
   }
+
+  // ── streamline path on a cut plane: Pinned | Free ──
+  // A MODE of the streamlines (not an overlay), so a segmented group (one active).
+  // Pinned = the held axis is zeroed and the path stays a clean 2D slice (the
+  // default, Phase 1.9). Free = integrate the full 3D velocity, so only the seed
+  // sits on the plane and the path may cross out of it ("the scheme before").
+  // Shown only for streamlines on a cut plane: vectors are always sampled on the
+  // plane layer (unaffected), and "3d" has no plane to cross.
+  const pathRow = labelledRow("Path");
+  pathRow.row.title =
+    "streamline path on the cut plane — Pinned: held to the plane · Free: continuous, may cross out of it (only the seed stays on the plane)";
+  const pathGroup = document.createElement("span");
+  pathGroup.className = "seg";
+  const pathBtns = new Map<boolean, HTMLButtonElement>();
+  for (const [pin, label] of [[true, "Pinned"], [false, "Free"]] as const) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "seg-btn" + (flowPin === pin ? " active" : "");
+    b.textContent = label;
+    b.addEventListener("click", () => {
+      if (b.classList.contains("active")) return;
+      for (const x of pathBtns.values()) x.classList.toggle("active", x === b);
+      flowPin = pin;
+      handlers.onFlow(readFlow(), "pin");
+    });
+    pathGroup.appendChild(b);
+    pathBtns.set(pin, b);
+  }
+  pathRow.slot.appendChild(pathGroup);
+
+  // Reveal the Pinned/Free row only for streamlines on a cut plane (not vectors,
+  // not "3d"). Hoisted; called after pathRow is built and on every mode/plane
+  // change, so it never runs before pathRow exists.
+  function syncPathOptions(): void {
+    pathRow.row.style.display =
+      state.flow === "streamlines" && planeToAxis(planeSel.value as FlowPlane) != null
+        ? ""
+        : "none";
+  }
+  syncPathOptions();
 
   // the slice group renders after the overlays
   panel.appendChild(sliceGroup);
@@ -593,6 +639,7 @@ export function buildControls(
       sliceGroup.style.display = s.slice ? "" : "none";
       for (const [m, btn] of flowModeBtns) btn.classList.toggle("active", m === s.flow);
       syncFlowOptions();
+      syncPathOptions();
     },
   };
 }

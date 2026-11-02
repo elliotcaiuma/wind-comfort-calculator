@@ -24,6 +24,11 @@ export interface FlowChange {
    *  rescaled to the case's real domain (and defaulted to the building centre)
    *  by controls.setPlaneDomain on load / plane change. */
   position: number;
+  /** Streamline path on a cut plane: `true` = PINNED to the plane (the held axis
+   *  is zeroed so the path stays a clean 2D slice — the default); `false` = FREE
+   *  (integrate the full 3D velocity, so only the seed sits on the plane and the
+   *  path may cross out of it). Ignored for "3d" and for the vector quiver. */
+  pinToPlane: boolean;
 }
 
 /** The defaults the viewer opens with. Density 0.4 (≈ 11 m seed spacing /
@@ -31,7 +36,7 @@ export interface FlowChange {
  *  emphasis fade already hides the far field, so less combing reads cleaner.
  *  `position` is a placeholder (0) until setPlaneDomain rescales the slider. */
 export function defaultFlow(): FlowChange {
-  return { plane: "3d", density: 0.4, vectorScale: 1.0, position: 0 };
+  return { plane: "3d", density: 0.4, vectorScale: 1.0, position: 0, pinToPlane: true };
 }
 
 /** Streamline seed **spacing** (metres between neighbouring seeds) from the
