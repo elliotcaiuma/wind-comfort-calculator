@@ -1,6 +1,8 @@
 # Phase 3 — Upload/preview UI + pre-baked gallery (frontend-first)
 
-Status: **planned (2026-11-01), not started.**
+Status: **P3.1 done (2026-11-02, `7077196`); P3.2–P3.8 planned.**
+The 2026-11-01 "two modes" sketch is **superseded** (2026-11-02) by the three-page +
+browser-only object store below; §7 (the Phase 3B backend) is unchanged.
 Follows the repo standing rules: one commit per step, fact-check each step, viewer on
 :5174 (never 5173).
 
@@ -8,22 +10,28 @@ Follows the repo standing rules: one commit per step, fact-check each step, view
 
 ## 1. Context & goal
 
-Phase 1–2 built the viewer (streamlines, vectors, slices, forces, wind indicator,
-metrics panel, grouped case selector) and are pre-baking the 24-case tower matrix.
-Phase 3 adds the two user-facing surfaces that turn the demo from "browse what I
-baked" into "bring your own building":
+Phase 1–2 built the viewer (streamlines, vectors, the self-defined plane, forces,
+wind indicator, metrics panel, grouped case selector) and pre-baked the tower
+matrix. Phase 3 turns the demo from "browse what I baked" into "bring your own
+building" across **three pages** with a top-bar nav to move between them:
 
-1. **Upload & preview** — the user uploads a PLY geometry, picks a wind speed +
-   direction, and sees the **geometry with a wind-direction arrow** in the 3D
-   viewer *before* any simulation runs.
-2. **Gallery** — a browsable grid of the pre-baked cases (text stat cards).
+1. **Gallery** — one card grid of *every* object: the pre-baked cases (view only)
+   **and** the user's uploads (view / rename / delete). Clicking a card opens it in
+   the Viewer.
+2. **Upload** — a form (PLY file + name) that stores the object in the browser and
+   drops it into the gallery.
+3. **Viewer (3D)** — the existing viewer. A baked case renders the full CFD; an
+   uploaded object renders **geometry + a wind-direction arrow** with **Simulate
+   stubbed** (no streamlines/Cp yet — that is Phase 3B).
 
-## 2. Locked decisions (user, 2026-11-01)
+## 2. Locked decisions
 
 | Decision | Choice |
 |---|---|
 | Scope | **Frontend UI first** — "Simulate" is a *stub* (no real OpenFOAM run); the Express backend + live `simpleFoam` + SSE are a later sub-phase (3B) |
-| Gallery | **Text stat cards** (no 3D thumbnails / offscreen-render infra) |
+| Object persistence | **Browser-only, IndexedDB** (user, 2026-11-02) — uploads live in the visitor's browser; survive reload, are not server-synced. Fits the no-backend static demo. |
+| Gallery scope | **Baked + uploaded together** (user, 2026-11-02) — one card grid; baked cards are view-only, uploaded cards add rename + delete. Supersedes the case selector as the browse surface. |
+| Gallery cards | **Text stat cards** (no 3D thumbnails / offscreen-render infra) |
 | Upload format | **PLY only** (matches the pipeline + three.js `PLYLoader`) |
 
 Coordinate convention (unchanged): camera readout = polar **θ/φ/r**; wind direction =
@@ -42,62 +50,76 @@ Coordinate convention (unchanged): camera readout = polar **θ/φ/r**; wind dire
 
 ## 4. Architecture
 
-One page, **two modes** toggled in the top bar: **Gallery | Upload**. The 3D viewer
-(`createScene`) is shared; the two modes differ only in the control panel and what's
-in the scene.
+**Three pages + a segmented top-bar nav** (`gallery | upload | viewer`, the `.seg`
+primitive). The 3D scene (`createScene`) is built once and always present; switching
+pages shows/hides the DOM panels, and the scene is visible on the Viewer page. New
+seams follow the repo convention (pure node-testable half, thin DOM/browser over it):
 
-- **Gallery mode** — a cards grid lists the pre-baked cases with sidecar-available
-  stats; clicking a card loads it in the viewer (existing `load`). The grouped
-  selector (Phase 2) stays as a compact filter.
-- **Upload mode** — a form (PLY file input, wind speed, azimuth) renders the uploaded
-  geometry + a live wind arrow in the viewer; a **Simulate** button (stubbed) shows a
-  placeholder "queued" state.
+- **`data/objectModel.ts`** (pure ★) — the `UploadedObject` record
+  (`{ id, name, ply: ArrayBuffer, createdAt }`) + `defaultName(fileName)` +
+  `cleanName(raw)` (trim, cap, reject empty).
+- **`data/objectStore.ts`** (browser adapter) — a small `add · list · rename ·
+  remove · get` interface over **IndexedDB**; uses `objectModel`. Fact-checked on
+  :5174 (a browser API, like the other scene modules).
+- **`ui/pages.ts`** (pure ★) — the `Page` state + which page a given action targets.
+- **`ui/galleryCard.ts`** (pure ★) — the unified card model for a baked `CaseEntry`
+  *or* an `UploadedObject`: `{ title, kind, stats[], actions[] }` (actions differ by
+  kind — baked: view; uploaded: view/rename/delete).
+- **`ui/nav.ts` / `ui/gallery.ts` / `ui/upload.ts`** (thin DOM) — the nav control,
+  the card grid (View / Rename / Delete), and the upload form (file + name →
+  `parseBuildingPly` → `store.add`).
+
+The Viewer's **object mode** lives in `main.ts`: given an `UploadedObject`, render
+its mesh + a `buildWindIndicator` arrow, clear the CFD overlays (no field), and stub
+Simulate. The baked-case path (`load(key)` + the case selector) is unchanged.
 
 ## 5. Stages (one commit each; TDD seams ★ get tests first)
 
-### P3.1 ★ — buffer-based building loader (`viewer/building.ts`)
-Extract the parse/remap/bbox logic from `loadBuildingPly` into
-`parseBuildingPly(arrayBuffer, zOffset): BuildingMesh` (FOAM→three remap +
-`computeVertexNormals` + bbox). `loadBuildingPly(url)` becomes `fetch` →
-`parseBuildingPly`. The upload path calls `parseBuildingPly(await file.arrayBuffer())`.
-**Tests:** bbox + remap on a tiny fixture PLY (matches `loadBuildingPly` behavior).
+### P3.1 ★ — buffer-based building loader (`viewer/building.ts`) — ✅ done `7077196`
+`parseBuildingPly(arrayBuffer, zOffset)` + a thin `loadBuildingPly` fetch wrapper; the
+upload path calls `parseBuildingPly(await file.arrayBuffer())`.
 
-### P3.2 ★ — gallery cards (`ui/gallery.ts`)
-- Pure `galleryCard(entry): { title, subtitle, stats[] }` from a `CaseEntry` using only
-  **sidecar/manifest fields** (no npz load): building/facade, speed m/s, az°, `Cd`
-  (`entry.forces?.Cd`), cell count (`entry.mesh_quality?.cells`), ground/float
-  (`caseMode`). **Lawson badge is NOT in the sidecar** (it needs the |U| field) — the
-  card omits it; the badge shows in the metrics panel once a case loads.
-- Thin `renderGallery(el, cases, onSelect)` → grid of `<button class="case-card">`.
-- **Tests** for `galleryCard` (pure) against a real sidecar fixture.
+### P3.2 ★ — object model (`data/objectModel.ts`)
+The `UploadedObject` record + `defaultName(fileName)` (basename, extension dropped,
+trimmed, "Object" fallback) + `cleanName(raw)` (trim, cap at `MAX_NAME_LEN`, `null` on
+empty). **Tests** on realistic file names + rename inputs.
 
-### P3.3 — upload form + preview (`ui/upload.ts`)
-- Form: `<input type=file accept=.ply>`, speed `<input type=number>`, az `<select>` or
-  slider (continuous 0–359°, since a live run is not grid-locked), el fixed 0.
-- On file + param change, render the preview: `parseBuildingPly` the file → add to the
-  scene → `buildWindIndicator(az, 0, bboxCenter)` repositions the arrow live.
-- **Simulate** button → stubbed: a "queued — live run coming (Phase 3B)" status, no
-  OpenFOAM. No streamlines/forces/slice in the preview (no CFD data yet).
+### P3.3 — object store (`data/objectStore.ts`)
+An IndexedDB-backed `add · list · rename · remove · get` (keyed by `id`); a thin
+browser adapter using `objectModel`. **Fact-check** on :5174 (add → list → rename →
+delete → re-open survives reload).
 
-### P3.4 — mode switch + wiring (`main.ts`)
-- Top-bar mode toggle (Gallery/Upload) before the existing controls; hide the grouped
-  selector in Upload mode, show the upload form.
-- Manage scene teardown when switching modes / re-uploading (dispose the previous
-  uploaded mesh + arrow; clear CFD objects that don't apply).
-- Wire the gallery `onSelect` → existing `load(key)`.
+### P3.4 ★ — page router + nav (`ui/pages.ts` + `ui/nav.ts`)
+Pure `Page` state + the `.seg` nav control. **Tests** for the page-target logic.
 
-### P3.5 — build + fact-check
-`tsc` + `vitest` + `npm run build`; on :5174 upload a PLY (use one of
-`data/building_meshes/*.ply`) → geometry + arrow appear and the arrow rotates as az
-changes; the gallery lists the baked cases and clicking loads them.
+### P3.5 ★ — unified gallery card (`ui/galleryCard.ts`)
+`galleryCard(entry)` for a baked case + `galleryCard(obj)` for an upload → one
+`{ title, kind, stats[], actions[] }` shape (actions differ by kind). **Tests**
+against a real sidecar fixture + an `UploadedObject`.
+
+### P3.6 — gallery page (`ui/gallery.ts`)
+A card grid of baked + uploaded objects; wire View (→ Viewer), Rename (inline), Delete
+(confirm). Thin DOM over the store. **Fact-check** on :5174.
+
+### P3.7 — upload page (`ui/upload.ts`)
+A file picker + name field; `parseBuildingPly(await file.arrayBuffer())` → `store.add`
+→ back to the gallery. **Fact-check** on :5174.
+
+### P3.8 — Viewer object mode + wiring (`main.ts`)
+The nav drives page show/hide; "View" on an uploaded card loads it into the Viewer
+(mesh + `buildWindIndicator` arrow, CFD overlays cleared, Simulate stubbed).
+End-to-end :5174 fact-check: upload → gallery → rename → view → delete; baked cases
+still load.
 
 ## 6. Verification (per standing rule)
 
 1. Per stage: `cd app && npx tsc --noEmit` + `npx vitest run`.
 2. `npm run dev` → :5174:
-   - Gallery lists the pre-baked cases (name/speed/az/Cd) and clicking loads one.
-   - Upload mode: pick a PLY → geometry renders; change az → the wind arrow + compass
-     reorient live; speed/az reflected in the form; Simulate shows the stub state.
+   - Nav switches Gallery / Upload / Viewer.
+   - Gallery lists the baked cases (view-only) **and** the uploads (view/rename/delete).
+   - Upload a PLY → it appears in the gallery; rename + delete work; **View** opens it
+     in the Viewer (geometry + wind arrow, no streamlines).
+   - Reload the page → the uploaded objects persist (IndexedDB).
 3. `npm run build` compiles.
 
 ## 7. Phase 3B — the full upload → preview → solve → serve pipeline
