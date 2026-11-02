@@ -41,7 +41,7 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `displayConfig.ts` | which scene overlays are visible | P |
 | `flowConfig.ts` | flow mode / density / vector size + plane-region mapping | P |
 | `flowPlane.ts` | **single source of truth** for "which plane/region" — read by seeder *and* quiver | P |
-| `editableValue.ts` | double-click-to-edit number readout, shared by every slider | S |
+| `editableValue.ts` | always-on typeable number box (`makeNumberBox`), shared by every slider | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
 | `pointInspector.ts` | "read U, p, Cp at a point" block | S |
 | `roiControls.ts` | six Region-of-interest sliders → one `BBox` | S |

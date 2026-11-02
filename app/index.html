@@ -32,12 +32,22 @@
         align-items: center;
         gap: 0.35rem 0.9rem;
       }
+      /* the shared control skin (ONE source): every themed select, the typeable
+         number boxes (.display-val), and the point-inspector fields share this
+         background/border/radius set. Each site below adds only its own
+         padding / font-size — don't re-list the four skin props. */
       #controls select,
-      .coord-control select {
+      .coord-control select,
+      #metrics select,
+      .point-input input,
+      .display-val {
         background: #1a2027;
         color: #e6edf3;
         border: 1px solid #3d4f61;
         border-radius: 4px;
+      }
+      #controls select,
+      .coord-control select {
         padding: 0.25rem 0.5rem;
       }
       /* Display ▾ collapsible — sits just ABOVE FORCES in the right #metrics
@@ -52,13 +62,9 @@
         margin-left: 0.5rem;
         padding: 0.15rem 0 0.1rem;
       }
-      /* the aside's selects (Plane / Axis / Colour / Coordinates) share the
-         top-bar select skin so every dropdown looks the same. */
+      /* the aside's selects (Plane / Axis / Colour / Coordinates) ride the shared
+         skin above; they only add their own size here. */
       #metrics select {
-        background: #1a2027;
-        color: #e6edf3;
-        border: 1px solid #3d4f61;
-        border-radius: 4px;
         padding: 0.2rem 0.4rem;
         font-size: 0.8rem;
       }
@@ -106,17 +112,14 @@
         accent-color: #2a9df4;
       }
       /* the slider value is an always-on number box (like the coordinate
-         fields), not a plain readout — type a number to set it. */
+         fields), not a plain readout — type a number to set it. Rides the shared
+         skin above; only the size/alignment is specific. */
       .display-val {
         /* fixed small box, non-shrinking (the slider flex yields to it); Chrome
            holds number inputs at a ~66px intrinsic floor, so the box fits a
            5-digit value like "112.6". */
         width: 64px;
         flex: 0 0 auto;
-        background: #1a2027;
-        color: #e6edf3;
-        border: 1px solid #3d4f61;
-        border-radius: 4px;
         padding: 0.14rem 0.3rem;
         font-size: 0.78rem;
         font-variant-numeric: tabular-nums;
@@ -417,12 +420,9 @@
         text-align: center;
       }
       .point-input input {
+        /* rides the shared control skin above; only size + full-width are specific */
         width: 100%;
         min-width: 0;
-        background: #1a2027;
-        color: #e6edf3;
-        border: 1px solid #3d4f61;
-        border-radius: 4px;
         padding: 0.2rem 0.3rem;
         font-size: 0.8rem;
         font-variant-numeric: tabular-nums;

@@ -8,7 +8,7 @@ and reconsider — the panel should stay one visual family.
 All CSS lives in the inline `<style>` in **`app/index.html`** (there is no
 `.css` file). All control DOM is built in **`app/src/ui/controls.ts`** (top bar +
 the Display panel) and **`app/src/ui/metricsPanel.ts`** (the metric sections);
-the small double-click-to-edit readout is **`app/src/ui/editableValue.ts`**.
+the always-on typeable number box is **`app/src/ui/editableValue.ts`**.
 
 ## 1. Layout
 
@@ -120,35 +120,41 @@ Plane / Axis / Colour / Coordinates selects) shares **one** skin via the
 `#metrics select` / `#controls select` / `.coord-control select` rules. Never
 ship a native unstyled select. Set `title` for a tooltip.
 
-### 3d. Labelled slider row with editable readout
+### 3d. Labelled slider row with typeable number box
 
-The shape for any continuous value (Density, Position, Opacity, Vector size,
-the ROI sliders). A `.display-row` with a fixed-width label on the left and a
-`slot` for the control on the right; for a range, append the slider **and** a
-live value readout:
+The shape for any continuous value (Density, Position, Vector size, the ROI
+sliders). A `.display-row` with a fixed-width label on the left and a `slot` for
+the control on the right; for a range, append the slider **and** an always-on
+typeable number box:
 
 ```html
 <div class="display-row">
   <span class="display-rowlabel">Density</span>
   <span class="display-rowctrl">
     <input type="range" …>
-    <span class="display-val">0.40</span>   <!-- live, double-click-to-edit -->
+    <input type="number" class="display-val" step="any">   <!-- live, typeable -->
+    <span class="display-unit"> m</span>                   <!-- only when the box has a unit -->
   </span>
 </div>
 ```
 
 - `controls.ts` has helpers for this — **use them, don't hand-build**:
   `labelledRow(label, parent)` → `{ row, slot }`; `mkRange(min,max,step,value,title)`;
-  `liveSliderRow(label, slider, fmt, parent)` (row + slider + readout, returns the
-  readout span so the caller can refresh/blank it after a programmatic value
-  change); `liveValue(slot, slider, fmt)` for the readout alone.
-- The readout is backed by **`ui/editableValue.ts`** (`makeEditableReadout`): it
-  shows the live value and is **double-click-to-type** as well as draggable.
-  Every value readout uses this one helper.
-- A slider whose domain is set later (Position, the slice Position) is built on
-  a plain `labelledRow` (not `liveSliderRow`) when a `sync*` must be able to hide
-  the whole row; its readout is blanked until the domain is resolved so the first
-  paint never shows a stale "0.5 m".
+  `liveSliderRow(label, slider, opts, parent)` (row + slider + box, returns the
+  `NumberBox` handle); `liveValue(slot, slider, opts)` for the box alone. `opts`
+  is `{ unit?, decimals? }`.
+- The box is backed by **`ui/editableValue.ts`** (`makeNumberBox`): a plain
+  `type="number"` input that shows the slider's value (mirroring it as it's
+  dragged) and can be typed into — it commits to the slider on `change` (Enter /
+  blur) and reverts an invalid or out-of-range entry. Every value readout uses
+  this one helper.
+- The box owns its formatting: refresh it with `box.set(v)` (writes `v` at its
+  own `decimals`, reveals the unit) or `box.blank()` (clears it, hides the unit)
+  — **never** write `box.input.value` directly with a hand-rolled `toFixed`.
+- A slider whose domain is set later (Position) is built on a plain `labelledRow`
+  (not `liveSliderRow`) when a `sync*` must be able to hide the whole row; its box
+  is `blank()`ed until the domain is resolved so the first paint shows neither a
+  stale "0.5 m" nor an orphan unit.
 
 ### 3e. Action button — `.reset-view`
 
@@ -163,14 +169,14 @@ whose body is a `.display-panel`. Rows are grouped under `.display-section`
 small-caps headers:
 
 - **Flow** — `Mode` (segmented Streamlines/Vectors), `Plane` (themed dropdown
-  3D/XY/YZ/XZ), `Position` (slider, hidden on 3D; label rewords per plane:
-  "Height (z)" / "Depth (y)" / "Across (x)"), `Density` (slider + readout),
-  `Vector` (slider + readout, **Vectors mode only**), `Path` (segmented
-  Pinned/Free, **Streamlines + a cut plane only**).
-- **Slice** — `Axis` (dropdown), `Position` (slider), `Colour` (dropdown),
-  `Opacity` (slider). (The Slice *on/off* is a toggle in Overlays.)
-- **Overlays** — `Slice`, `Force arrows`, `Wind indicator`, `Ground plane`
-  (toggle buttons) + the `Path` segmented group.
+  3D/XY/YZ/XZ/Custom), `Position` (slider, hidden on 3D; label rewords per plane:
+  "Height (z)" / "Depth (y)" / "Across (x)"), `Plane equation` (a/b/c/d sliders +
+  a derived normal-direction readout, **Custom plane only** — tilts/slides the
+  self-defined plane around the building centre), `Density` (slider + box),
+  `Vector` (slider + box, **Vectors mode only**), `Path` (segmented Pinned/Free,
+  **Streamlines + a cut plane only**).
+- **Overlays** — `Force arrows`, `Wind indicator`, `Ground plane` (toggle
+  buttons).
 
 **Show/hide pattern:** rows that depend on other state use a hoisted `sync*()`
 function (e.g. `syncFlowOptions`, `syncPlaneOptions`, `syncPathOptions`) that

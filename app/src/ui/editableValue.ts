@@ -2,8 +2,8 @@
 // (styled like the point-inspector coordinate fields) that mirrors `slider.value`
 // AND is typeable directly — type a number, Enter/blur commits, blank/garbage
 // reverts. One helper for every value readout (flow Position, Density, Vector
-// size, Slice Position/Opacity, and the six ROI sliders), so "type a number" is
-// a visible, click-to-edit box everywhere, not a hidden double-click.
+// size, the ROI sliders), so "type a number" is a visible box everywhere, not a
+// hidden double-click.
 //
 // The commit math (parse → clamp → snap-to-step) is PURE (`commitReadout`),
 // node-unit-tested, and reads the slider's CURRENT min/max/step at commit time —
@@ -55,24 +55,36 @@ function stepPrecision(step: number): number {
 export interface NumberBoxOpts {
   /** a unit suffix rendered after the box (e.g. `" m"`); none for unitless 0–1 values. */
   unit?: string;
-  /** decimal places shown in the box (defaults to 2, matching the 0–1 sliders). */
+  /** decimal places shown in the box (default 1). */
   decimals?: number;
+}
+
+/** The handle `makeNumberBox` returns: the raw input plus the two writers that
+ *  format through the box's own `decimals` / unit (no caller re-derives it). */
+export interface NumberBox {
+  /** the `<input>` itself (append / style / query it) */
+  input: HTMLInputElement;
+  /** format `v` with this box's `decimals` and write it, revealing the unit (no events) */
+  set: (v: number) => void;
+  /** clear the box and hide its unit (the "no domain yet" state) */
+  blank: () => void;
 }
 
 /** Build an always-on number box for `slider`, appended to `slot` (before any
  *  unit suffix). Mirrors `slider.value` on `input`; typing + Enter/blur commits
- *  via `commitReadout` (writing `slider.value` + dispatching `input` so the
- *  existing listener re-renders) and reverts on a blank/garbage value. `step` is
- *  `"any"` so the browser does no grid math of its own — the slider's own
- *  (possibly rescaled) step is the source of truth at commit time. Returns the
- *  `<input>` so callers can refresh/blank its value after a programmatic change
- *  (e.g. `setPlaneDomain`). */
+ *  via the pure `commitReadout` (parse → clamp → snap to the slider's CURRENT
+ *  step grid), writing `slider.value` + dispatching `input` so the existing
+ *  listener re-renders, and reverts on a blank/garbage value. `step` is `"any"`
+ *  so the browser does no grid math of its own — the slider's own (possibly
+ *  rescaled) step is the source of truth at commit time. Returns a `NumberBox`
+ *  handle so a caller refreshes the box via `set`/`blank` (formatting stays here,
+ *  in the box's own `decimals`/unit) instead of writing the input value. */
 export function makeNumberBox(
   slot: HTMLElement,
   slider: HTMLInputElement,
   opts: NumberBoxOpts = {}
-): HTMLInputElement {
-  const { unit = "", decimals = 2 } = opts;
+): NumberBox {
+  const { unit = "", decimals = 1 } = opts;
   // the box shows a fixed number of decimals (a fine step grid like 0.04037 m
   // would otherwise dump a 15-digit value into the box).
   const display = (raw: string): string => Number(raw).toFixed(decimals);
@@ -80,10 +92,40 @@ export function makeNumberBox(
   input.type = "number";
   input.step = "any";
   input.className = "display-val";
-  input.title = "type a value";
-  input.value = display(slider.value);
+  input.title = "type a value to set it (Enter or click away)";
 
-  slider.addEventListener("input", () => (input.value = display(slider.value)));
+  // unit suffix, appended after the box; revealed/hidden by set/blank.
+  const suffix = unit
+    ? (() => {
+        const u = document.createElement("span");
+        u.className = "display-unit";
+        u.textContent = unit;
+        return u;
+      })()
+    : null;
+
+  // the two writers: format through this box's own decimals + reveal/hide the unit.
+  // The slider's `input` (a drag) and every programmatic refresh go through `set`.
+  const set = (v: number): void => {
+    if (suffix) suffix.style.display = "";
+    input.value = display(String(v));
+  };
+  const blank = (): void => {
+    input.value = "";
+    if (suffix) suffix.style.display = "none";
+  };
+
+  // the box tracks the slider as it's dragged (kept in lockstep, never stale)
+  slider.addEventListener("input", () => set(Number(slider.value)));
+
+  // Enter commits (a number input alone only commits on blur); blur then fires `change`.
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      input.blur();
+    }
+  });
+
   input.addEventListener("change", () => {
     const val = commitReadout(
       input.value,
@@ -95,23 +137,12 @@ export function makeNumberBox(
       slider.value = String(val);
       slider.dispatchEvent(new Event("input")); // mirror refreshes the box
     } else {
-      input.value = display(slider.value); // revert to the slider's value
-    }
-  });
-  // Enter commits (a number input alone only commits on blur); blur then fires `change`.
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      input.blur();
+      set(Number(slider.value)); // blank / invalid → back to the slider's value
     }
   });
 
   slot.appendChild(input);
-  if (unit) {
-    const u = document.createElement("span");
-    u.className = "display-unit";
-    u.textContent = unit;
-    slot.appendChild(u);
-  }
-  return input;
+  if (suffix) slot.appendChild(suffix);
+  set(Number(slider.value));
+  return { input, set, blank };
 }

@@ -102,7 +102,7 @@ export function buildRoiControls(
   const reset = (): void => {
     for (const { slider, box } of rows) {
       slider.value = slider.max; // back to the full extent on that side
-      box.value = Number(slider.value).toFixed(1); // refresh the box (no input event)
+      box.set(Number(slider.value)); // refresh the box (no input event)
     }
     onRoi(read(), "reset");
   };
@@ -115,7 +115,7 @@ export function buildRoiControls(
     for (const { r, slider, box } of rows) {
       const v = Math.min(off[r.key], Number(slider.max));
       slider.value = String(v);
-      box.value = Number(slider.value).toFixed(1);
+      box.set(Number(slider.value));
     }
     onRoi(read(), "focus");
   };
@@ -152,7 +152,7 @@ export function buildRoiControls(
       slider.max = String(max);
       slider.step = String(e.step);
       slider.value = String(max); // full extent (the reset behaviour)
-      box.value = Number(slider.value).toFixed(1);
+      box.set(Number(slider.value));
     }
     focusBox = bbox;
     focusWind = flowDir;

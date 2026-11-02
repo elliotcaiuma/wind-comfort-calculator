@@ -32,7 +32,7 @@ import {
 } from "./flowConfig";
 import type { Vec3 } from "../viewer/geometry";
 import { normalSpherical } from "../viewer/plane";
-import { makeNumberBox, type NumberBoxOpts } from "./editableValue";
+import { makeNumberBox, type NumberBox, type NumberBoxOpts } from "./editableValue";
 
 /** What changed when a display-state mutation is emitted. */
 export type DisplayChange = OverlayKey | "flow" | "flowVisible";
@@ -281,22 +281,22 @@ export function buildControls(
   // a live value box appended after `slider`; delegates to the shared
   // always-on number box (ui/editableValue.ts) so every value readout is a
   // visible, typeable box as well as a draggable slider. Returns the
-  // `<input>` so callers can refresh/blank it after a programmatic value
-  // change (e.g. setSliceDomain).
+  // `NumberBox` handle so callers can refresh/blank it after a programmatic
+  // value change (e.g. setPlaneDomain) without re-deriving the formatting.
   const liveValue = (
     slot: HTMLElement,
     slider: HTMLInputElement,
     opts: NumberBoxOpts = {}
-  ): HTMLInputElement => makeNumberBox(slot, slider, opts);
+  ): NumberBox => makeNumberBox(slot, slider, opts);
   // a labelled row holding a range slider + its live value box (the
-  // Density/Position/Opacity shape). Returns the box so a caller can refresh
-  // it after a programmatic value change.
+  // Density/Vector/Position shape). Returns the box handle so a caller can
+  // refresh it after a programmatic value change.
   const liveSliderRow = (
     label: string,
     slider: HTMLInputElement,
     opts: NumberBoxOpts = {},
     parent: HTMLElement = panel
-  ): HTMLInputElement => {
+  ): NumberBox => {
     const { slot } = labelledRow(label, parent);
     slot.appendChild(slider);
     return liveValue(slot, slider, opts);
@@ -377,8 +377,9 @@ export function buildControls(
     { unit: " m", decimals: 1 }
   );
   // until setPlaneDomain rescales this slider to the case's world metres, its
-  // 0–1 default is meaningless — show nothing rather than a wrong unit.
-  planePosVal.value = "";
+  // 0–1 default is meaningless — show nothing (value AND unit) rather than a
+  // wrong "0.5 m"; setPlaneDomain's set() reveals the unit once it's real.
+  planePosVal.blank();
   // the row's label (the first child the labelledRow helper appends); S3c rewords
   // it per plane so the readout names the physics coordinate it sweeps.
   const planePosLabel = planePosRow.row.firstElementChild as HTMLElement;
@@ -404,7 +405,7 @@ export function buildControls(
     max: string,
     step: string,
     opts: NumberBoxOpts = {}
-  ): { slider: HTMLInputElement; box: HTMLInputElement } => {
+  ): { slider: HTMLInputElement; box: NumberBox } => {
     const { row, slot } = labelledRow(label, eqBlock);
     row.className += " roi-row"; // full-width slider + narrow label (the ROI look)
     const slider = mkRange(min, max, step, "0", "plane equation coefficient");
@@ -426,23 +427,26 @@ export function buildControls(
   function refreshEquation(): void {
     if (!planeCenter) {
       aEq.slider.value = bEq.slider.value = cEq.slider.value = dEq.slider.value = "0";
-      aEq.box.value = bEq.box.value = cEq.box.value = dEq.box.value = "";
+      aEq.box.blank();
+      bEq.box.blank();
+      cEq.box.blank();
+      dEq.box.blank();
       dirVal.textContent = "—";
       return;
     }
     aEq.slider.value = String(customNormal[0]);
     bEq.slider.value = String(customNormal[1]);
     cEq.slider.value = String(customNormal[2]);
-    aEq.box.value = customNormal[0]!.toFixed(2);
-    bEq.box.value = customNormal[1]!.toFixed(2);
-    cEq.box.value = customNormal[2]!.toFixed(2);
+    aEq.box.set(customNormal[0]!);
+    bEq.box.set(customNormal[1]!);
+    cEq.box.set(customNormal[2]!);
     // d = the offset (distance from centre): a fixed ±reach range, independent of
     // the normal — tilting the plane never shifts it along the normal.
     dEq.slider.min = String(-planeRadius);
     dEq.slider.max = String(planeRadius);
     dEq.slider.step = String(planeStep);
     dEq.slider.value = String(customOffset);
-    dEq.box.value = customOffset.toFixed(1);
+    dEq.box.set(customOffset);
     const { thetaDeg, phiDeg } = normalSpherical(customNormal);
     dirVal.textContent = `θ = ${thetaDeg.toFixed(0)}° · φ = ${phiDeg.toFixed(0)}°`;
   }
@@ -618,7 +622,7 @@ export function buildControls(
   // not the requested centre.
   const scaleSlider = (
     slider: HTMLInputElement,
-    readout: HTMLInputElement,
+    readout: NumberBox,
     min: number,
     max: number,
     step: number,
@@ -628,8 +632,9 @@ export function buildControls(
     slider.max = String(max);
     slider.step = String(step);
     slider.value = String(value);
-    // the " m" is a separate suffix span (see makeNumberBox), so only the value
-    readout.value = Number(slider.value).toFixed(1);
+    // set() writes the snapped value (and reveals the " m" unit) using the box's
+    // own decimals — the caller never re-derives the formatting.
+    readout.set(Number(slider.value));
   };
 
   return {
