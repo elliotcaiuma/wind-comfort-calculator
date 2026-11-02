@@ -1,7 +1,8 @@
 # Phase 1.12 — UI consistency pass
 
 Viewer-only. One user ask ("unify all the UI type") unpacked into five concrete
-changes, plus a companion ask that the default camera should follow the geometry:
+changes, plus a companion ask that the default camera should follow the geometry,
+plus a mid-pass add (S7) for a streamline path toggle:
 
 1. **Display menu → the same UI as FORCES, just above it.** The Display `<details>`
    is now a `metrics-section` collapsible (small-caps header + default ▸ marker),
@@ -119,6 +120,24 @@ contract) or `data/cachekey.ts` (`dirAttr` = hash input).
 - `viewer/cameraSpherical.ts` + `ui/pointInspector.ts` — unchanged (already θ/φ
   polar).
 
+### S7 — Streamline Pinned / Free path toggle (mid-pass add)
+
+User: on a cut plane (XY/YZ/XZ), let the streamlines either **stay on the plane**
+(a clean 2D slice) or be **continuous in 3D** (only the seed on the plane, the
+path may cross out of it) — a switch, shown only for the streamline mode.
+
+- **`ui/flowConfig.ts`** — `FlowChange` gains `pinToPlane: boolean` (default
+  **`true`** = pinned = the prior behaviour, so no regression on load).
+- **`ui/controls.ts`** — a **Path** segmented group (`Pinned` / `Free`, the §3a
+  primitive) under OVERLAYS; shown only when Mode = Streamlines **and** a cut
+  plane is active (`syncPathOptions()` — hoisted, called on build + mode/plane
+  handlers + `sync()`). Mirrored by `let flowPin`, read in `readFlow()`.
+- **`main.ts`** — `rebuildStreamlines` passes `planeAxis` to
+  `integrateStreamline` only when pinned (free = full 3D velocity); a `"pin"`
+  flow change **skips** the vector rebuild (vectors are always on the plane
+  layer, so a pin change can't affect them).
+- Vectors and the full-3D view are unaffected (no held axis / always on-layer).
+
 ### S5 — UI guide + CLAUDE.md
 
 - **`.claude/UI-GUIDE.md`** — the canonical UI system: the four control
@@ -139,7 +158,9 @@ contract) or `data/cachekey.ts` (`dirAttr` = hash input).
 - `app/src/viewer/cameraView.ts` — **new** (S3 default-view math + apply).
 - `app/src/viewer/scene.ts` — S3 (placeholder default, unchanged behaviour).
 - `app/src/viewer/windIndicator.ts` — S4 comment fix.
-- `app/src/main.ts` — S3 apply-on-load + reset wiring.
+- `app/src/main.ts` — S3 apply-on-load + reset wiring; S7 pin-aware
+  `rebuildStreamlines` + skip-vector-rebuild on `"pin"`.
+- `app/src/ui/flowConfig.ts` — S7 `pinToPlane` field.
 - `app/index.html` — S1 panel CSS; S2 button + select skins.
 - `app/tests/cameraView.test.ts` — **new** (S3 `defaultView` pure math).
 - `.claude/UI-GUIDE.md` — **new** (S5).
@@ -155,9 +176,11 @@ contract) or `data/cachekey.ts` (`dirAttr` = hash input).
 - `displayConfig` / `flowConfig` tests — unchanged (the state transitions are
   untouched; only the DOM control changed).
 
-## Stages (one by one; fact-check on :5174 then commit each; /code-review at the end)
+## Stages (one by one; fact-check on :5174 then commit each; push each commit to
+## GitHub; /code-review at the end)
 
-**STATUS: S1 done + fact-checked (2026-11-02). S2–S5 pending.**
+**STATUS: S1–S5 done + fact-checked (2026-11-02). S7 (Pinned/Free) done. S6
+(final /code-review) pending.**
 
 1. **S1 — Display reposition + metrics-section UI.** (done) → commit.
 2. **S2 — Unified controls** (segmented + toggle buttons + themed selects).
@@ -170,7 +193,10 @@ contract) or `data/cachekey.ts` (`dirAttr` = hash input).
 4. **S4 — Coordinate unification** (wind full words). Fact-check: status bar reads
    "azimuth 0° · elevation 0°"; no `az`/`el` abbreviations remain in the UI. → commit.
 5. **S5 — UI guide + CLAUDE.md.** → commit.
-6. **Final `/code-review`** on the working tree (Standards + Spec vs this doc).
+6. **S7 — Streamline Pinned/Free path toggle.** Fact-check: Path row hidden on
+   3D, shown on a cut plane (Pinned default), Free toggles the 3D paths, hidden
+   for Vectors, no errors. → commit.
+7. **S6 — Final `/code-review`** on the working tree (Standards + Spec vs this doc).
 
 ## Verification
 

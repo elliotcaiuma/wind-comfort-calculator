@@ -1,0 +1,240 @@
+# UI Guide — the viewer's control system
+
+Canonical reference for the web viewer's UI (the three.js app in `app/`). Every
+future UI feature should be built from the **primitives below**, not by inventing
+new control shapes. If a new primitive seems necessary, that's a signal to stop
+and reconsider — the panel should stay one visual family.
+
+All CSS lives in the inline `<style>` in **`app/index.html`** (there is no
+`.css` file). All control DOM is built in **`app/src/ui/controls.ts`** (top bar +
+the Display panel) and **`app/src/ui/metricsPanel.ts`** (the metric sections);
+the small double-click-to-edit readout is **`app/src/ui/editableValue.ts`**.
+
+## 1. Layout
+
+```
+#app (flex column)
+├─ h1  (title)
+├─ #controls  (top bar — the case selector: building / facade / speed /
+│              azimuth / placement; a horizontal wrap of themed selects)
+├─ #main (flex row, the body)
+│  ├─ #viewport (the three.js canvas; flex:1)
+│  │  ├─ .legend         (top-right colorbar overlay)
+│  │  ├─ .gizmo-readout  (bottom-left camera/axis readout)
+│  │  └─ .probe-readout  (click-to-probe tooltip, positioned by JS)
+│  └─ #metrics  (right aside, fixed 244px, scrolls; the metric + control stack)
+└─ #status  (bottom status bar: case label + voxel count + Cd)
+```
+
+### The `#metrics` aside — order (top to bottom)
+
+`main.ts` + `metricsPanel.ts` assemble it. The **first two are persistent**
+(created once, updated in place on each load); the rest are rebuilt inside
+`.metrics-body` on each load. Keep the order:
+
+1. `.metrics-badge` — the Lawson comfort badge (e.g. "sitting (p10 1.91 m/s)"),
+   a persistent slot updated in place.
+2. `.display-menu` — the **Display** `<details>` (a `metrics-section`
+   collapsible, see §2). A persistent sibling `main.ts` inserts between the
+   badge and `.metrics-body`. This is where all the flow/slice/overlay controls
+   live (§4).
+3. `.metrics-body` — the metric sections (FORCES, FLOW CONDITIONS, CONVERGENCE,
+   MESH QUALITY, COORDINATES, …), each a `metrics-section` collapsible (§2),
+   plus the `.coord-control` (Coordinate frame select).
+4. `.roi-block` — region-of-interest sliders + focus/reset buttons.
+5. `.point-inspector` — the point-probe inputs + readout.
+
+When adding an aside block, append it in this order and give it the shared
+`border-top: 1px solid #22303c` separator if it's a sibling below the body.
+
+## 2. The collapsible section (`.metrics-section`)
+
+The single container for any grouped, expandable block (FORCES, FLOW, the
+Display panel, …). It is a native `<details>`:
+
+```html
+<details class="metrics-section">
+  <summary>Forces</summary>          <!-- small-caps header, default ▸ marker -->
+  <dl class="metrics">               <!-- two-column label/value grid -->
+    <dt>Drag</dt><dd>1.401</dd>
+  </dl>
+</details>
+```
+
+- **Collapsed on load** by default (no `open` attr) — the metric sections open
+  empty so the badge + the aside stay tidy; opening one persists per-section.
+- The `<summary>` gets its small-caps + ▸ styling from the shared
+  `details.metrics-section summary` rule. **Do not** restyle a summary
+  individually — the Display panel deliberately carries the *same* class
+  (`"metrics-section display-menu"`) so it reads as a sibling of FORCES.
+- Metric rows use the `dl.metrics` / `dt` / `dd` grid (label left, value right,
+  `tabular-nums`).
+
+## 3. Control primitives
+
+Four primitives cover every control in the panel. Use exactly these.
+
+### 3a. Segmented button group — `.seg` / `.seg-btn`
+
+For a **mutually-exclusive choice** (one active at a time). Used for **Mode
+(Streamlines / Vectors)** and **Path (Pinned / Free)**.
+
+```html
+<span class="seg">
+  <button type="button" class="seg-btn active">Streamlines</button>
+  <button type="button" class="seg-btn">Vectors</button>
+</span>
+```
+
+- One `.seg-btn.active` (filled blue) at a time; exclusivity is **`active`-class
+  bookkeeping** in the click handler, not a native radio. The pattern:
+
+  ```ts
+  b.addEventListener("click", () => {
+    if (b.classList.contains("active")) return;              // no-op if already active
+    for (const x of btns.values()) x.classList.toggle("active", x === b);
+    // …update state, sync show/hide, emit
+  });
+  ```
+
+- Use this (not radios) whenever the choices are one-of-N and adjacent.
+
+### 3b. Toggle button — `.tgl`
+
+For an **independent ON/OFF** (not mutually exclusive). Used for the overlays
+(Slice, Force arrows, Wind indicator, Ground plane).
+
+```html
+<button type="button" class="tgl active">Wind indicator</button>
+```
+
+- `.active` = ON (filled, blue indicator dot via `::before`); no `.active` = OFF
+  (dim). Clicking flips the class and state.
+- A toggle can be `disabled` (`.tgl:disabled`, opacity 0.45) — e.g. the Force
+  arrows button is disabled when the loaded case has no forces block.
+
+### 3c. Themed dropdown — any `<select>`
+
+Every `<select>` in the app (top-bar case selector **and** the aside's
+Plane / Axis / Colour / Coordinates selects) shares **one** skin via the
+`#metrics select` / `#controls select` / `.coord-control select` rules. Never
+ship a native unstyled select. Set `title` for a tooltip.
+
+### 3d. Labelled slider row with editable readout
+
+The shape for any continuous value (Density, Position, Opacity, Vector size,
+the ROI sliders). A `.display-row` with a fixed-width label on the left and a
+`slot` for the control on the right; for a range, append the slider **and** a
+live value readout:
+
+```html
+<div class="display-row">
+  <span class="display-rowlabel">Density</span>
+  <span class="display-rowctrl">
+    <input type="range" …>
+    <span class="display-val">0.40</span>   <!-- live, double-click-to-edit -->
+  </span>
+</div>
+```
+
+- `controls.ts` has helpers for this — **use them, don't hand-build**:
+  `labelledRow(label, parent)` → `{ row, slot }`; `mkRange(min,max,step,value,title)`;
+  `liveSliderRow(label, slider, fmt, parent)` (row + slider + readout, returns the
+  readout span so the caller can refresh/blank it after a programmatic value
+  change); `liveValue(slot, slider, fmt)` for the readout alone.
+- The readout is backed by **`ui/editableValue.ts`** (`makeEditableReadout`): it
+  shows the live value and is **double-click-to-type** as well as draggable.
+  Every value readout uses this one helper.
+- A slider whose domain is set later (Position, the slice Position) is built on
+  a plain `labelledRow` (not `liveSliderRow`) when a `sync*` must be able to hide
+  the whole row; its readout is blanked until the domain is resolved so the first
+  paint never shows a stale "0.5 m".
+
+### 3e. Action button — `.reset-view`
+
+For a one-shot **action** (not a state toggle) — currently "Back to default
+view". Outlined with accent text (distinct from the filled `.tgl` overlays).
+Reuse this class for future action buttons.
+
+## 4. The Display panel, row by row
+
+`controls.ts` builds it as a `metrics-section` (`"metrics-section display-menu"`)
+whose body is a `.display-panel`. Rows are grouped under `.display-section`
+small-caps headers:
+
+- **Flow** — `Mode` (segmented Streamlines/Vectors), `Plane` (themed dropdown
+  3D/XY/YZ/XZ), `Position` (slider, hidden on 3D; label rewords per plane:
+  "Height (z)" / "Depth (y)" / "Across (x)"), `Density` (slider + readout),
+  `Vector` (slider + readout, **Vectors mode only**), `Path` (segmented
+  Pinned/Free, **Streamlines + a cut plane only**).
+- **Slice** — `Axis` (dropdown), `Position` (slider), `Colour` (dropdown),
+  `Opacity` (slider). (The Slice *on/off* is a toggle in Overlays.)
+- **Overlays** — `Slice`, `Force arrows`, `Wind indicator`, `Ground plane`
+  (toggle buttons) + the `Path` segmented group.
+
+**Show/hide pattern:** rows that depend on other state use a hoisted `sync*()`
+function (e.g. `syncFlowOptions`, `syncPlaneOptions`, `syncPathOptions`) that
+sets `row.style.display`. Call it on **build**, on every relevant control's
+handler, and inside `sync()` (the re-sync after a case load). Never leave a
+row's visibility set in one place only.
+
+The flow sub-state (mode, plane, density, size, position, pin) lives in
+`FlowChange` (`ui/flowConfig.ts`) / `DisplayState` (`ui/displayConfig.ts`) —
+**pure, unit-tested**. The DOM is a thin layer: a click updates the pure state
+via its setter, then emits; `main.ts` reacts by rebuilding the scene. Add a new
+flow control by (1) adding the field to the pure type + a test, (2) building the
+control, (3) reading it in `readFlow()` / the emit, (4) consuming it in
+`main.ts`.
+
+## 5. Two coordinate frames (do not mix)
+
+There are **two** angular frames, and they must be labelled distinctly:
+
+| Frame | Used for | Symbols | Display |
+|---|---|---|---|
+| **Polar** | the **camera** position + the **point** inspector | θ (from up) / φ (azimuth) | θ/φ — the *polar* symbols are fine here |
+| **Wind** | the flow **direction** | — | **azimuth / elevation, in full words** (no θ/φ, no `az`/`el`) |
+
+- Wind direction is `d = (cos(el)·cos(az), cos(el)·sin(az), sin(el))`, az =
+  azimuth the wind blows *toward* (0° = +x), el = elevation (+ = up).
+- **Never** abbreviate the wind frame as `az`/`el` in user-facing text — spell
+  "azimuth"/"elevation".
+- The **data layer keeps `az`/`el`**: the `CaseEntry.az/el` fields and
+  `cachekey.dirAttr("az=…;el=…")` are the **hash + sidecar contract** — do not
+  rename them. Full words are a *display* concern only.
+- `el: HTMLElement` (a DOM element) is unrelated — it's "element".
+
+## 6. Palette & typography tokens
+
+| Token | Value | Use |
+|---|---|---|
+| bg | `#101418` | page |
+| panel | `#1a2027` | controls, buttons, inputs |
+| panel-alt | `#14232f` | active/hover fill |
+| border | `#3d4f61` | control borders |
+| border-soft | `#22303c` | section/row separators, viewport border |
+| accent | `#2a9df4` | active state, focus, links |
+| accent-hover | `#4db3ff` | hover border/text |
+| text | `#e6edf3` | body |
+| dark-on-accent | `#0b0f13` | text on a filled accent button |
+
+- Body `system-ui`; numeric readouts use `font-variant-numeric: tabular-nums`
+  so digits don't jitter. Small-caps headers: `text-transform: uppercase`,
+  `letter-spacing: ~0.06–0.09em`, `opacity: ~0.5–0.85`.
+- Overlay chips (`.legend`, `.gizmo-readout`, `.probe-readout`) use
+  `rgba(16,20,24,0.82)` bg + `border-radius:6px`; the probe readout is the
+  accent-blue filled chip.
+
+## 7. Rules for new UI work
+
+1. **Use the primitives** (§3). A new control must be one of: segmented group,
+   toggle button, themed dropdown, labelled slider row, or action button.
+2. **Pure state first.** Put new state in a pure, unit-tested module
+   (`flowConfig` / `displayConfig` / …); the DOM is a thin adapter. TDD the
+   pure seam before wiring the DOM.
+3. **Keep the aside order** (§1) and the `metrics-section` pattern (§2) — new
+   grouped blocks are collapsible `metrics-section`s, not bespoke cards.
+4. **Show/hide via `sync*()`** (§4) on build + every relevant handler + `sync()`.
+5. **Value readouts** go through `editableValue.ts` so they stay typeable.
+6. **Fact-check on :5174** (headless CDP), then `/code-review`, then commit
+   (house per-stage loop — see `CLAUDE.md`).

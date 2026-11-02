@@ -60,4 +60,17 @@ Two skill packs drive the per-stage loop. Invoke via the `Skill` tool or the mat
 - **`/browse` is the ONLY web-browsing tool.** Never use the `mcp__claude-in-chrome__*` tools.
 - `/gstack-upgrade` refreshes the install; `~/.claude/skills/gstack/bin/gstack-doctor` diagnoses problems.
 
-**The house per-stage loop** (each `.claude/PHASE-*.md` restates it): implement one stage → fact-check live on **:5174** (headless Chrome CDP smoke — never 5173, that's RTWT) → `/mattpocock-skills:code-review` (Standards + Spec) → commit with the `Co-Authored-By: Claude Code` line. Update the memory folder + the parent `bussiness/CLAUDE.md` Status Log when a phase completes.
+**The house per-stage loop** (each `.claude/PHASE-*.md` restates it): implement one stage → fact-check live on **:5174** (headless Chrome CDP smoke — never 5173, that's RTWT) → `/mattpocock-skills:code-review` (Standards + Spec) → commit with the `Co-Authored-By: Claude Code` line → **`git push` to GitHub** (repo `github.com/elliotcaiuma/wind-comfort-calculator`, branch `main`). **Every commit is pushed, not just phase completions.** Update the memory folder + the parent `bussiness/CLAUDE.md` Status Log when a phase completes.
+
+## UI conventions
+
+The web viewer's UI is a single visual family — **all new UI work uses the
+primitives in `.claude/UI-GUIDE.md`, not new shapes.** Read that guide before
+adding or restyling any control. In short: segmented button groups (one-of-N
+modes), toggle buttons (independent on/off), one shared themed `<select>` skin,
+and labelled slider rows with double-click-to-edit readouts (`ui/editableValue.ts`);
+grouped blocks are `metrics-section` collapsibles in the `#metrics` aside; the
+Display panel lives just above FORCES. Two coordinate frames: **polar θ/φ** for
+the camera/point, **azimuth/elevation in full words** for the wind (the data-layer
+`az`/`el` fields + `cachekey` `dirAttr` are the hash/sidecar contract and stay
+abbreviated). Palette + typography tokens are in the guide.
