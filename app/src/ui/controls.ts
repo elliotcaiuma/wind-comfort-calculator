@@ -444,7 +444,7 @@ export function buildControls(
     dEq.slider.value = String(customOffset);
     dEq.box.value = customOffset.toFixed(1);
     const { thetaDeg, phiDeg } = normalSpherical(customNormal);
-    dirVal.textContent = `θ ${thetaDeg.toFixed(0)}° · φ ${phiDeg.toFixed(0)}°`;
+    dirVal.textContent = `θ = ${thetaDeg.toFixed(0)}° · φ = ${phiDeg.toFixed(0)}°`;
   }
   refreshEquation();
 
