@@ -214,12 +214,13 @@ export function computeMetrics(
     const model = solverModelLabel(sv.model);
     const solver: MetricRow[] = [
       { label: "model", value: sv.turbulence ? `${model} (${sv.turbulence})` : model },
-      { label: "solver", value: sv.application },
+      { label: "application", value: sv.application },
     ];
     const groups = sv.solvers ?? [];
     // One row summarising a per-group attribute: a bare value when every group
-    // shares it, else one labelled value per group ("0.1 (p) · 0.3 (U, k, ω,
-    // νt)"). null when no group carries the attribute.
+    // shares it, else one label-first value per group ("p: 0.1 · U, k, ω, νt:
+    // 0.3"). The label leads (not trailing) so each pair reads as
+    // "equations: setting". null when no group carries the attribute.
     const groupRow = (
       pick: (g: SolverTolerance) => string | undefined
     ): string | null => {
@@ -228,7 +229,7 @@ export function computeMetrics(
       if (vals.every((v) => v === vals[0])) return vals[0]!;
       return groups
         .map((g) =>
-          pick(g) != null ? `${pick(g)} (${solverEquationsLabel(g.equations)})` : null
+          pick(g) != null ? `${solverEquationsLabel(g.equations)}: ${pick(g)}` : null
         )
         .filter((s): s is string => s != null)
         .join(" · ");
@@ -242,8 +243,8 @@ export function computeMetrics(
     const abs = tol((g) => g.tolerance);
     const rel = tol((g) => g.relTol);
     if (lin != null) solver.push({ label: "linear solver", value: lin });
-    if (abs != null) solver.push({ label: "abs tol", value: abs });
-    if (rel != null) solver.push({ label: "rel tol", value: rel });
+    if (abs != null) solver.push({ label: "abs tolerance", value: abs });
+    if (rel != null) solver.push({ label: "rel tolerance", value: rel });
     sections.push({ id: "solver", title: "Solver", rows: solver });
   }
 

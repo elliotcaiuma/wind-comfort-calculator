@@ -29,17 +29,7 @@ import {
   type FlowChange,
   type FlowPlane,
 } from "./flowConfig";
-import { makeEditableReadout } from "./editableValue";
-
-export type Axis = 0 | 1 | 2;
-export type SliceMode = "speed" | "cp";
-
-export interface SliceChange {
-  axis: Axis;
-  value: number;
-  mode: SliceMode;
-  opacity: number;
-}
+import { makeNumberBox, type NumberBoxOpts } from "./editableValue";
 
 /** What changed when a display-state mutation is emitted. */
 export type DisplayChange = OverlayKey | "flow" | "flowVisible";
@@ -52,8 +42,6 @@ export interface ControlsHandlers {
   onCaseSelect: (key: string) => void;
   /** a display-state overlay / flow-mode change */
   onDisplay: (state: DisplayState, changed: DisplayChange) => void;
-  /** a slice sub-control (axis/position/mode/opacity) changed */
-  onSlice: (s: SliceChange) => void;
   /** a flow sub-control changed; `changed` names which one fired */
   onFlow: (f: FlowChange, changed: FlowSubKey) => void;
   /** "Back to default view" — reset the camera to the geometry-driven default */
@@ -63,8 +51,6 @@ export interface ControlsHandlers {
 export interface Controls {
   /** the current display state (live) */
   state: () => DisplayState;
-  /** the current slice sub-control values (live) */
-  slice: () => SliceChange;
   /** the current flow sub-control values (plane/density/vector size; live) */
   flow: () => FlowChange;
   /** populate the grouped case selector (building/facade/speed/az/placement) */
@@ -73,8 +59,6 @@ export interface Controls {
   setCurrentCase: (sel: GroupedSelection) => void;
   /** enable/disable the force-arrows control for the loaded case */
   setForcesAvailable: (ok: boolean) => void;
-  /** scale the slice position slider to the current axis's domain (value = centre) */
-  setSliceDomain: (min: number, max: number, step: number, value: number) => void;
   /** scale the flow-plane Position slider to the held axis's domain (value = centre).
    *  No-op from main.ts when the plane is "3d" (nothing to sweep). */
   setPlaneDomain: (min: number, max: number, step: number, value: number) => void;
@@ -86,7 +70,6 @@ export interface Controls {
 }
 
 const OVERLAYS: { key: OverlayKey; label: string }[] = [
-  { key: "slice", label: "Slice" },
   { key: "forceArrows", label: "Force arrows" },
   { key: "windIndicator", label: "Wind indicator" },
   { key: "groundPlane", label: "Ground plane" },
@@ -99,15 +82,12 @@ export function buildControls(
   // no #controls: a no-op handle so callers needn't branch
   if (!container) {
     const s = defaultDisplayState();
-    const noSlice: SliceChange = { axis: 0, value: 0, mode: "speed", opacity: 0.75 };
     return {
       state: () => s,
-      slice: () => noSlice,
       flow: () => defaultFlow(),
       setCases: () => {},
       setCurrentCase: () => {},
       setForcesAvailable: () => {},
-      setSliceDomain: () => {},
       setPlaneDomain: () => {},
       // never relocated (no top bar); main.ts guards against attaching it
       displayMenu: document.createElement("details"),
@@ -271,28 +251,28 @@ export function buildControls(
     s.title = title;
     return s;
   };
-  // a live value readout appended after `slider`; `fmt` maps the raw slider
-  // value to its display text. Delegates to the shared double-click-to-edit
-  // readout (ui/editableValue.ts) so every value readout is typeable as well as
-  // draggable. Returns the span so callers can refresh/blank it after a
-  // programmatic value change (e.g. setSliceDomain).
+  // a live value box appended after `slider`; delegates to the shared
+  // always-on number box (ui/editableValue.ts) so every value readout is a
+  // visible, typeable box as well as a draggable slider. Returns the
+  // `<input>` so callers can refresh/blank it after a programmatic value
+  // change (e.g. setSliceDomain).
   const liveValue = (
     slot: HTMLElement,
     slider: HTMLInputElement,
-    fmt: (v: string) => string
-  ): HTMLElement => makeEditableReadout(slot, slider, fmt);
-  // a labelled row holding a range slider + its live value readout (the
-  // Density/Position/Opacity shape). Returns the readout span so a caller can
-  // refresh it after a programmatic value change.
+    opts: NumberBoxOpts = {}
+  ): HTMLInputElement => makeNumberBox(slot, slider, opts);
+  // a labelled row holding a range slider + its live value box (the
+  // Density/Position/Opacity shape). Returns the box so a caller can refresh
+  // it after a programmatic value change.
   const liveSliderRow = (
     label: string,
     slider: HTMLInputElement,
-    fmt: (v: string) => string,
+    opts: NumberBoxOpts = {},
     parent: HTMLElement = panel
-  ): HTMLElement => {
+  ): HTMLInputElement => {
     const { slot } = labelledRow(label, parent);
     slot.appendChild(slider);
-    return liveValue(slot, slider, fmt);
+    return liveValue(slot, slider, opts);
   };
 
   // ── FLOW ──
@@ -366,11 +346,11 @@ export function buildControls(
   const planePosVal = liveValue(
     planePosRow.slot,
     planePosSlider,
-    (v) => `${Number(v).toFixed(1)} m`
+    { unit: " m", decimals: 1 }
   );
   // until setPlaneDomain rescales this slider to the case's world metres, its
   // 0–1 default is meaningless — show nothing rather than a wrong unit.
-  planePosVal.textContent = "";
+  planePosVal.value = "";
   // the row's label (the first child the labelledRow helper appends); S3c rewords
   // it per plane so the readout names the physics coordinate it sweeps.
   const planePosLabel = planePosRow.row.firstElementChild as HTMLElement;
@@ -394,7 +374,7 @@ export function buildControls(
     String(dfl.density),
     "flow density (more = denser)"
   );
-  liveSliderRow("Density", densitySlider, (v) => Number(v).toFixed(2));
+  liveSliderRow("Density", densitySlider, { decimals: 2 });
 
   // vector arrow length (vectors mode only) + live value. Kept on labelledRow
   // (not liveSliderRow) because syncFlowOptions must hide the whole ROW in
@@ -408,7 +388,7 @@ export function buildControls(
   );
   const vectorRow = labelledRow("Vector");
   vectorRow.slot.appendChild(sizeSlider);
-  liveValue(vectorRow.slot, sizeSlider, (v) => Number(v).toFixed(2));
+  liveValue(vectorRow.slot, sizeSlider, { decimals: 2 });
 
   // A function declaration: hoisted to the top of buildControls, so the
   // flow-mode radio handler above (defined earlier in this function) can call
@@ -417,74 +397,6 @@ export function buildControls(
     vectorRow.row.style.display = state.flow === "vectors" ? "" : "none";
   }
   syncFlowOptions();
-
-  // ── SLICE group ──
-  // Built before the overlay checkboxes so their change handler (below) can
-  // reference it, but appended to the panel LAST so it renders after Overlays.
-  const sliceGroup = document.createElement("div");
-  sliceGroup.className = "display-group";
-  if (!state.slice) sliceGroup.style.display = "none";
-  section("Slice", sliceGroup);
-
-  // slice axis (x / y / z)
-  const axisSel = document.createElement("select");
-  axisSel.title = "slice axis";
-  for (const [a, lab] of [
-    [0, "x"],
-    [1, "y"],
-    [2, "z"],
-  ] as const) {
-    const o = document.createElement("option");
-    o.value = String(a);
-    o.textContent = lab;
-    axisSel.appendChild(o);
-  }
-  labelledRow("Axis", sliceGroup).slot.appendChild(axisSel);
-
-  // slice position (world metres once setSliceDomain is called) + live value
-  const posSlider = mkRange(
-    "0",
-    "1",
-    "0.1",
-    "0.5",
-    "slice position (metres along the axis)"
-  );
-  const posVal = liveSliderRow(
-    "Position",
-    posSlider,
-    (v) => `${Number(v).toFixed(1)} m`,
-    sliceGroup
-  );
-  // until setSliceDomain rescales this slider to the case's world metres, its
-  // 0–1 default is meaningless — show nothing rather than a wrong unit.
-  posVal.textContent = "";
-
-  // slice colour mode (|U| = speed, Cp = pressure coefficient)
-  const modeSel = document.createElement("select");
-  modeSel.title = "slice colour (|U| = speed, Cp = pressure coefficient)";
-  const mSpeed = document.createElement("option");
-  mSpeed.value = "speed";
-  mSpeed.textContent = "|U|";
-  const mCp = document.createElement("option");
-  mCp.value = "cp";
-  mCp.textContent = "Cp";
-  modeSel.append(mSpeed, mCp);
-  labelledRow("Colour", sliceGroup).slot.appendChild(modeSel);
-
-  // slice opacity + live value
-  const opSlider = mkRange("0.1", "1", "0.05", "0.75", "slice opacity");
-  liveSliderRow("Opacity", opSlider, (v) => Number(v).toFixed(2), sliceGroup);
-
-  const readSlice = (): SliceChange => ({
-    axis: Number(axisSel.value) as Axis,
-    value: Number(posSlider.value),
-    mode: modeSel.value as SliceMode,
-    opacity: Number(opSlider.value),
-  });
-  for (const el of [axisSel, modeSel] as const)
-    el.addEventListener("change", () => handlers.onSlice(readSlice()));
-  for (const el of [posSlider, opSlider] as const)
-    el.addEventListener("input", () => handlers.onSlice(readSlice()));
 
   const readFlow = (): FlowChange => ({
     plane: planeSel.value as FlowPlane,
@@ -502,36 +414,14 @@ export function buildControls(
   sizeSlider.addEventListener("input", () => handlers.onFlow(readFlow(), "size"));
   planePosSlider.addEventListener("input", () => handlers.onFlow(readFlow(), "position"));
 
-  // ── OVERLAYS ──
-  // Independent on/off toggles — full-width toggle BUTTONS (`.tgl`), one per
-  // overlay, with a clear ON (blue indicator + border) / OFF (dim) state.
-  // Replaces the old checkboxes so every control in the panel is a button,
-  // not a mix of radios + checkboxes. The slice group follows the Slice toggle.
-  section("Overlays");
-  const overlayButtons = new Map<OverlayKey, HTMLButtonElement>();
-  for (const { key, label } of OVERLAYS) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "tgl" + (state[key] ? " active" : "");
-    b.textContent = label;
-    b.addEventListener("click", () => {
-      if (b.disabled) return;
-      state = toggleOverlay(state, key);
-      for (const [k, btn] of overlayButtons) btn.classList.toggle("active", state[k]);
-      sliceGroup.style.display = state.slice ? "" : "none";
-      emit(key);
-    });
-    panel.appendChild(b);
-    overlayButtons.set(key, b);
-  }
-
   // ── streamline path on a cut plane: Pinned | Free ──
   // A MODE of the streamlines (not an overlay), so a segmented group (one active).
   // Pinned = the held axis is zeroed and the path stays a clean 2D slice (the
   // default, Phase 1.9). Free = integrate the full 3D velocity, so only the seed
   // sits on the plane and the path may cross out of it ("the scheme before").
   // Shown only for streamlines on a cut plane: vectors are always sampled on the
-  // plane layer (unaffected), and "3d" has no plane to cross.
+  // plane layer (unaffected), and "3d" has no plane to cross. Sits ABOVE the
+  // overlay toggles (it is a streamline mode, not an overlay).
   const pathRow = labelledRow("Path");
   pathRow.row.title =
     "streamline path on the cut plane — Pinned: held to the plane · Free: continuous, may cross out of it (only the seed stays on the plane)";
@@ -565,8 +455,27 @@ export function buildControls(
   }
   syncPathOptions();
 
-  // the slice group renders after the overlays
-  panel.appendChild(sliceGroup);
+  // ── OVERLAYS ──
+  // Independent on/off toggles — full-width toggle BUTTONS (`.tgl`), one per
+  // overlay, with a clear ON (blue indicator + border) / OFF (dim) state.
+  // Replaces the old checkboxes so every control in the panel is a button,
+  // not a mix of radios + checkboxes.
+  section("Overlays");
+  const overlayButtons = new Map<OverlayKey, HTMLButtonElement>();
+  for (const { key, label } of OVERLAYS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tgl" + (state[key] ? " active" : "");
+    b.textContent = label;
+    b.addEventListener("click", () => {
+      if (b.disabled) return;
+      state = toggleOverlay(state, key);
+      for (const [k, btn] of overlayButtons) btn.classList.toggle("active", state[k]);
+      emit(key);
+    });
+    panel.appendChild(b);
+    overlayButtons.set(key, b);
+  }
 
   // "Back to default view" — an ACTION button (not a state toggle) at the bottom
   // of the Display panel. It emits onResetView; main.ts applies the adaptive
@@ -582,10 +491,10 @@ export function buildControls(
   // rescale a range slider to a world-metre domain and refresh its readout from
   // the SNAPPED value: the browser clamps `value` to the step grid, so the
   // readout must show where the thumb (and hence the drawn layer) actually sits,
-  // not the requested centre. Shared by the slice + flow-plane Position sliders.
+  // not the requested centre.
   const scaleSlider = (
     slider: HTMLInputElement,
-    readout: HTMLElement,
+    readout: HTMLInputElement,
     min: number,
     max: number,
     step: number,
@@ -595,13 +504,13 @@ export function buildControls(
     slider.max = String(max);
     slider.step = String(step);
     slider.value = String(value);
-    readout.textContent = `${Number(slider.value).toFixed(1)} m`;
+    // the " m" is a separate suffix span (see makeNumberBox), so only the value
+    readout.value = Number(slider.value).toFixed(1);
   };
 
   return {
     displayMenu: details,
     state: () => state,
-    slice: readSlice,
     flow: readFlow,
     setCases: (list) => {
       cases = list;
@@ -629,14 +538,11 @@ export function buildControls(
       const b = overlayButtons.get("forceArrows");
       if (b) b.disabled = !ok;
     },
-    setSliceDomain: (min, max, step, value) =>
-      scaleSlider(posSlider, posVal, min, max, step, value),
     setPlaneDomain: (min, max, step, value) =>
       scaleSlider(planePosSlider, planePosVal, min, max, step, value),
     sync: (s) => {
       state = s;
       for (const [k, btn] of overlayButtons) btn.classList.toggle("active", s[k]);
-      sliceGroup.style.display = s.slice ? "" : "none";
       for (const [m, btn] of flowModeBtns) btn.classList.toggle("active", m === s.flow);
       syncFlowOptions();
       syncPathOptions();

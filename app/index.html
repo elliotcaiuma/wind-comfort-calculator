@@ -101,15 +101,31 @@
         flex: 1;
       }
       .display-row input[type="range"] {
-        width: 96px;
+        /* 82px (not 96) so the row still fits the always-on number box + unit */
+        width: 82px;
         accent-color: #2a9df4;
       }
+      /* the slider value is an always-on number box (like the coordinate
+         fields), not a plain readout — type a number to set it. */
       .display-val {
+        /* fixed small box, non-shrinking (the slider flex yields to it); Chrome
+           holds number inputs at a ~66px intrinsic floor, so the box fits a
+           5-digit value like "112.6". */
+        width: 64px;
+        flex: 0 0 auto;
+        background: #1a2027;
+        color: #e6edf3;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        padding: 0.14rem 0.3rem;
+        font-size: 0.78rem;
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+      }
+      .display-unit {
         font-size: 0.75rem;
         opacity: 0.7;
-        font-variant-numeric: tabular-nums;
-        min-width: 46px;
-        text-align: right;
+        white-space: nowrap;
       }
       /* segmented button group (Streamlines / Vectors mode) — one .active
          (filled) button at a time; mutual exclusivity by construction. */
@@ -319,7 +335,10 @@
       }
       dl.metrics {
         display: grid;
-        grid-template-columns: 1fr auto;
+        /* label auto / value 1fr (not 1fr / auto): the value column is
+           flexible, so a long per-equation value wraps within the aside
+           instead of squeezing the label column. */
+        grid-template-columns: auto 1fr;
         gap: 0.15rem 0.75rem;
         margin: 0;
       }
@@ -331,6 +350,7 @@
         margin: 0;
         text-align: right;
         font-variant-numeric: tabular-nums;
+        overflow-wrap: break-word;
       }
       details.metrics-section {
         margin-bottom: 0.5rem;

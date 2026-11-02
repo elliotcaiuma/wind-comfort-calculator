@@ -1,8 +1,8 @@
 // Entry point: scene + case load. The top-bar control UI (case picker + the
 // Display ▾ menu) lives in ui/controls.ts; the legend (top-right) and the
 // axes/direction gizmo (bottom-left) are viewport overlays. Applying a display
-// state to the scene (show/hide + slice build) is inlined here, since it needs
-// the per-case field data.
+// state to the scene (show/hide) is inlined here, since it needs the per-case
+// field data.
 import * as THREE from "three";
 import { caseMode, type CaseEntry, type Manifest } from "./data/cases";
 import {
@@ -48,8 +48,6 @@ import {
 import { formatReadout, type CoordMode } from "./viewer/cameraSpherical";
 import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
 import { applyDefaultView, createScene } from "./viewer/scene";
-import { sliceField } from "./viewer/slice";
-import { buildSlicePlane } from "./viewer/slicePlane";
 import { buildStreamlines } from "./viewer/streamlines";
 import { buildVectorQuiver, quiverSamples } from "./viewer/vectors";
 import { buildWindIndicator } from "./viewer/windIndicator";
@@ -90,7 +88,7 @@ function disposeGroup(g: THREE.Group): void {
 async function main(): Promise<void> {
   const handles = createScene(viewport);
 
-  // colour legend (top-right); its mode follows the active slice / streamline LUT
+  // colour legend (top-right); the streamline/vector LUT is |U| (speed)
   const legendEl = createLegend();
   legendEl.style.display = "none";
   viewport.appendChild(legendEl);
@@ -176,20 +174,18 @@ async function main(): Promise<void> {
   let vectors: THREE.Group | null = null;
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
-  let sliceMesh: THREE.Mesh | null = null;
   let probe: ProbeHandles | null = null;
   // case-load generation: a load is superseded if a newer one started after it
   let gen = 0;
   // the currently-loaded case (read by the Ground/Float toggle handler)
   let currentEntry: CaseEntry | null = null;
 
-  // per-case slice state (set in load)
+  // per-case field state (set in load)
   let slVel: UniformField | null = null;
   let slPres: UniformField | null = null;
   let slPRef = 0;
   let slQ = 1;
   let slVMax: number | null = null;
-  let slMode: "speed" | "cp" = "speed";
   let slBBox: BBox | null = null;
   let slGrid: GridBox | null = null;
   // the adaptive default framing is applied ONCE (the first load), so a case
@@ -209,49 +205,16 @@ async function main(): Promise<void> {
     return;
   }
 
-  // ---- slice build / teardown (needs the per-case fields) ----
-  function removeSlice(): void {
-    if (!sliceMesh) return;
-    handles.scene.remove(sliceMesh);
-    sliceMesh.geometry.dispose();
-    (sliceMesh.material as THREE.Material).dispose();
-    sliceMesh = null;
-  }
-  function updateSlice(): void {
-    if (!slVel || !slPres || !slGrid) return;
-    removeSlice();
-    const sc = controls.slice();
-    const field = sc.mode === "speed" ? slVel : slPres;
-    const s = sliceField(field, { axis: sc.axis, value: sc.value });
-    if (!s) return;
-    slMode = sc.mode;
-    sliceMesh = buildSlicePlane(s, {
-      mode: sc.mode,
-      opacity: sc.opacity,
-      vMax: slVMax ?? 10,
-      q: slQ,
-      pRef: slPRef,
-      bbox: slBBox ?? undefined,
-    });
-    handles.scene.add(sliceMesh);
-  }
-
-  // ---- legend: follow the active colour mode (slice mode if slicing, else |U|) ----
-  function refreshLegend(state: DisplayState): void {
+  // ---- legend: the streamline/vector LUT is |U| (speed) ----
+  function refreshLegend(): void {
     if (slVMax == null) return; // no case loaded yet
-    const mode = state.slice ? slMode : "speed";
-    renderLegend(
-      legendEl,
-      scaleForMode(mode, slVMax),
-      mode === "speed" ? "|U| (m/s)" : "Cp"
-    );
+    renderLegend(legendEl, scaleForMode("speed", slVMax), "|U| (m/s)");
     legendEl.style.display = "";
   }
 
   // flow-object visibility only (stream/vectors). onFlow rebuilds those two and
-  // needs their .visible set, but a flow sub-control affects neither the slice
-  // nor the legend — so onFlow calls THIS, not the full applyDisplay, which
-  // would resample the slice mesh on every Position-drag event.
+  // needs their .visible set, but a flow sub-control affects neither the legend
+  // nor any other overlay — so onFlow calls THIS, not the full applyDisplay.
   function applyFlowVisibility(state: DisplayState): void {
     if (stream) stream.visible = state.flowVisible && state.flow === "streamlines";
     if (vectors) vectors.visible = state.flowVisible && state.flow === "vectors";
@@ -263,25 +226,15 @@ async function main(): Promise<void> {
     if (windInd) windInd.visible = state.windIndicator;
     if (forces) forces.visible = state.forceArrows;
     handles.grid.visible = state.groundPlane;
-    if (state.slice) updateSlice();
-    else removeSlice();
-    refreshLegend(state);
-  }
-
-  // slice sub-control changed: rebuild the slice (no-op while the overlay is off)
-  function onSliceChanged(): void {
-    if (!controls.state().slice) return;
-    updateSlice();
-    refreshLegend(controls.state());
+    refreshLegend();
   }
 
   // ---- flow rebuild (needs the per-case field + the flow sub-controls) ----
   // Shared flow-plane view, resolved ONCE per rebuild so the streamline seeder
   // and the vector quiver draw the SAME neighbourhood and the SAME held
   // coordinate (they must not drift apart). Reads `controls`/`currentEntry`/`sl*`
-  // — set before these are ever called (the same deferred-read pattern as
-  // `updateSlice`). Returns null when no field is loaded; rebuilders re-apply
-  // visibility via `applyDisplay`.
+  // — set before these are ever called. Returns null when no field is loaded;
+  // rebuilders re-apply visibility via `applyDisplay`.
   function flowView() {
     const vel = slVel;
     const bbox = slBBox;
@@ -377,8 +330,8 @@ async function main(): Promise<void> {
 
   // the world-metre domain of one grid axis (origin … last layer, in spacing
   // steps) + a default value at the building centre (domain mid when no bbox).
-  // Shared by the slice + flow-plane Position sliders so their domain policy
-  // (and the no-bbox fallback) can't drift between the two.
+  // Used by the flow-plane Position slider so its domain policy (and the
+  // no-bbox fallback) lives in one place.
   function axisDomain(axis: number): {
     min: number;
     max: number;
@@ -408,12 +361,11 @@ async function main(): Promise<void> {
   }
 
   // ---- top-bar controls (DOM in ui/controls.ts) ----
-  // The hoisted functions above (updateSlice / onSliceChanged) and `load` read
-  // `controls`; that is safe — a function body only runs once `controls` is set.
+  // The hoisted functions above and `load` read `controls`; that is safe — a
+  // function body only runs once `controls` is set.
   const controls: Controls = buildControls(document.getElementById("controls"), {
     onCaseSelect: (key) => void load(key),
     onDisplay: (state) => applyDisplay(state),
-    onSlice: () => onSliceChanged(),
     onFlow: (f, changed) => {
       // a plane change rescales + recentres the Position slider for the new held
       // axis BEFORE the rebuild, so flowView reads the centred value. (A density /
@@ -503,7 +455,7 @@ async function main(): Promise<void> {
 
       // scale the flow-plane Position slider to this case's held axis, centred
       // on the building, BEFORE the flow rebuild so the first draw sits on the
-      // right layer (mirrors the slice-domain rescale further down in load).
+      // right layer.
       syncPlaneDomain(controls.flow().plane);
 
       // rescale the ROI sliders to this case's domain extents (reset to full),
@@ -565,12 +517,7 @@ async function main(): Promise<void> {
         onProbe: (f) => pointInspector?.setFromFoam(f[0]!, f[1]!, f[2]!),
       });
 
-      // scale the slice position slider to this case's current axis, centred on
-      // the building (falls back to the domain mid when no bbox)
-      const sd = axisDomain(controls.slice().axis)!; // slGrid is set above in load
-      controls.setSliceDomain(sd.min, sd.max, sd.step, sd.centre);
-
-      // apply the current display state (visibility + slice + legend)
+      // apply the current display state (visibility + legend)
       applyDisplay(controls.state());
 
       // grouped selector: reflect the loaded case's selection (no emit)

@@ -9,28 +9,20 @@ export interface DisplayState {
   flow: FlowMode;
   /** whether the active flow visualization is shown at all */
   flowVisible: boolean;
-  slice: boolean;
   forceArrows: boolean;
   windIndicator: boolean;
   groundPlane: boolean;
 }
 
 /** The boolean overlays toggleable in the Display dropdown. */
-export type OverlayKey =
-  | "slice"
-  | "forceArrows"
-  | "windIndicator"
-  | "groundPlane";
+export type OverlayKey = "forceArrows" | "windIndicator" | "groundPlane";
 
-/** The defaults the viewer opens with. `slice` is OFF by default: the flow
- *  (streamlines/vectors) is the hero on load, and a freestream slice reads as a
- *  flat red slab that drowns it — the slice stays one click away in the Display
- *  ▾ menu. (The old S8 default kept a slice visible on load.) */
+/** The defaults the viewer opens with: the flow (streamlines/vectors) is the
+ *  hero on load. */
 export function defaultDisplayState(): DisplayState {
   return {
     flow: "streamlines",
     flowVisible: true,
-    slice: false,
     forceArrows: true,
     windIndicator: true,
     groundPlane: true,

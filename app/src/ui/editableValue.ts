@@ -1,19 +1,20 @@
-// The shared "value readout" for a slider (Phase 1.10, ask 3): a `.display-val`
-// span that mirrors `slider.value` (via `fmt`) AND is editable by double-click
-// — type a number, Enter/blur commits, Esc cancels. One helper for every value
-// readout (Position, Slice, Density, Vector size, Opacity, and the six ROI
-// sliders), so "double-click a number and type it" is consistent across the UI.
+// The shared "value box" for a slider: a small always-on `<input type=number>`
+// (styled like the point-inspector coordinate fields) that mirrors `slider.value`
+// AND is typeable directly — type a number, Enter/blur commits, blank/garbage
+// reverts. One helper for every value readout (flow Position, Density, Vector
+// size, Slice Position/Opacity, and the six ROI sliders), so "type a number" is
+// a visible, click-to-edit box everywhere, not a hidden double-click.
 //
 // The commit math (parse → clamp → snap-to-step) is PURE (`commitReadout`),
-// node-unit-tested. The DOM swap is thin (fact-checked on :5174 — node has no DOM).
-// min/max/step are read from the slider's own attributes at edit time, so a
-// later `scaleSlider` rescale still clamps correctly (the next edit uses the new
-// domain).
+// node-unit-tested, and reads the slider's CURRENT min/max/step at commit time —
+// so a later `scaleSlider`/`setDomain` rescale still clamps to the new domain
+// even though the box itself is `step="any"`. The DOM wiring is thin
+// (fact-checked on :5174 — node has no DOM).
 
-/** Parse a typed readout value into the slider's value: trim, parse to a
- *  finite number, clamp to [min, max], snap to the step grid (relative to min,
- *  mirroring `<input type=range>`), and round off float noise. Returns null for
- *  a blank / non-numeric input (the caller keeps the current value). */
+/** Parse a typed value into the slider's value: trim, parse to a finite number,
+ *  clamp to [min, max], snap to the step grid (relative to min, mirroring
+ *  `<input type=range>`), and round off float noise. Returns null for a blank /
+ *  non-numeric input (the caller keeps the current value). */
 export function commitReadout(
   raw: string,
   min: number,
@@ -51,71 +52,66 @@ function stepPrecision(step: number): number {
   return Math.min(9, Math.max(0, frac - i - 1));
 }
 
-/** Build an editable readout span for `slider`, appended to `slot`. Mirrors
- *  `slider.value` on `input`; on **dblclick** swaps to a number `<input>`
- *  (pre-filled from `slider.value`, min/max/step from the slider). Enter/blur
- *  commit (via `commitReadout`, writing `slider.value` + dispatching `input` so
- *  the existing listener re-renders); Esc cancels. Returns the span so callers
- *  can still refresh/blank it after a programmatic value change. */
-export function makeEditableReadout(
-  slot: HTMLElement,
-  slider: HTMLInputElement,
-  fmt: (v: string) => string
-): HTMLElement {
-  const v = document.createElement("span");
-  v.className = "display-val";
-  v.title = "double-click to type a value";
-  v.textContent = fmt(slider.value);
-  slider.addEventListener("input", () => (v.textContent = fmt(slider.value)));
-  v.addEventListener("dblclick", () => beginEdit(v, slider, fmt));
-  slot.appendChild(v);
-  return v;
+export interface NumberBoxOpts {
+  /** a unit suffix rendered after the box (e.g. `" m"`); none for unitless 0–1 values. */
+  unit?: string;
+  /** decimal places shown in the box (defaults to 2, matching the 0–1 sliders). */
+  decimals?: number;
 }
 
-function beginEdit(
-  v: HTMLElement,
+/** Build an always-on number box for `slider`, appended to `slot` (before any
+ *  unit suffix). Mirrors `slider.value` on `input`; typing + Enter/blur commits
+ *  via `commitReadout` (writing `slider.value` + dispatching `input` so the
+ *  existing listener re-renders) and reverts on a blank/garbage value. `step` is
+ *  `"any"` so the browser does no grid math of its own — the slider's own
+ *  (possibly rescaled) step is the source of truth at commit time. Returns the
+ *  `<input>` so callers can refresh/blank its value after a programmatic change
+ *  (e.g. `setPlaneDomain`). */
+export function makeNumberBox(
+  slot: HTMLElement,
   slider: HTMLInputElement,
-  fmt: (v: string) => string
-): void {
-  if (v.querySelector("input")) return; // already editing
+  opts: NumberBoxOpts = {}
+): HTMLInputElement {
+  const { unit = "", decimals = 2 } = opts;
+  // the box shows a fixed number of decimals (a fine step grid like 0.04037 m
+  // would otherwise dump a 15-digit value into the box).
+  const display = (raw: string): string => Number(raw).toFixed(decimals);
   const input = document.createElement("input");
   input.type = "number";
-  input.min = slider.min;
-  input.max = slider.max;
-  input.step = slider.step;
-  // pre-fill from the slider's NUMERIC value, not the span text (which may be
-  // blanked before a rescale), so editing before a setSliceDomain is safe.
-  input.value = slider.value;
-  v.replaceChildren(input);
-  input.focus();
-  input.select();
+  input.step = "any";
+  input.className = "display-val";
+  input.title = "type a value";
+  input.value = display(slider.value);
 
-  let done = false;
-  const finish = (commit: boolean): void => {
-    if (done) return;
-    done = true;
-    if (commit) {
-      const val = commitReadout(
-        input.value,
-        Number(slider.min),
-        Number(slider.max),
-        Number(slider.step)
-      );
-      if (val != null) {
-        slider.value = String(val);
-        slider.dispatchEvent(new Event("input"));
-      }
+  slider.addEventListener("input", () => (input.value = display(slider.value)));
+  input.addEventListener("change", () => {
+    const val = commitReadout(
+      input.value,
+      Number(slider.min),
+      Number(slider.max),
+      Number(slider.step)
+    );
+    if (val != null) {
+      slider.value = String(val);
+      slider.dispatchEvent(new Event("input")); // mirror refreshes the box
+    } else {
+      input.value = display(slider.value); // revert to the slider's value
     }
-    // restore the span (a committed `input` event already refreshed it)
-    v.textContent = fmt(slider.value);
-  };
+  });
+  // Enter commits (a number input alone only commits on blur); blur then fires `change`.
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      finish(true);
-    } else if (e.key === "Escape") {
-      finish(false);
+      input.blur();
     }
   });
-  input.addEventListener("blur", () => finish(true));
+
+  slot.appendChild(input);
+  if (unit) {
+    const u = document.createElement("span");
+    u.className = "display-unit";
+    u.textContent = unit;
+    slot.appendChild(u);
+  }
+  return input;
 }

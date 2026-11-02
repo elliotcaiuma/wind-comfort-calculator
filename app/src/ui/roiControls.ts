@@ -12,7 +12,7 @@
 
 import { roiExtent, roiFocusOffsets, type RoiOffsets } from "./flowPlane";
 import { type BBox, type GridBox, type Vec3 } from "../viewer/geometry";
-import { makeEditableReadout } from "./editableValue";
+import { makeNumberBox } from "./editableValue";
 
 /** the six per-side extent sliders (the focus/reset button keys are not sides). */
 export type SideKey = "xNeg" | "xPos" | "yNeg" | "yPos" | "zNeg" | "zPos";
@@ -42,8 +42,6 @@ const ROWS: { key: SideKey; label: string; axis: 0 | 1 | 2; neg: boolean }[] = [
   { key: "zPos", label: "Z+", axis: 2, neg: false },
 ];
 
-const fmt = (v: string): string => `${Number(v).toFixed(1)} m`;
-
 export function buildRoiControls(
   container: HTMLElement,
   onRoi: (off: RoiOffsets, changed: RoiKey) => void
@@ -66,7 +64,7 @@ export function buildRoiControls(
     lbl.className = "display-rowlabel";
     lbl.textContent = r.label;
     // 0–1 placeholder; setDomain rescales to the case's world metres before the
-    // first draw (the same deferred-rescale pattern as the Position/Slice sliders).
+    // first draw (the same deferred-rescale pattern as the Position slider).
     const slider = document.createElement("input");
     slider.type = "range";
     slider.min = "0";
@@ -75,9 +73,9 @@ export function buildRoiControls(
     slider.value = "0";
     slider.title = `region ${r.label} extent from the building centre (metres)`;
     row.append(lbl, slider);
-    const span = makeEditableReadout(row, slider, fmt);
+    const box = makeNumberBox(row, slider, { unit: " m", decimals: 1 });
     body.appendChild(row);
-    return { r, slider, span };
+    return { r, slider, box };
   });
 
   const get = (key: RoiKey) => rows.find((x) => x.r.key === key)!;
@@ -102,9 +100,9 @@ export function buildRoiControls(
   let focusWind: Vec3 | null = null;
 
   const reset = (): void => {
-    for (const { slider, span } of rows) {
+    for (const { slider, box } of rows) {
       slider.value = slider.max; // back to the full extent on that side
-      span.textContent = fmt(slider.value); // refresh the readout (no input event)
+      box.value = Number(slider.value).toFixed(1); // refresh the box (no input event)
     }
     onRoi(read(), "reset");
   };
@@ -114,10 +112,10 @@ export function buildRoiControls(
   const focus = (): void => {
     if (!focusBox || !focusWind) return;
     const off = roiFocusOffsets(focusBox, focusWind);
-    for (const { r, slider, span } of rows) {
+    for (const { r, slider, box } of rows) {
       const v = Math.min(off[r.key], Number(slider.max));
       slider.value = String(v);
-      span.textContent = fmt(slider.value);
+      box.value = Number(slider.value).toFixed(1);
     }
     onRoi(read(), "focus");
   };
@@ -148,13 +146,13 @@ export function buildRoiControls(
     bbox: BBox | null = null,
     flowDir: Vec3 | null = null
   ): void => {
-    for (const { r, slider, span } of rows) {
+    for (const { r, slider, box } of rows) {
       const e = roiExtent(centre, grid, r.axis);
       const max = r.neg ? e.negMax : e.posMax;
       slider.max = String(max);
       slider.step = String(e.step);
       slider.value = String(max); // full extent (the reset behaviour)
-      span.textContent = fmt(slider.value);
+      box.value = Number(slider.value).toFixed(1);
     }
     focusBox = bbox;
     focusWind = flowDir;

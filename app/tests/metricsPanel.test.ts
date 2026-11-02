@@ -231,13 +231,13 @@ describe("computeMetrics: solver block (from the case template)", () => {
   const m = byLabel(computeMetrics({ ...entry, solver: SOLVER }, ped, cp).sections);
   it("shows model, application, linear solver and tolerances", () => {
     expect(m("model")).toBe("k-ω SST (RAS)");
-    expect(m("solver")).toBe("simpleFoam");
-    // the linear solvers differ per group -> one labelled value per group
-    expect(m("linear solver")).toBe("GAMG (p) · PBiCGStab (U, k, ω, νt)");
+    expect(m("application")).toBe("simpleFoam");
+    // the linear solvers differ per group -> one label-first value per group
+    expect(m("linear solver")).toBe("p: GAMG · U, k, ω, νt: PBiCGStab");
     // every group shares the absolute tolerance -> one bare value
-    expect(m("abs tol")).toBe("1e-6");
-    // the relative tolerances differ -> one labelled value per group
-    expect(m("rel tol")).toBe("0.1 (p) · 0.3 (U, k, ω, νt)");
+    expect(m("abs tolerance")).toBe("1e-6");
+    // the relative tolerances differ -> one label-first value per group
+    expect(m("rel tolerance")).toBe("p: 0.1 · U, k, ω, νt: 0.3");
   });
   it("lands in its own section, after Mesh quality", () => {
     const sections = computeMetrics(
@@ -249,17 +249,17 @@ describe("computeMetrics: solver block (from the case template)", () => {
     expect(ids.at(-1)).toBe("solver");
     expect(ids[ids.indexOf("solver") - 1]).toBe("mesh");
     const rows = sections.find((s) => s.id === "solver")?.rows.map((r) => r.label);
-    expect(rows).toEqual(["model", "solver", "linear solver", "abs tol", "rel tol"]);
+    expect(rows).toEqual(["model", "application", "linear solver", "abs tolerance", "rel tolerance"]);
   });
   it("degrades to model + application only when no solvers were parsed", () => {
     const m = byLabel(
       computeMetrics({ ...entry, solver: { ...SOLVER, solvers: [] } }, ped, cp).sections
     );
     expect(m("model")).toBe("k-ω SST (RAS)");
-    expect(m("solver")).toBe("simpleFoam");
+    expect(m("application")).toBe("simpleFoam");
     expect(m("linear solver")).toBeUndefined();
-    expect(m("abs tol")).toBeUndefined();
-    expect(m("rel tol")).toBeUndefined();
+    expect(m("abs tolerance")).toBeUndefined();
+    expect(m("rel tolerance")).toBeUndefined();
   });
 });
 
@@ -269,10 +269,10 @@ describe("computeMetrics: no solver block -> no solver rows", () => {
   );
   it("omits the solver rows when the block is absent", () => {
     expect(labels.has("model")).toBe(false);
-    expect(labels.has("solver")).toBe(false);
+    expect(labels.has("application")).toBe(false);
     expect(labels.has("linear solver")).toBe(false);
-    expect(labels.has("abs tol")).toBe(false);
-    expect(labels.has("rel tol")).toBe(false);
+    expect(labels.has("abs tolerance")).toBe(false);
+    expect(labels.has("rel tolerance")).toBe(false);
     // the non-solver rows are still there
     expect(labels.has("Domain")).toBe(true);
   });

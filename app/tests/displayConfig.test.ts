@@ -6,11 +6,10 @@ import {
 } from "../src/ui/displayConfig";
 
 describe("defaultDisplayState", () => {
-  it("matches the shipped S1–S8 defaults", () => {
+  it("matches the shipped defaults", () => {
     expect(defaultDisplayState()).toEqual({
       flow: "streamlines",
       flowVisible: true,
-      slice: false, // flow is the hero on load; the slice is one click away
       forceArrows: true,
       windIndicator: true,
       groundPlane: true,
@@ -24,7 +23,6 @@ describe("toggleOverlay", () => {
     const t = toggleOverlay(s, "forceArrows");
     expect(t).not.toBe(s); // immutable
     expect(t.forceArrows).toBe(false);
-    expect(t.slice).toBe(s.slice);
     expect(t.windIndicator).toBe(s.windIndicator);
     expect(t.groundPlane).toBe(s.groundPlane);
     expect(t.flow).toBe(s.flow);
@@ -33,8 +31,8 @@ describe("toggleOverlay", () => {
 
   it("toggling twice returns to the original value", () => {
     const s = defaultDisplayState();
-    const twice = toggleOverlay(toggleOverlay(s, "slice"), "slice");
-    expect(twice.slice).toBe(s.slice);
+    const twice = toggleOverlay(toggleOverlay(s, "windIndicator"), "windIndicator");
+    expect(twice.windIndicator).toBe(s.windIndicator);
   });
 });
 
