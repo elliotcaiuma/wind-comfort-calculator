@@ -4,6 +4,7 @@
 import {
   floatSuffix,
   parseManifest,
+  windThetaPhi,
   type CaseEntry,
   type Manifest,
 } from "../data/cases";
@@ -15,10 +16,11 @@ export interface LoadedCase {
 }
 
 export function caseLabel(c: CaseEntry): string {
-  // wind direction in FULL words (azimuth / elevation) — the D4 coordinate
-  // unification. The data-layer c.az/c.el fields + the cache-key "az=;el="
-  // attribute are unchanged (hash + sidecar contract); only the display changes.
-  return `${c.building} ${c.facade} — ${c.speed} m/s — azimuth ${c.az}° · elevation ${c.el}°${floatSuffix(c)}`;
+  // wind direction in spherical θ/φ (θ = polar from up). The data-layer c.az/c.el
+  // fields + the cache-key "az=;el=" attribute are unchanged (hash + sidecar
+  // contract); only the display changes.
+  const { thetaDeg, phiDeg } = windThetaPhi(c.az, c.el);
+  return `${c.building} ${c.facade} — ${c.speed} m/s — φ ${phiDeg}° · θ ${thetaDeg}°${floatSuffix(c)}`;
 }
 
 export async function loadManifest(

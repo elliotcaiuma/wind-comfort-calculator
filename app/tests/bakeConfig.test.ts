@@ -9,12 +9,14 @@ import { describe, expect, it } from "vitest";
 import {
   IDENTITY_FLIP,
   applyFlip,
+  bakeTransform,
   defaultBakeConfig,
   domainBox,
   objectMaxDim,
   placeFlipped,
   presetDomainSide,
   presetForSide,
+  transformForBake,
   type BakeConfig,
   type Flip,
 } from "../src/data/bakeConfig";
@@ -149,5 +151,42 @@ describe("domainBox (grounded box of the preset side)", () => {
     const d = domainBox(box([10, -1, 0], [12, 1, 3]), 6);
     expect(d.min).toEqual([8, -3, 0]);
     expect(d.max).toEqual([14, 3, 6]);
+  });
+});
+
+describe("bakeTransform / transformForBake (preview lines up with the placed bbox)", () => {
+  it("maps the 8 original corners onto placeFlipped's corners", () => {
+    // an offset, non-cubic box; across several flips (incl. a multi-axis one)
+    // the per-vertex transform must reproduce the placed bbox exactly, so the
+    // previewed mesh sits where placeFlipped says the object is.
+    const bbox = box([3, -1, 2], [9, 4, 11]);
+    const flips: Flip[] = [
+      { x: 0, y: 0, z: 0 },
+      { x: 1, y: 0, z: 0 },
+      { x: 0, y: 1, z: 1 },
+      { x: 2, y: 3, z: 1 },
+    ];
+    for (const f of flips) {
+      const t = bakeTransform(bbox, f);
+      const placed = placeFlipped(bbox, f);
+      const min: Vec3 = [Infinity, Infinity, Infinity];
+      const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+      for (const x of [bbox.min[0]!, bbox.max[0]!])
+        for (const y of [bbox.min[1]!, bbox.max[1]!])
+          for (const z of [bbox.min[2]!, bbox.max[2]!]) {
+            const p = transformForBake([x, y, z], t);
+            for (let a = 0; a < 3; a++) {
+              if (p[a]! < min[a]!) min[a] = p[a]!;
+              if (p[a]! > max[a]!) max[a] = p[a]!;
+            }
+          }
+      expect(min).toEqual(placed.min);
+      expect(max).toEqual(placed.max);
+    }
+  });
+  it("is the identity transform for the identity flip", () => {
+    const bbox = box([-1, -1, 0], [1, 1, 3]); // already centred + grounded
+    const t = bakeTransform(bbox, IDENTITY_FLIP);
+    expect(transformForBake([0.5, -0.5, 2], t)).toEqual([0.5, -0.5, 2]);
   });
 });

@@ -1,20 +1,42 @@
 // P3.5: the unified gallery card (ui/galleryCard.ts) is pure / node-testable —
-// one { id, title, kind, stats, actions } shape for a baked CaseEntry or an
-// UploadedObject, so the gallery page (P3.6) renders one kind of card for both.
-// The actions differ by kind: a baked case is baked data (view-only), an
-// uploaded object is the visitor's (view / rename / delete). The .seg/inline
-// DOM that renders these cards is thin and fact-checked on :5174.
+// one { id, title, kind, stats, actions, variations?, thumb? } shape. A baked
+// *object* (building + facade + placement) is ONE card whose solved wind-
+// configurations are its `variations` (revealed on hover); an uploaded object is
+// the visitor's PLY (view / rename / delete). The actions differ by kind. The
+// thin DOM that renders these cards (ui/gallery.ts) is fact-checked on :5174.
 import { describe, expect, it } from "vitest";
-import { cardForCase, cardForObject, galleryCards } from "../src/ui/galleryCard";
+import {
+  azimuthsOf,
+  cardForBuildingGroup,
+  cardForObject,
+  elevationsOf,
+  galleryCards,
+  groupKey,
+  resolveVariation,
+  speedsOf,
+  variationOf,
+} from "../src/ui/galleryCard";
 import { caseFromSidecar, type CaseEntry } from "../src/data/cases";
 import type { UploadedObject } from "../src/data/objectModel";
 import { SIDECAR } from "./fixtures/sidecar";
 
-// The baked card is grounded in the repo's real sidecar fixture (the same one
+// The baked entry is grounded in the repo's real sidecar fixture (the same one
 // cases.test.ts derives its entries from), so the card is exercised against a
 // real 16-char key + real az/el/floatHeight shapes — not a hand-invented
 // CaseEntry. SIDECAR is tower_smooth @ 10 m/s, azimuth 270°, ground.
 const BAKED: CaseEntry = caseFromSidecar(SIDECAR);
+
+/** A baked entry at a given speed / azimuth (same building + facade + ground). */
+function caseAt(speed: number, az: number, el = 0): CaseEntry {
+  return caseFromSidecar({
+    ...SIDECAR,
+    app_state: {
+      ...SIDECAR.app_state,
+      "omni:rtwt:app_state:windSpeed": String(speed),
+      "omni:rtwt:app_state:windDirection": `az=${az};el=${el}`,
+    },
+  });
+}
 
 function objectFixture(over: Partial<UploadedObject> = {}): UploadedObject {
   return {
@@ -26,23 +48,96 @@ function objectFixture(over: Partial<UploadedObject> = {}): UploadedObject {
   };
 }
 
-describe("cardForCase (baked)", () => {
-  it("is a view-only baked card keyed by the case key", () => {
-    const c = cardForCase(BAKED);
+describe("groupKey", () => {
+  it("identifies an object by building + facade + placement", () => {
+    expect(groupKey(BAKED)).toBe("tower_smooth_0");
+    expect(groupKey({ ...BAKED, floatHeight: 3 })).toBe("tower_smooth_3");
+  });
+});
+
+describe("variationOf", () => {
+  it("carries key, wind, voxel count and Cd", () => {
+    const v = variationOf(BAKED);
+    expect(v.speed).toBe(10);
+    expect(v.az).toBe(270);
+    expect(v.el).toBe(0);
+    expect(v.voxels).toBe(96 * 96 * 64); // 589824
+    expect(v.cd).toBe(1.128); // the fixture forces Cd
+  });
+  it("nulls Cd when the case has no forces block", () => {
+    const noForces = caseFromSidecar({ ...SIDECAR, forces: undefined });
+    expect(variationOf(noForces).cd).toBeNull();
+  });
+});
+
+describe("panel option lists + resolution", () => {
+  // a small variation matrix: speeds 5 & 10, azimuths 0 & 90, el 0 (+ one el 45)
+  const vs = [
+    variationOf(caseAt(5, 0)),
+    variationOf(caseAt(5, 90)),
+    variationOf(caseAt(10, 0)),
+    variationOf(caseAt(10, 90)),
+    variationOf(caseAt(10, 90, 45)),
+  ];
+
+  it("speedsOf lists solved speeds ascending", () => {
+    expect(speedsOf(vs)).toEqual([5, 10]);
+  });
+
+  it("azimuthsOf cascades on the chosen speed", () => {
+    expect(azimuthsOf(vs, 5)).toEqual([0, 90]);
+    expect(azimuthsOf(vs, 10)).toEqual([0, 90]);
+    expect(azimuthsOf(vs, 15)).toEqual([]); // no 15 m/s cases
+  });
+
+  it("elevationsOf cascades on speed + azimuth", () => {
+    expect(elevationsOf(vs, 10, 90)).toEqual([0, 45]);
+    expect(elevationsOf(vs, 10, 0)).toEqual([0]);
+    expect(elevationsOf(vs, 5, 90)).toEqual([0]);
+  });
+
+  it("resolveVariation maps a full pick back to a key, else null", () => {
+    const hit = resolveVariation(vs, 10, 90, 45);
+    expect(hit).not.toBeNull();
+    expect(hit!.el).toBe(45);
+    expect(resolveVariation(vs, 5, 90, 45)).toBeNull(); // no 5 m/s el 45
+    expect(resolveVariation(vs, 15, 0, 0)).toBeNull();
+  });
+});
+
+describe("cardForBuildingGroup (baked)", () => {
+  it("is one card per object — actions [] (variations are the open-a-case path)", () => {
+    const c = cardForBuildingGroup([BAKED]);
     expect(c.kind).toBe("baked");
-    expect(c.id).toBe("dc799526c5707992");
-    expect(c.actions).toEqual(["view"]);
-  });
-  it("titles from building + facade and stats wind / azimuth / elevation", () => {
-    const c = cardForCase(BAKED);
+    expect(c.id).toBe("tower_smooth_0");
     expect(c.title).toBe("tower smooth");
-    expect(c.stats).toContainEqual({ label: "Wind", value: "10 m/s" });
-    expect(c.stats).toContainEqual({ label: "Azimuth", value: "270°" });
-    expect(c.stats).toContainEqual({ label: "Elevation", value: "0°" });
+    expect(c.actions).toEqual([]);
+    expect(c.variations).toHaveLength(1);
+    expect(c.variations![0]!.key).toBe("dc799526c5707992");
   });
-  it("suffixes the title for a float case", () => {
-    const c = cardForCase({ ...BAKED, floatHeight: 3 });
+  it("stats the solved-case count and points the thumb at the mesh URL", () => {
+    const c = cardForBuildingGroup([BAKED]);
+    expect(c.stats).toContainEqual({ label: "Solved", value: "1 cases" });
+    expect(c.thumb).toEqual({ kind: "baked", url: "meshes/tower_smooth.ply", zOffset: 0 });
+  });
+  it("sorts variations speed → azimuth → elevation", () => {
+    const c = cardForBuildingGroup([caseAt(10, 0), caseAt(5, 90), caseAt(5, 0)]);
+    const keyOrder = c.variations!.map((v) => [v.speed, v.az, v.el]);
+    expect(keyOrder).toEqual([
+      [5, 0, 0],
+      [5, 90, 0],
+      [10, 0, 0],
+    ]);
+  });
+  it("suffixes the title and the group key for a float case", () => {
+    const c = cardForBuildingGroup([{ ...BAKED, floatHeight: 3 }]);
     expect(c.title).toBe("tower smooth (float h=3)");
+    expect(c.id).toBe("tower_smooth_3");
+    expect(c.thumb).toEqual({
+      kind: "baked",
+      url: "meshes/tower_smooth.ply",
+      zOffset: 3,
+    });
   });
 });
 
@@ -53,25 +148,51 @@ describe("cardForObject (uploaded)", () => {
     expect(c.id).toBe("obj-1");
     expect(c.title).toBe("My tower");
     expect(c.actions).toEqual(["view", "rename", "delete"]);
+    expect(c.variations).toBeUndefined();
   });
   it("stats the upload date (YYYY-MM-DD) and the PLY size", () => {
     const c = cardForObject(objectFixture());
     expect(c.stats).toContainEqual({ label: "Uploaded", value: "2026-11-02" });
     expect(c.stats).toContainEqual({ label: "Size", value: "4 KB" });
   });
+  it("points the thumb at the object's PLY bytes", () => {
+    const obj = objectFixture();
+    const c = cardForObject(obj);
+    expect(c.thumb).toEqual({ kind: "uploaded", ply: obj.ply });
+  });
 });
 
-describe("galleryCards (order)", () => {
+describe("galleryCards (grouping + order)", () => {
   const mkObj = (id: string, createdAt: number): UploadedObject => ({
     id,
     name: id,
     ply: new ArrayBuffer(16),
     createdAt,
   });
-  it("lists baked cases first, then uploads newest-first", () => {
+  it("groups cases with different wind into ONE card per object", () => {
+    const cards = galleryCards(
+      [caseAt(5, 0), caseAt(5, 90), caseAt(10, 0)],
+      []
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.id).toBe("tower_smooth_0");
+    expect(cards[0]!.variations).toHaveLength(3);
+  });
+  it("lists baked objects first, then uploads newest-first", () => {
     const objects = [mkObj("b", 1000), mkObj("a", 3000), mkObj("c", 2000)];
     const ids = galleryCards([BAKED], objects).map((c) => c.id);
-    expect(ids).toEqual(["dc799526c5707992", "a", "c", "b"]);
+    expect(ids).toEqual(["tower_smooth_0", "a", "c", "b"]);
+  });
+  it("orders multiple objects by their group key", () => {
+    const lowrise = caseFromSidecar({
+      ...SIDECAR,
+      app_state: {
+        ...SIDECAR.app_state,
+        "omni:rtwt:app_state:buildingConfig": "lowrise_smooth",
+      },
+    });
+    const ids = galleryCards([lowrise, BAKED], []).map((c) => c.id);
+    expect(ids).toEqual(["lowrise_smooth_0", "tower_smooth_0"]);
   });
   it("does not mutate the objects argument", () => {
     const objects = [mkObj("b", 1000), mkObj("a", 3000)];
@@ -80,16 +201,5 @@ describe("galleryCards (order)", () => {
   });
   it("is empty when there are no cases and no uploads", () => {
     expect(galleryCards([], [])).toEqual([]);
-  });
-});
-
-describe("unified shape", () => {
-  it("both kinds emit the same five fields", () => {
-    for (const c of [cardForCase(BAKED), cardForObject(objectFixture())]) {
-      expect(Object.keys(c).sort()).toEqual(["actions", "id", "kind", "stats", "title"]);
-      expect(typeof c.title).toBe("string");
-      expect(Array.isArray(c.stats)).toBe(true);
-      expect(Array.isArray(c.actions)).toBe(true);
-    }
   });
 });

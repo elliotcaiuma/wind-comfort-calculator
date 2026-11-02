@@ -136,18 +136,25 @@ function corners(bbox: BBox): Vec3[] {
  *  the placed (FOAM) bbox. This is the "flip the object so the chosen face is
  *  the ground" operation — the ground condition lands on the placed min z (= 0),
  *  which is what the auto-detected bounding box applies it at. */
-export function placeFlipped(bbox: BBox, flip: Flip): BBox {
+/** Rotate all 8 corners of `bbox` about its centre by `flip`; the not-yet
+ *  re-seated corner bbox. Shared by `placeFlipped` and `bakeTransform` so the
+ *  previewed mesh and the placed bbox can't drift apart. */
+function orientedCorners(bbox: BBox, flip: Flip): { min: Vec3; max: Vec3 } {
   const c = center(bbox);
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (const q of corners(bbox)) {
-    const rel: Vec3 = [q[0]! - c[0]!, q[1]! - c[1]!, q[2]! - c[2]!];
-    const r = applyFlip(rel, flip);
+    const r = applyFlip([q[0]! - c[0]!, q[1]! - c[1]!, q[2]! - c[2]!], flip);
     for (let a = 0; a < 3; a++) {
       if (r[a]! < min[a]!) min[a] = r[a]!;
       if (r[a]! > max[a]!) max[a] = r[a]!;
     }
   }
+  return { min, max };
+}
+
+export function placeFlipped(bbox: BBox, flip: Flip): BBox {
+  const { min, max } = orientedCorners(bbox, flip);
   // re-seat: centred in x/y on the origin, grounded (min z -> 0)
   const rc = center({ min, max });
   const dz = -min[2]!;
@@ -155,6 +162,36 @@ export function placeFlipped(bbox: BBox, flip: Flip): BBox {
     min: [min[0]! - rc[0]!, min[1]! - rc[1]!, min[2]! + dz],
     max: [max[0]! - rc[0]!, max[1]! - rc[1]!, max[2]! + dz],
   };
+}
+
+/** A re-orient + re-seat as a closed form a mesh applies per-vertex: rotate the
+ *  point about the original bbox centre by `flip`, then translate by `offset`.
+ *  `offset` comes from the same oriented corner bbox `placeFlipped` re-seats, so
+ *  the 8 original corners map exactly onto `placeFlipped`'s corners — the Setup
+ *  preview's mesh lines up with the placed bbox by construction. */
+export interface FlipTransform {
+  /** the rotation axis: the original bbox centre. */
+  center: Vec3;
+  flip: Flip;
+  /** the re-seat translation, applied after the rotation. */
+  offset: Vec3;
+}
+
+export function bakeTransform(bbox: BBox, flip: Flip): FlipTransform {
+  const { min, max } = orientedCorners(bbox, flip);
+  const rc = center({ min, max });
+  const offset: Vec3 = [-rc[0]!, -rc[1]!, -min[2]!];
+  return { center: center(bbox), flip, offset };
+}
+
+/** Apply a {@link bakeTransform} to one point (rotate about the centre, then
+ *  re-seat). The Setup preview maps every PLY vertex through this. */
+export function transformForBake(v: Vec3, t: FlipTransform): Vec3 {
+  const r = applyFlip(
+    [v[0]! - t.center[0]!, v[1]! - t.center[1]!, v[2]! - t.center[2]!],
+    t.flip
+  );
+  return [r[0]! + t.offset[0]!, r[1]! + t.offset[1]!, r[2]! + t.offset[2]!];
 }
 
 /** The domain box for a placed (grounded, centred) object: a box of side

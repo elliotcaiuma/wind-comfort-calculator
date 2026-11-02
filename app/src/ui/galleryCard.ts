@@ -1,11 +1,13 @@
-// The unified gallery card model (Phase 3, P3.5). One shape —
-// { id, title, kind, stats, actions } — for a baked case (data/CaseEntry) or an
-// uploaded object (data/UploadedObject), so the gallery page (P3.6) renders one
-// kind of card for both. Pure (no DOM / three.js) — node-tested. The two mappers
-// return the SAME GalleryCard; the actions differ by kind: a baked case is baked
-// data (view-only), an uploaded object is the visitor's (view/rename/delete).
-// The thin DOM that renders these cards (ui/gallery.ts, P3.6) is fact-checked
-// on :5174. See .claude/PHASE-3.md §1/§5.
+// The unified gallery card model (Phase 3, P3.5). One shape — { id, title,
+// kind, stats, actions, variations?, thumb? } — for a baked *object* (one card
+// per building+facade, with its solved wind-configurations as variations) or an
+// uploaded object (the visitor's PLY). The gallery page (P3.6) renders one kind
+// of card for both; hovering a baked card reveals its solved cases, and
+// clicking one of those rows opens it. Pure (no DOM / three.js) — node-tested.
+// The two mappers return the SAME GalleryCard; the actions differ by kind: a
+// baked object is baked data (open a solved case), an uploaded object is the
+// visitor's (view/rename/delete). The thin DOM that renders these cards
+// (ui/gallery.ts, P3.6) is fact-checked on :5174. See .claude/PHASE-3.md §1/§5.
 import { floatSuffix, type CaseEntry } from "../data/cases";
 import type { UploadedObject } from "../data/objectModel";
 
@@ -15,11 +17,31 @@ export type CardKind = "baked" | "uploaded";
 export interface CardStat { label: string; value: string; }
 /** What the gallery can do to a card's object. */
 export type CardAction = "view" | "rename" | "delete";
+/** Where a card's thumbnail mesh comes from. A baked object's PLY is fetched by
+ *  URL (the float height lifts it); an uploaded object's PLY is already in hand. */
+export type ThumbSource =
+  | { kind: "baked"; url: string; zOffset: number }
+  | { kind: "uploaded"; ply: ArrayBuffer };
+
+/** One solved wind-configuration inside a baked object's card — the row the
+ *  hover overlay lists, and the thing "opening" loads. */
+export interface CaseVariation {
+  key: string;
+  speed: number;
+  az: number;
+  el: number;
+  /** drag coefficient, when the case carries a forces block. */
+  cd: number | null;
+  /** number of voxels in the sampled grid (the case's full field size). */
+  voxels: number;
+}
 
 /** The unified card: a stable id + a heading + text stats + an action set.
- *  No 3D thumbnail (P3 scope — text stat cards, per PHASE-3 §2). */
+ *  A baked object card also carries its solved `variations` (revealed on hover)
+ *  and a `thumb` source for the object preview. An uploaded card carries a
+ *  `thumb` source too. */
 export interface GalleryCard {
-  /** The card's object id: the case key (baked) or the object id (uploaded).
+  /** The card's object id: the group key (baked) or the object id (uploaded).
    *  The gallery uses it to resolve which object an action acts on. */
   id: string;
   /** The card's heading. */
@@ -30,21 +52,104 @@ export interface GalleryCard {
   stats: CardStat[];
   /** The actions available on this card (differ by kind). */
   actions: CardAction[];
+  /** The solved wind-configurations of a baked object (absent for uploads). */
+  variations?: CaseVariation[];
+  /** The object's mesh source for the card thumbnail. */
+  thumb?: ThumbSource;
 }
 
-/** Map a baked case to a card. A case is baked data — view-only. The title
- *  matches casePicker's convention (building facade, + a float suffix). */
-export function cardForCase(c: CaseEntry): GalleryCard {
+/** The group key two cases share when they are the *same object* — the same
+ *  building + facade + placement (ground vs a float height). Speed / azimuth /
+ *  elevation are variations *within* a card, not separate cards. */
+export function groupKey(c: CaseEntry): string {
+  return `${c.building}_${c.facade}_${c.floatHeight ?? 0}`;
+}
+
+/** The voxel count of a case's sampled grid (its full field size). */
+function voxelsOf(c: CaseEntry): number {
+  return c.grid.dims[0] * c.grid.dims[1] * c.grid.dims[2];
+}
+
+/** Map a case to its hover-revealed variation row. */
+export function variationOf(c: CaseEntry): CaseVariation {
   return {
-    id: c.key,
-    title: `${c.building} ${c.facade}${floatSuffix(c)}`,
+    key: c.key,
+    speed: c.speed,
+    az: c.az,
+    el: c.el,
+    cd: c.forces?.Cd ?? null,
+    voxels: voxelsOf(c),
+  };
+}
+
+// -- the hover panel's dropdown option lists + resolution (pure, tested) --
+// The cascade mirrors the viewer picker (speed → azimuth → elevation); each
+// level lists only what the levels above it keep solved, and `resolveVariation`
+// maps a full pick back to a case key (null when the combo isn't solved, which
+// disables the panel's View button). Operates on the data az/el — the θ/φ
+// display conversion is the DOM layer's concern (ui/gallery.ts).
+
+/** Distinct, ascending values of a variation field. */
+function distinct(nums: number[]): number[] {
+  return [...new Set(nums)].sort((a, b) => a - b);
+}
+
+/** All solved speeds, ascending. */
+export function speedsOf(variations: CaseVariation[]): number[] {
+  return distinct(variations.map((v) => v.speed));
+}
+
+/** Solved azimuths for a given speed (the cascade's next level), ascending. */
+export function azimuthsOf(variations: CaseVariation[], speed: number): number[] {
+  return distinct(variations.filter((v) => v.speed === speed).map((v) => v.az));
+}
+
+/** Solved elevations for a given speed + azimuth, ascending. */
+export function elevationsOf(
+  variations: CaseVariation[],
+  speed: number,
+  az: number
+): number[] {
+  return distinct(
+    variations.filter((v) => v.speed === speed && v.az === az).map((v) => v.el)
+  );
+}
+
+/** The variation matching speed + azimuth + elevation, or null when no such case
+ *  is solved (the panel's View button disables when this is null). */
+export function resolveVariation(
+  variations: CaseVariation[],
+  speed: number,
+  az: number,
+  el: number
+): CaseVariation | null {
+  return (
+    variations.find((v) => v.speed === speed && v.az === az && v.el === el) ?? null
+  );
+}
+
+/** Map a baked *object* (all cases that share a group key) to one card. The
+ *  title matches casePicker's convention (building facade, + a float suffix);
+ *  the solved cases become its variations, sorted speed → azimuth → elevation.
+ *  A grouped card has no single "view" action — its variation rows are the
+ *  open-a-case triggers, revealed on hover. */
+export function cardForBuildingGroup(group: CaseEntry[]): GalleryCard {
+  const first = group[0]!;
+  const variations = [...group]
+    .sort((a, b) => a.speed - b.speed || a.az - b.az || a.el - b.el)
+    .map(variationOf);
+  return {
+    id: groupKey(first),
+    title: `${first.building} ${first.facade}${floatSuffix(first)}`,
     kind: "baked",
-    stats: [
-      { label: "Wind", value: `${c.speed} m/s` },
-      { label: "Azimuth", value: `${c.az}°` },
-      { label: "Elevation", value: `${c.el}°` },
-    ],
-    actions: ["view"],
+    stats: [{ label: "Solved", value: `${variations.length} cases` }],
+    actions: [],
+    variations,
+    thumb: {
+      kind: "baked",
+      url: `meshes/${first.building}_${first.facade}.ply`,
+      zOffset: first.floatHeight ?? 0,
+    },
   };
 }
 
@@ -60,23 +165,35 @@ export function cardForObject(obj: UploadedObject): GalleryCard {
       { label: "Size", value: formatBytes(obj.ply.byteLength) },
     ],
     actions: ["view", "rename", "delete"],
+    thumb: { kind: "uploaded", ply: obj.ply },
   };
 }
 
 // -- small pure display formatters, kept here so the card is self-contained --
 
-/** The gallery's ordered card list: every baked case, then the visitor's uploads
- *  newest-first (createdAt desc). One source of truth for card order, so the DOM
- *  (ui/gallery.ts) only renders the list; pinning the "uploads sort newest-first"
- *  rule here (tested) keeps it out of the DOM. Does not mutate `objects`. */
+/** The gallery's ordered card list: the baked objects (grouped, one card each,
+ *  ordered by group key), then the visitor's uploads newest-first (createdAt
+ *  desc). One source of truth for card order, so the DOM (ui/gallery.ts) only
+ *  renders the list; pinning the "one card per object" + "uploads newest-first"
+ *  rules here (tested) keeps them out of the DOM. Does not mutate `cases`/`objects`. */
 export function galleryCards(
   cases: CaseEntry[],
   objects: UploadedObject[],
 ): GalleryCard[] {
+  const groups = new Map<string, CaseEntry[]>();
+  for (const c of cases) {
+    const k = groupKey(c);
+    const arr = groups.get(k);
+    if (arr) arr.push(c);
+    else groups.set(k, [c]);
+  }
+  const baked = [...groups.values()]
+    .sort((a, b) => groupKey(a[0]!).localeCompare(groupKey(b[0]!)))
+    .map(cardForBuildingGroup);
   const uploaded = [...objects]
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(cardForObject);
-  return [...cases.map(cardForCase), ...uploaded];
+  return [...baked, ...uploaded];
 }
 
 /** epoch ms -> "YYYY-MM-DD" (stable for tests; a gallery date needn't localize). */

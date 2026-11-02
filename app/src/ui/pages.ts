@@ -1,10 +1,13 @@
-// The three-page router's pure state (Phase 3, P3.4). No DOM — ui/nav.ts builds
-// the top-bar .seg control from PAGES, and main.ts (P3.8) shows/hides the panels
-// from the current Page. Keeping "which page an action lands on" here (node-
-// testable) means the nav, the gallery's View, and the upload form all agree.
+// The page router's pure state (Phase 3, P3.4; the Setup tab is 3C). No DOM —
+// ui/nav.ts builds the top-bar .seg control from PAGES, and main.ts (P3.8)
+// shows/hides the panels from the current Page. Keeping "which page an action
+// lands on" here (node-testable) means the nav, the gallery's View, and the
+// upload form all agree.
 
-/** The three pages, in the order their tabs appear in the top-bar nav. */
-export const PAGES = ["gallery", "upload", "viewer"] as const;
+/** The pages, in the order their tabs appear in the top-bar nav. Order is the
+ *  upload→bake→view flow: Gallery (browse), Upload (add an object), Setup
+ *  (configure it for a bake), Viewer (see the result). */
+export const PAGES = ["gallery", "upload", "setup", "viewer"] as const;
 /** A page of the app. Derived from PAGES so the page set has one source of truth. */
 export type Page = (typeof PAGES)[number];
 /** Where the app opens: the gallery is the browse surface. */

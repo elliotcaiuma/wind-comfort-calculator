@@ -97,8 +97,8 @@ describe("computeMetrics: forces to 3-decimal kN + C-coeffs (sidecar match)", ()
     expect(m("U∞")).toBe("10.0 m/s");
     // Re = 10·50/1.5e-5 ≈ 3.3e7 → turbulent
     expect(m("Re")).toBe("3.3e7 (turbulent)");
-    expect(m("azimuth")).toBe("270°");
-    expect(m("elevation")).toBe("0°");
+    expect(m("φ")).toBe("270°");
+    expect(m("θ")).toBe("90°");
   });
   it("convergence: iterations averaged + Cd drift to 3 decimals", () => {
     expect(m("iters")).toBe("3000");
@@ -305,7 +305,7 @@ describe("computeMetrics: rows land in the correct section", () => {
 
   it("groups forces, flow, convergence, pressure, mesh and domain", () => {
     expect(rowsIn("forces")).toEqual(["Fd", "Fl", "Fs", "Ftotal", "Cd", "Cl", "Cs"]);
-    expect(rowsIn("flow")).toEqual(["q", "Aref", "U∞", "Re", "azimuth", "elevation"]);
+    expect(rowsIn("flow")).toEqual(["q", "Aref", "U∞", "Re", "φ", "θ"]);
     expect(rowsIn("convergence")).toEqual(["iters", "Cd drift", "momentum"]);
     expect(rowsIn("pressure")).toEqual([
       "Cp max",

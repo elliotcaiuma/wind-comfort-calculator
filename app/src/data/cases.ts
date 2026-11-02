@@ -269,6 +269,7 @@ export interface PartialGroupedSelection {
   facade?: string;
   speed?: number;
   az?: number;
+  el?: number;
   mode?: GroundFloatMode;
 }
 
@@ -288,6 +289,7 @@ export function filterCases(
       (sel.facade === undefined || c.facade === sel.facade) &&
       (sel.speed === undefined || Math.abs(c.speed - sel.speed) < 1e-6) &&
       (sel.az === undefined || near(c.az, sel.az)) &&
+      (sel.el === undefined || near(c.el, sel.el)) &&
       (sel.mode === undefined || caseMode(c) === sel.mode)
   );
 }
@@ -301,6 +303,27 @@ export function distinctValues<T extends string | number>(
   return [...new Set(cases.map(pick))].sort((a, b) =>
     a < b ? -1 : a > b ? 1 : 0
   );
+}
+
+/** θ (polar angle from +z / straight up) for a wind elevation el — the
+ *  display-only conversion θ = 90° − el. Centralized so the convention lives in
+ *  one place (UI-GUIDE §5 says "don't hand-roll 90 − el"); used anywhere a
+ *  single el is turned into its θ label (the case picker's θ options, the
+ *  gallery panel's θ select, the Setup wind controls). */
+export function thetaDeg(el: number): number {
+  return 90 - el;
+}
+
+/** Wind direction in the DISPLAY frame — spherical θ/φ (θ = polar angle from
+ *  +z / straight up, so θ = 90° − el; φ = azimuth = az). The data layer keeps
+ *  az/el (the cache-key + sidecar contract — see UI-GUIDE §5); this is a
+ *  display-only conversion, shared by the case label, the FLOW-CONDITIONS
+ *  rows, the case picker, the gallery panel, and the Setup wind controls. */
+export function windThetaPhi(
+  az: number,
+  el: number
+): { thetaDeg: number; phiDeg: number } {
+  return { thetaDeg: thetaDeg(el), phiDeg: az };
 }
 
 /** The single case matching the full grouped selection (building, facade,

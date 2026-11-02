@@ -10,6 +10,7 @@ import {
   distinctValues,
   filterCases,
   findCaseFor,
+  thetaDeg,
   type CaseEntry,
   type GroundFloatMode,
   type GroupedSelection,
@@ -126,12 +127,17 @@ export function buildControls(
   let planeRadius = 50;
   let planeStep = 0.1;
 
-  // ---- grouped case selector: building → facade → speed → az → placement ----
+  // ---- grouped case selector: building → facade → placement → speed → φ → θ ----
   // Each level lists only values that have a cached case for the levels above
   // it (data layer: filterCases + distinctValues), so the full selection always
   // resolves to a baked case. Changing a level clamps the levels below it to the
-  // first available value, then resolves. Thin DOM layer — fact-checked, not
-  // unit-tested (the data primitives carry the unit tests in cases.test.ts).
+  // first available value, then resolves. PLACEMENT sits before speed/φ/θ so a
+  // float case's selector only offers the wind-configurations that float case
+  // actually has (the float isolation fix: a float object no longer drops back
+  // to its ground sibling when the angle changes). Wind direction is shown in
+  // spherical θ/φ (θ = polar from up, φ = azimuth); the option VALUES stay the
+  // data-layer az/el (the cache-key contract), only the labels convert. Thin DOM
+  // layer — fact-checked, not unit-tested (data primitives carry the tests).
   let cases: CaseEntry[] = [];
   const sel: GroupedSelection = {
     building: "",
@@ -153,33 +159,49 @@ export function buildControls(
   };
   const bldgSel = mkSel("building");
   const facadeSel = mkSel("facade");
-  const speedSel = mkSel("speed");
-  const azSel = mkSel("azimuth (wind blows toward)");
   const placeSel = mkSel("placement (ground / float)");
+  const speedSel = mkSel("speed");
+  const azSel = mkSel("φ (wind blows toward)");
+  const elSel = mkSel("θ (polar angle from up, 90° = horizontal)");
 
   // option lists for the current parent selection, in dependency order
   const bldgs = () => distinctValues(cases, (c) => c.building);
   const facs = () =>
     distinctValues(filterCases(cases, { building: sel.building }), (c) => c.facade);
-  const spds = () =>
+  const mdes = () =>
     distinctValues(
       filterCases(cases, { building: sel.building, facade: sel.facade }),
-      (c) => c.speed
+      (c) => caseMode(c)
     );
-  const azs = () =>
-    distinctValues(
-      filterCases(cases, { building: sel.building, facade: sel.facade, speed: sel.speed }),
-      (c) => c.az
-    );
-  const mdes = () =>
+  const spds = () =>
     distinctValues(
       filterCases(cases, {
         building: sel.building,
         facade: sel.facade,
+        mode: sel.mode,
+      }),
+      (c) => c.speed
+    );
+  const azs = () =>
+    distinctValues(
+      filterCases(cases, {
+        building: sel.building,
+        facade: sel.facade,
+        mode: sel.mode,
+        speed: sel.speed,
+      }),
+      (c) => c.az
+    );
+  const els = () =>
+    distinctValues(
+      filterCases(cases, {
+        building: sel.building,
+        facade: sel.facade,
+        mode: sel.mode,
         speed: sel.speed,
         az: sel.az,
       }),
-      (c) => caseMode(c)
+      (c) => c.el
     );
 
   function fill(el: HTMLSelectElement, entries: [string, string][], current: string): void {
@@ -200,12 +222,16 @@ export function buildControls(
     fill(bldgSel, bldgs().map((b) => [b, b]), sel.building);
     sel.facade = firstOr(facs(), sel.facade);
     fill(facadeSel, facs().map((f) => [f, f]), sel.facade);
+    sel.mode = firstOr(mdes(), sel.mode);
+    fill(placeSel, mdes().map((m) => [m, m === "ground" ? "Ground" : "Float"]), sel.mode);
     sel.speed = firstOr(spds(), sel.speed);
     fill(speedSel, spds().map((s) => [String(s), `${s} m/s`]), String(sel.speed));
     sel.az = firstOr(azs(), sel.az);
     fill(azSel, azs().map((a) => [String(a), `${a}°`]), String(sel.az));
-    sel.mode = firstOr(mdes(), sel.mode);
-    fill(placeSel, mdes().map((m) => [m, m === "ground" ? "Ground" : "Float"]), sel.mode);
+    sel.el = firstOr(els(), sel.el ?? 0);
+    // the θ select's option VALUES are el (data) but its labels are θ = 90 − el
+    // (display), so a horizontal case reads "θ 90°" while resolving to el = 0.
+    fill(elSel, els().map((e) => [String(e), `${thetaDeg(e)}°`]), String(sel.el));
   }
 
   function resolve(): void {
@@ -220,9 +246,10 @@ export function buildControls(
   };
   bldgSel.addEventListener("change", onLevelChange(() => (sel.building = bldgSel.value)));
   facadeSel.addEventListener("change", onLevelChange(() => (sel.facade = facadeSel.value)));
+  placeSel.addEventListener("change", onLevelChange(() => (sel.mode = placeSel.value as GroundFloatMode)));
   speedSel.addEventListener("change", onLevelChange(() => (sel.speed = Number(speedSel.value))));
   azSel.addEventListener("change", onLevelChange(() => (sel.az = Number(azSel.value))));
-  placeSel.addEventListener("change", onLevelChange(() => (sel.mode = placeSel.value as GroundFloatMode)));
+  elSel.addEventListener("change", onLevelChange(() => (sel.el = Number(elSel.value))));
 
   // ---- Display menu ----
   // Built detached (returned as `displayMenu`, not appended to the top bar):

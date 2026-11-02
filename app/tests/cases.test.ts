@@ -8,6 +8,8 @@ import {
   findCaseFor,
   findModeKey,
   parseManifest,
+  thetaDeg,
+  windThetaPhi,
   type CaseEntry,
   type Manifest,
 } from "../src/data/cases";
@@ -197,6 +199,22 @@ describe("caseMode / findModeKey (ground ↔ float pairing)", () => {
   });
 });
 
+describe("windThetaPhi (θ/φ display conversion)", () => {
+  it("θ = 90 − el, φ = az", () => {
+    expect(windThetaPhi(0, 0)).toEqual({ thetaDeg: 90, phiDeg: 0 });
+    expect(windThetaPhi(270, 0)).toEqual({ thetaDeg: 90, phiDeg: 270 });
+    expect(windThetaPhi(0, 45)).toEqual({ thetaDeg: 45, phiDeg: 0 });
+    expect(windThetaPhi(0, -45)).toEqual({ thetaDeg: 135, phiDeg: 0 });
+  });
+
+  it("thetaDeg is the centralized 90 − el (no hand-rolled copies)", () => {
+    expect(thetaDeg(0)).toBe(90);
+    expect(thetaDeg(45)).toBe(45);
+    expect(thetaDeg(-45)).toBe(135);
+    expect(thetaDeg(90)).toBe(0);
+  });
+});
+
 describe("grouped selector data layer (P2.4)", () => {
   const grid = SIDECAR.grid;
   const mk = (over: Partial<CaseEntry>): CaseEntry =>
@@ -258,6 +276,12 @@ describe("grouped selector data layer (P2.4)", () => {
         mode: "float",
       }).map((c) => c.key)
     ).toEqual(["t_10_90_float"]);
+  });
+
+  it("filterCases constrains by el (wind elevation)", () => {
+    const withEl = [mk({ key: "el0" }), mk({ key: "el45", el: 45 })];
+    expect(filterCases(withEl, { el: 45 }).map((c) => c.key)).toEqual(["el45"]);
+    expect(filterCases(withEl, { el: 0 }).map((c) => c.key)).toEqual(["el0"]);
   });
 
   it("findCaseFor: resolves the full selection incl. placement mode", () => {

@@ -24,9 +24,10 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 
 ## The map
 
-`data/` — model + math, all pure (node-testable) except one browser adapter:
-`objectStore.ts` (IndexedDB) is **scene** (S) — a browser API, fact-checked on
-:5174. No three.js or DOM anywhere else here.
+`data/` — model + math, all pure (node-testable) except two browser adapters:
+`objectStore.ts` (uploads) and `bakeConfigStore.ts` (per-object pre-bake configs),
+both IndexedDB, are **scene** (S) — browser APIs, fact-checked on :5174. No
+three.js or DOM anywhere else here.
 
 | module | role | kind |
 |---|---|---|
@@ -36,24 +37,26 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `npz.ts` | `.npz` (float32) loader via `fflate` | P |
 | `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName`/`uploadName` (pure; the P3.3 IndexedDB store persists it) | P |
 | `objectStore.ts` | IndexedDB persistence for uploads — `add · list · get · rename · remove` (browser API, fact-checked) | S |
-| `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`domainBox`/`presetDomainSide`); wind reuses `flowDirection`. The S2 `bakeConfigStore` (IndexedDB) persists a config per `objectId` | P |
+| `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`domainBox`/`presetDomainSide`) + `bakeTransform`/`transformForBake` (the closed form that keeps the Setup preview mesh aligned to the domain box); wind reuses `flowDirection` | P |
+| `bakeConfigStore.ts` | IndexedDB persistence for per-object pre-bake configs (Phase 3C) — `get · save · remove` keyed by `objectId` (browser API, fact-checked); a gallery delete cascades here via main.ts | S |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
 
 | module | role | kind |
 |---|---|---|
 | `casePicker.ts` | fetch manifest, list cases, load NPZ + mesh | S |
-| `controls.ts` | top bar: case picker + the Display ▾ menu (largest file, ~645 lines) | S |
+| `controls.ts` | top bar: case picker (building → facade → placement → speed → φ → θ, wind shown in spherical θ/φ) + the Display ▾ menu (largest file, ~645 lines) | S |
 | `displayConfig.ts` | which scene overlays are visible | P |
 | `flowConfig.ts` | flow mode / density / vector size + plane-region mapping | P |
 | `flowPlane.ts` | **single source of truth** for "which plane/region" — read by seeder *and* quiver | P |
 | `editableValue.ts` | always-on typeable number box (`makeNumberBox`), shared by every slider | S |
-| `row.ts` | the shared `.display-row` labelled-row builder (`makeLabelledRow`) — a §3d primitive, used by `controls.ts` + `upload.ts` | S |
-| `galleryCard.ts` | unified gallery card — `cardForCase`/`cardForObject` → one `{ id, title, kind, stats, actions }`; actions differ by kind (baked: view; uploaded: view/rename/delete) | P |
-| `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); thin DOM over `galleryCard` + the object store | S |
+| `row.ts` | the shared `.display-row` labelled-row builder (`makeLabelledRow`) — a §3d primitive, used by `controls.ts`, `upload.ts` + `setup.ts` | S |
+| `galleryCard.ts` | unified gallery card — `cardForBuildingGroup`/`cardForObject` → one `{ id, title, kind, stats, actions, variations?, thumb? }`; a baked *object* (building+facade+placement) is ONE card whose solved cases are its `variations`, an uploaded object is view/rename/delete; `groupKey`/`variationOf`/`galleryCards` (grouping + order) + the panel cascade `speedsOf`/`azimuthsOf`/`elevationsOf`/`resolveVariation` are the tested seams | P |
+| `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); the baked card's hover slide-out panel (speed/φ/θ dropdowns → View); thin DOM over `galleryCard` + the object store | S |
 | `upload.ts` | upload page — file picker + name field; validates the PLY (`parseBuildingPly`) then `objectStore.add`; thin DOM over `objectFromUpload` + the store; naming logic node-tested in `objectModel` | S |
+| `setup.ts` | Setup page (Phase 3C) — own three.js preview (object mesh + domain box + wind arrow) + the pre-bake controls (flip / domain / wind) + Save; thin DOM over the pure `bakeConfig` + `bakeConfigStore`; its scene loop runs only while the page is visible | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
-| `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Viewer control (thin DOM over `pages.ts`) | S |
+| `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Setup/Viewer control (thin DOM over `pages.ts`) | S |
 | `pages.ts` | page router's pure state — `Page` set + `targetPage(action)` | P |
 | `pointInspector.ts` | "read U, p, Cp at a point" block | S |
 | `roiControls.ts` | six Region-of-interest sliders → one `BBox` | S |
@@ -76,16 +79,19 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `streamlines.ts` | streamline `LineSegments`, per-vertex color baked to bg | S |
 | `slicePlane.ts` | slice mesh, speed or Cp LUT, bbox-transparent | S |
 | `building.ts` | PLY (FOAM) → three mesh; `parseBuildingPly` is a node-tested buffer seam, `loadBuildingPly` the fetch wrapper | S |
+| `thumb.ts` | shared offscreen renderer for the gallery's card thumbnails — one WebGL context renders each object mesh to a PNG data URL (`renderObjectThumb`) | S |
 | `probe.ts` | click-to-probe raycast | S |
 | `windIndicator.ts` | wind-direction arrow | S |
 | `axisGizmo.ts` | XYZ triad parented to camera | S |
 | `scene.ts` | renderer / camera / OrbitControls / ground | S |
 
-`main.ts` (~920 lines) — **the composition root**. It wires data → ui → viewer and
-applies control events to the scene, and owns the three-page routing (show/hide the
-pages + the top-bar blocks via the pure `topbarVisibility`, load a case's field, or
-load an uploaded object's mesh). When "which module actually applies my new setting"
-is unclear, the answer is almost always here.
+`main.ts` (~930 lines) — **the composition root**. It wires data → ui → viewer and
+applies control events to the scene, and owns the four-page routing (show/hide the
+pages + the top-bar blocks via the pure `topbarVisibility`, load a case's field,
+load an uploaded object's mesh, or drive the Setup page's preview). Each scene
+(Viewer, Setup) renders only while its page is visible — `showPage` pauses the
+hidden scene's loop via `scene.ts`'s `pause`/`resume`. When "which module actually
+applies my new setting" is unclear, the answer is almost always here.
 
 Tests mirror modules: `app/tests/<name>.test.ts`. `factcheck-*.test.ts` run a real
 staged case and are skipped when `app/public/cache` isn't staged.

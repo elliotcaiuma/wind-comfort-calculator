@@ -18,6 +18,10 @@ export interface SceneHandles {
   onFrame: (() => void) | null;
   resize: () => void;
   dispose: () => void;
+  /** start the per-frame render loop (idempotent - a no-op if already running) */
+  resume: () => void;
+  /** stop the per-frame render loop (idempotent - a no-op if already paused) */
+  pause: () => void;
 }
 
 export function createScene(container: HTMLElement): SceneHandles {
@@ -65,9 +69,30 @@ export function createScene(container: HTMLElement): SceneHandles {
   const ro = new ResizeObserver(resize);
   ro.observe(container);
 
+  // The per-frame loop runs only while the scene's page is visible. A hidden
+  // WebGL canvas spinning at 60fps is wasted work (and on headless software-GL
+  // it starves the main thread), so createScene starts it and the caller pauses
+  // it when the page is hidden. `running` keeps resume/pause idempotent.
+  let running = false;
+  const frame = () => {
+    controls.update();
+    if (handles.onFrame) handles.onFrame();
+    renderer.render(scene, camera);
+  };
+  const resume = () => {
+    if (running) return;
+    running = true;
+    renderer.setAnimationLoop(frame);
+  };
+  const pause = () => {
+    if (!running) return;
+    running = false;
+    renderer.setAnimationLoop(null);
+  };
+
   const dispose = () => {
     ro.disconnect();
-    renderer.setAnimationLoop(null);
+    pause();
     controls.dispose();
     renderer.dispose();
     container.removeChild(renderer.domElement);
@@ -82,14 +107,11 @@ export function createScene(container: HTMLElement): SceneHandles {
     onFrame: null,
     resize,
     dispose,
+    resume,
+    pause,
   };
 
-  renderer.setAnimationLoop(() => {
-    controls.update();
-    if (handles.onFrame) handles.onFrame();
-    renderer.render(scene, camera);
-  });
-
+  resume();
   return handles;
 }
 

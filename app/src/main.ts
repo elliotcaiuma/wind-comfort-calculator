@@ -38,6 +38,8 @@ import {
 import { makeGallery } from "./ui/gallery";
 import type { GalleryCard } from "./ui/galleryCard";
 import { makeUpload } from "./ui/upload";
+import { makeSetup } from "./ui/setup";
+import { bakeConfigStore } from "./data/bakeConfigStore";
 import { objectStore } from "./data/objectStore";
 import {
   axisSeedPlane,
@@ -89,6 +91,7 @@ const controlsEl = document.getElementById("controls");
 const objectModeEl = document.getElementById("object-mode");
 const pageGalleryEl = document.getElementById("page-gallery");
 const pageUploadEl = document.getElementById("page-upload");
+const pageSetupEl = document.getElementById("page-setup");
 const pageViewerEl = document.getElementById("page-viewer");
 // the top-bar nav + case picker + object-mode block, and the three page bodies,
 // are all required — the app can't function without them, so guard-and-throw
@@ -101,6 +104,7 @@ if (
   !objectModeEl ||
   !pageGalleryEl ||
   !pageUploadEl ||
+  !pageSetupEl ||
   !pageViewerEl
 )
   throw new Error("#app/#viewport/#topbar/#pages element missing");
@@ -114,6 +118,7 @@ const controlBar: HTMLElement = controlsEl;
 const objectMode: HTMLElement = objectModeEl;
 const galleryPage: HTMLElement = pageGalleryEl;
 const uploadPage: HTMLElement = pageUploadEl;
+const setupPage: HTMLElement = pageSetupEl;
 const viewerPage: HTMLElement = pageViewerEl;
 
 function setStatus(t: string): void {
@@ -551,8 +556,13 @@ async function main(): Promise<void> {
   const pageEls: Record<Page, HTMLElement> = {
     gallery: galleryPage,
     upload: uploadPage,
+    setup: setupPage,
     viewer: viewerPage,
   };
+  // the Setup page (3C S2): an own preview + the pre-bake controls for an
+  // uploaded object. Created here (before the first showPage) so its scene +
+  // panel exist; showPage calls refresh() when it's shown.
+  const setup = makeSetup(setupPage);
 
   // Show/hide the three top-bar blocks for the current (page, viewerMode) pair.
   // The mapping is the pure topbarVisibility() in ui/pages.ts (node-tested); this
@@ -563,6 +573,10 @@ async function main(): Promise<void> {
     controlBar.style.display = vis.casePicker ? "flex" : "none";
     objectMode.style.display = vis.objectMode ? "flex" : "none";
     if (metricsEl) metricsEl.style.display = vis.metrics ? "" : "none";
+    // the bottom status bar carries the *loaded case* label (+ voxels + Cd) —
+    // a Viewer readout. Hide it off the Viewer page so it doesn't linger under
+    // the gallery / upload / setup pages.
+    if (statusEl) statusEl.style.display = currentPage === "viewer" ? "" : "none";
   }
 
   function showPage(page: Page): void {
@@ -570,6 +584,17 @@ async function main(): Promise<void> {
     for (const p of PAGES) pageEls[p].classList.toggle("active", p === page);
     nav.setActive(page);
     syncTopbar();
+    // Only the visible page's scene renders: the Viewer and Setup each own a
+    // three.js scene, and a hidden WebGL canvas spinning at 60fps is wasted work
+    // (on headless software-GL it starves the main thread). Pause whichever
+    // scene's page is hidden; resume the one now shown.
+    if (page === "viewer") handles.resume();
+    else handles.pause();
+    if (page === "setup") setup.resume();
+    else setup.pause();
+    // the Setup page reloads its object list on show (a fresh upload appears
+    // without a page reload; it keeps the current selection if it still exists).
+    if (page === "setup") void setup.refresh();
   }
 
   // Swap the scene's building mesh for `next` (disposing the old one's geometry
@@ -724,6 +749,14 @@ async function main(): Promise<void> {
   // object-mode block in case one of those acted on the currently-viewed object.
   const gallery = makeGallery(galleryPage, man.cases, {
     onView: (card) => void viewCard(card),
+    onViewCase: (key) => {
+      viewerMode = "case";
+      showPage(targetPage({ type: "view-object" }));
+      void load(key);
+    },
+    // deleting an object also drops its saved pre-bake config (no orphaned
+    // record lingers in the bake-config store after the object is gone).
+    onDeleteObject: (id) => void bakeConfigStore.remove(id),
     onObjectsChanged: () => {
       void gallery.refresh();
       void resyncObjectMode();

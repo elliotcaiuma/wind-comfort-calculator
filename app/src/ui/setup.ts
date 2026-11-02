@@ -1,0 +1,564 @@
+// The Setup page (Phase 3C S2): configure an uploaded object for a (future)
+// OpenFOAM bake. An own lightweight three.js preview - the object mesh, a
+// domain-box wireframe, and a wind arrow - beside the pre-bake controls (object
+// picker, flip-to-choose-the-ground-face, domain size, wind), all composed from
+// the UI-GUIDE primitives. The flip / bounding-box / domain / preview-transform
+// math is the pure seam in data/bakeConfig.ts (node-tested); the per-object
+// config is persisted by the browser-only data/bakeConfigStore.ts. Scene
+// (three.js + DOM): fact-checked on :5174, not node-tested.
+//
+// The preview mesh and the placed (baked) bbox can't drift apart: both derive
+// from the same pure transform. The object's source vertices are recovered in
+// FOAM coordinates and re-mapped per flip through bakeTransform/
+// transformForBake - the exact closed form placeFlipped re-seats to, so the mesh
+// sits where the domain box says the object is, by construction.
+import * as THREE from "three";
+import { bakeConfigStore } from "../data/bakeConfigStore";
+import {
+  bakeTransform,
+  defaultBakeConfig,
+  domainBox,
+  objectMaxDim,
+  placeFlipped,
+  presetDomainSide,
+  presetForSide,
+  transformForBake,
+  type BakeConfig,
+  type DomainPreset,
+} from "../data/bakeConfig";
+import { thetaDeg } from "../data/cases";
+import { objectStore } from "../data/objectStore";
+import { parseBuildingPly } from "../viewer/building";
+import {
+  bboxCenter,
+  flowDirection,
+  foamToThree,
+  threeToFoam,
+  type BBox,
+  type Vec3,
+} from "../viewer/geometry";
+import {
+  applyDefaultView,
+  createScene,
+  type SceneHandles,
+} from "../viewer/scene";
+import { makeNumberBox, type NumberBox } from "./editableValue";
+import { makeLabelledRow } from "./row";
+
+/** What the Setup page holds for the object currently being configured. */
+interface SetupState {
+  id: string;
+  /** the object's source vertices in FOAM coordinates (N*3), recovered exactly
+   *  from parseBuildingPly's three-space remap (threeToFoam is its exact
+   *  inverse); every preview flip re-derives the mesh from these. */
+  foamSrc: Float32Array;
+  /** the PLY's face indices (Uint16 for small meshes, Uint32 for large), or null
+   *  for a vertex-only (point-cloud) mesh. */
+  indices: Uint16Array | Uint32Array | null;
+  /** the object's bounding box in FOAM coordinates (parseBuildingPly's bbox). */
+  bbox: BBox;
+  config: BakeConfig;
+}
+
+/** The Setup page handle. main.ts calls `refresh` when the page is shown, so a
+ *  fresh upload appears in the picker without a reload; it also starts the
+ *  preview's render loop on show and stops it on hide (a hidden canvas spinning
+ *  at 60fps is wasted work - see scene.ts's resume/pause). */
+export interface SetupHandle {
+  refresh: () => Promise<void>;
+  /** start the preview's render loop (idempotent) */
+  resume: () => void;
+  /** stop the preview's render loop (idempotent) */
+  pause: () => void;
+}
+
+/** A labelled section header (the aside's small-caps `.display-section`). */
+function section(label: string): HTMLElement {
+  const d = document.createElement("div");
+  d.className = "display-section";
+  d.textContent = label;
+  return d;
+}
+
+/** An action button (the UI-GUIDE `.reset-view` shape - not a state toggle). */
+function actionBtn(label: string): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "reset-view";
+  b.textContent = label;
+  return b;
+}
+
+/** A bare range input (min/max/step as strings, value set by the caller). */
+function mkRange(min: string, max: string, step: string): HTMLInputElement {
+  const s = document.createElement("input");
+  s.type = "range";
+  s.min = min;
+  s.max = max;
+  s.step = step;
+  return s;
+}
+
+/** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
+function disposeLine(line: THREE.LineSegments): void {
+  line.geometry.dispose();
+  const m = line.material;
+  (Array.isArray(m) ? m : [m]).forEach((mm) => mm.dispose());
+}
+
+export function makeSetup(container: HTMLElement): SetupHandle {
+  // two-column layout: own preview (left) + control panel (right)
+  const setup = document.createElement("div");
+  setup.className = "setup";
+  const preview = document.createElement("div");
+  preview.className = "setup-preview";
+  const panel = document.createElement("div");
+  panel.className = "setup-panel";
+  setup.append(preview, panel);
+  container.appendChild(setup);
+
+  // own lightweight three.js scene (NOT the Viewer's viewport): object + domain
+  // box + wind arrow. Created eagerly (like the Viewer's); its ResizeObserver
+  // rescales the renderer once the (initially hidden) page becomes visible.
+  const handles: SceneHandles = createScene(preview);
+  const objMaterial = new THREE.MeshStandardMaterial({
+    color: 0x9aa7b3,
+    roughness: 0.85,
+    metalness: 0.05,
+  });
+
+  // per-object preview objects, each recreated by the control that changes it.
+  let objMesh: THREE.Mesh | null = null;
+  let domBox: THREE.LineSegments | null = null;
+  let windArrow: THREE.ArrowHelper | null = null;
+  let st: SetupState | null = null;
+  // refresh generation: rapid page toggling re-shows the page and refires
+  // refresh(); a slower in-flight read is superseded by the newer one.
+  let gen = 0;
+
+  const statusEl = document.createElement("p");
+  statusEl.className = "setup-status";
+  const setStatus = (msg: string): void => {
+    statusEl.textContent = msg;
+  };
+
+  // ---- the control panel ----
+  const h2 = document.createElement("h2");
+  h2.textContent = "Pre-bake setup";
+  panel.appendChild(h2);
+
+  // object picker (themed select)
+  const objectRow = makeLabelledRow("Object");
+  const objectSel = document.createElement("select");
+  objectRow.slot.appendChild(objectSel);
+  panel.appendChild(objectRow.row);
+
+  // orientation: flip each axis a quarter-turn (the 24 reachable orientations
+  // cover any face-down choice) + reset. Independent action buttons (each axis
+  // is its own control), not a one-of-N seg.
+  panel.appendChild(section("Ground face (flip)"));
+  const flipRow = document.createElement("div");
+  flipRow.className = "setup-fliprow";
+  const flipBtns: Record<"x" | "y" | "z", HTMLButtonElement> = {
+    x: actionBtn("Flip X"),
+    y: actionBtn("Flip Y"),
+    z: actionBtn("Flip Z"),
+  };
+  const resetBtn = actionBtn("Reset");
+  resetBtn.addEventListener("click", () => {
+    if (!st) return;
+    st.config.flip = { x: 0, y: 0, z: 0 };
+    syncFlipState();
+    rebuildAll();
+  });
+  (["x", "y", "z"] as const).forEach((axis) => {
+    flipBtns[axis].addEventListener("click", () => {
+      if (!st) return;
+      st.config.flip[axis] = (st.config.flip[axis] + 1) % 4;
+      syncFlipState();
+      rebuildAll();
+    });
+    flipRow.appendChild(flipBtns[axis]);
+  });
+  flipRow.appendChild(resetBtn);
+  panel.appendChild(flipRow);
+  const flipState = document.createElement("div");
+  flipState.className = "setup-flipstate";
+  flipState.title = "quarter-turns about each axis (x, y, z)";
+  panel.appendChild(flipState);
+
+  // domain size: S/M/L presets (one-of-N seg) + a side-in-metres slider the
+  // visitor can override (a non-preset side -> no preset active). The slider's
+  // domain is rescaled to [1x, 12x] the object's largest dimension on load, so
+  // the 2x/4x/8x presets all sit exactly on its step grid.
+  panel.appendChild(section("Domain size"));
+  const presetRow = makeLabelledRow("Preset");
+  const presetGroup = document.createElement("span");
+  presetGroup.className = "seg";
+  const presetBtns = new Map<DomainPreset, HTMLButtonElement>();
+  for (const [preset, label] of [
+    ["small", "Small"],
+    ["medium", "Medium"],
+    ["large", "Large"],
+  ] as const) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "seg-btn";
+    b.textContent = label;
+    b.addEventListener("click", () => {
+      if (!st) return;
+      const side = presetDomainSide(objectMaxDim(st.bbox), preset);
+      st.config.domainSide = side;
+      domainSlider.value = String(side);
+      domainVal.set(side);
+      syncDomainControls();
+      rebuildDomainBox();
+    });
+    presetGroup.appendChild(b);
+    presetBtns.set(preset, b);
+  }
+  presetRow.slot.appendChild(presetGroup);
+  panel.appendChild(presetRow.row);
+
+  const domainSlider = mkRange("1", "12", "0.1");
+  domainSlider.title = "domain side length (metres)";
+  const domainRow = makeLabelledRow("Side");
+  domainRow.slot.appendChild(domainSlider);
+  panel.appendChild(domainRow.row);
+  const domainVal: NumberBox = makeNumberBox(domainRow.slot, domainSlider, {
+    unit: " m",
+    decimals: 1,
+  });
+  // the real domain (the object's [1x, 12x] max-dim) only arrives in
+  // loadDomainControls; until then blank the box so the first paint shows no
+  // stale "6.5 m" from the range's default midpoint (UI-GUIDE §3d - the same
+  // treatment as the flow-plane Position box in controls.ts).
+  domainVal.blank();
+  domainSlider.addEventListener("input", () => {
+    if (!st) return;
+    st.config.domainSide = Number(domainSlider.value);
+    syncDomainControls();
+    rebuildDomainBox();
+  });
+
+  // wind: speed + direction in spherical θ/φ (θ = polar from up, φ = azimuth).
+  // The config stores windAzimuth (φ) / windElevation (el) — the θ slider is the
+  // display frame and converts to elevation on write (el = 90 − θ).
+  panel.appendChild(section("Wind"));
+  const mkWindRow = (
+    label: string,
+    min: string,
+    max: string,
+    step: string,
+    unit: string,
+    decimals: number
+  ): { slider: HTMLInputElement; box: NumberBox } => {
+    const slider = mkRange(min, max, step);
+    slider.title = `${label.toLowerCase()} (drag or type)`;
+    const { row, slot } = makeLabelledRow(label);
+    slot.appendChild(slider);
+    panel.appendChild(row);
+    const box = makeNumberBox(slot, slider, { unit, decimals });
+    return { slider, box };
+  };
+  const speed = mkWindRow("Speed", "1", "30", "0.5", " m/s", 1);
+  const az = mkWindRow("φ", "0", "359", "1", " °", 0);
+  const elev = mkWindRow("θ", "0", "180", "1", " °", 0);
+  speed.slider.addEventListener("input", () => {
+    if (!st) return;
+    st.config.windSpeed = Number(speed.slider.value);
+    rebuildWindArrow();
+  });
+  az.slider.addEventListener("input", () => {
+    if (!st) return;
+    st.config.windAzimuth = Number(az.slider.value);
+    rebuildWindArrow();
+  });
+  elev.slider.addEventListener("input", () => {
+    if (!st) return;
+    // θ (polar from up) → elevation: horizontal θ=90° maps to elevation 0°.
+    st.config.windElevation = thetaDeg(Number(elev.slider.value));
+    rebuildWindArrow();
+  });
+
+  // actions: Save (persists the config) + Solve (the stubbed Phase 3B hook,
+  // mirroring the Viewer's object-mode Simulate).
+  const actionsRow = document.createElement("div");
+  actionsRow.className = "setup-actions";
+  const saveBtn = actionBtn("Save");
+  saveBtn.addEventListener("click", () => {
+    if (!st) return;
+    st.config.updatedAt = Date.now();
+    void bakeConfigStore
+      .save(st.config)
+      .then(() => setStatus("Saved."))
+      .catch((e) => setStatus(`save failed: ${(e as Error).message}`));
+  });
+  const solveBtn = actionBtn("Solve (Phase 3B)");
+  solveBtn.addEventListener("click", () =>
+    setStatus("Solve is stubbed - the OpenFOAM solve ships in Phase 3B.")
+  );
+  actionsRow.append(saveBtn, solveBtn);
+  panel.appendChild(actionsRow);
+  panel.appendChild(statusEl);
+
+  // ---- preview (three.js) ----
+  // Re-orient + re-seat the object mesh for the current flip: map every FOAM
+  // source vertex through the pure transform (rotate about the bbox centre, then
+  // the placeFlipped re-seat offset), then into three. The 8 source corners map
+  // exactly onto placeFlipped's corners, so the mesh lines up with the domain box.
+  function rebuildMesh(): void {
+    if (!st) return;
+    if (objMesh) {
+      handles.scene.remove(objMesh);
+      objMesh.geometry.dispose();
+      objMesh = null;
+    }
+    const t = bakeTransform(st.bbox, st.config.flip);
+    const n = st.foamSrc.length / 3;
+    const pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const v: Vec3 = [
+        st.foamSrc[i * 3]!,
+        st.foamSrc[i * 3 + 1]!,
+        st.foamSrc[i * 3 + 2]!,
+      ];
+      const w = foamToThree(transformForBake(v, t));
+      pos[i * 3] = w[0]!;
+      pos[i * 3 + 1] = w[1]!;
+      pos[i * 3 + 2] = w[2]!;
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    if (st.indices) geom.setIndex(new THREE.BufferAttribute(st.indices, 1));
+    geom.computeVertexNormals();
+    objMesh = new THREE.Mesh(geom, objMaterial);
+    handles.scene.add(objMesh);
+  }
+
+  // The domain box: a grounded wireframe box of the current side, centred on the
+  // placed object in x/y. Remapped to three via foamToThree (the min/max are
+  // taken over both remapped corners, since the remap flips the y-axis sign).
+  function rebuildDomainBox(): void {
+    if (!st) return;
+    if (domBox) {
+      handles.scene.remove(domBox);
+      disposeLine(domBox);
+      domBox = null;
+    }
+    const placed = placeFlipped(st.bbox, st.config.flip);
+    const dom = domainBox(placed, st.config.domainSide);
+    const a = foamToThree(dom.min);
+    const b = foamToThree(dom.max);
+    const tmin = new THREE.Vector3(
+      Math.min(a[0]!, b[0]!),
+      Math.min(a[1]!, b[1]!),
+      Math.min(a[2]!, b[2]!)
+    );
+    const tmax = new THREE.Vector3(
+      Math.max(a[0]!, b[0]!),
+      Math.max(a[1]!, b[1]!),
+      Math.max(a[2]!, b[2]!)
+    );
+    domBox = new THREE.Box3Helper(
+      new THREE.Box3(tmin, tmax),
+      new THREE.Color(0x2a9df4)
+    );
+    handles.scene.add(domBox);
+  }
+
+  // The freestream wind arrow: a unit direction from flowDirection (FOAM) remapped
+  // to three, rooted at the placed object's centre, length scaling with speed.
+  function rebuildWindArrow(): void {
+    if (!st) return;
+    if (windArrow) {
+      handles.scene.remove(windArrow);
+      windArrow.dispose();
+      windArrow = null;
+    }
+    const placed = placeFlipped(st.bbox, st.config.flip);
+    const c = bboxCenter(placed);
+    const d = foamToThree(
+      flowDirection(st.config.windAzimuth, st.config.windElevation)
+    );
+    const dir = new THREE.Vector3(d[0]!, d[1]!, d[2]!);
+    if (dir.lengthSq() < 1e-12) return;
+    dir.normalize();
+    const len = Math.min(80, 3 + 1.4 * st.config.windSpeed);
+    windArrow = new THREE.ArrowHelper(
+      dir,
+      new THREE.Vector3(c[0]!, c[1]!, c[2]!),
+      len,
+      0x2a9df4,
+      len * 0.3,
+      len * 0.15
+    );
+    handles.scene.add(windArrow);
+  }
+
+  // A flip re-grounds + re-centres the object, so all three preview pieces move.
+  function rebuildAll(): void {
+    rebuildMesh();
+    rebuildDomainBox();
+    rebuildWindArrow();
+  }
+
+  // ---- control <-> state sync ----
+  function syncFlipState(): void {
+    if (!st) {
+      flipState.textContent = "";
+      return;
+    }
+    const f = st.config.flip;
+    flipState.textContent = `x:${f.x}  y:${f.y}  z:${f.z}`;
+  }
+
+  // The S/M/L seg mirrors the active preset (presetForSide) - none when the side
+  // is a custom (non-preset) value.
+  function syncDomainControls(): void {
+    if (!st) return;
+    const active = presetForSide(objectMaxDim(st.bbox), st.config.domainSide);
+    for (const [preset, b] of presetBtns)
+      b.classList.toggle("active", preset === active);
+  }
+
+  // Rescale the side slider to [1x, 12x] the object's largest dimension and show
+  // the config's current side. The step = maxDim/10 so the 2x/4x/8x presets land
+  // exactly on the grid.
+  function loadDomainControls(maxDim: number): void {
+    domainSlider.min = String(maxDim);
+    domainSlider.max = String(12 * maxDim);
+    domainSlider.step = String(maxDim / 10);
+    if (st) {
+      domainSlider.value = String(st.config.domainSide);
+      domainVal.set(st.config.domainSide);
+    }
+    syncDomainControls();
+  }
+
+  function loadWindControls(): void {
+    if (!st) return;
+    speed.slider.value = String(st.config.windSpeed);
+    speed.box.set(st.config.windSpeed);
+    az.slider.value = String(st.config.windAzimuth);
+    az.box.set(st.config.windAzimuth);
+    elev.slider.value = String(thetaDeg(st.config.windElevation));
+    elev.box.set(thetaDeg(st.config.windElevation));
+  }
+
+  function clearPreview(): void {
+    st = null;
+    if (objMesh) {
+      handles.scene.remove(objMesh);
+      objMesh.geometry.dispose();
+      objMesh = null;
+    }
+    if (domBox) {
+      handles.scene.remove(domBox);
+      disposeLine(domBox);
+      domBox = null;
+    }
+    if (windArrow) {
+      handles.scene.remove(windArrow);
+      windArrow.dispose();
+      windArrow = null;
+    }
+    domainVal.blank();
+    syncFlipState();
+    setStatus("Upload a PLY (Upload tab) to configure a bake.");
+  }
+
+  // Load one object for configuration: parse its PLY, recover the FOAM source
+  // vertices + indices, load its saved config (or the default), sync every
+  // control, and frame the preview on the placed object.
+  async function loadObjectIntoSetup(id: string): Promise<void> {
+    const obj = await objectStore.get(id);
+    if (!obj) {
+      clearPreview();
+      objectSel.value = "";
+      return;
+    }
+    const { mesh, bbox } = parseBuildingPly(obj.ply);
+    const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+    const foamSrc = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const f = threeToFoam([pos.getX(i), pos.getY(i), pos.getZ(i)]);
+      foamSrc[i * 3] = f[0]!;
+      foamSrc[i * 3 + 1] = f[1]!;
+      foamSrc[i * 3 + 2] = f[2]!;
+    }
+    const indexAttr = mesh.geometry.index;
+    const indices = indexAttr
+      ? (indexAttr.array as Uint16Array | Uint32Array)
+      : null;
+    // the parsed mesh is already three-remapped + normals-computed; the preview
+    // rebuilds its own geometry from foamSrc, so free this one (keep the bbox).
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+
+    const maxDim = objectMaxDim(bbox);
+    const saved = await bakeConfigStore.get(id);
+    st = {
+      id,
+      foamSrc,
+      indices,
+      bbox,
+      config: saved ?? defaultBakeConfig(id, maxDim, Date.now()),
+    };
+    loadDomainControls(maxDim);
+    loadWindControls();
+    syncFlipState();
+    rebuildAll();
+    applyDefaultView(
+      handles.camera,
+      handles.controls,
+      placeFlipped(bbox, st.config.flip)
+    );
+    setStatus(`Configuring "${obj.name}"`);
+  }
+
+  objectSel.addEventListener("change", () => {
+    const id = objectSel.value;
+    if (id) void loadObjectIntoSetup(id);
+    else clearPreview();
+  });
+
+  // Reload the object list (newest-first). Keep the current selection + any
+  // unsaved edits when its object still exists; otherwise load the first object
+  // (or clear when there are none).
+  async function refresh(): Promise<void> {
+    const myGen = ++gen;
+    const objs = (await objectStore.list()).sort(
+      (a, b) => b.createdAt - a.createdAt
+    );
+    if (myGen !== gen) return; // a newer refresh started while we read the list
+    objectSel.replaceChildren();
+    for (const o of objs) {
+      const opt = document.createElement("option");
+      opt.value = o.id;
+      opt.textContent = o.name;
+      objectSel.appendChild(opt);
+    }
+    // capture in a const so the narrowed (non-null) type survives into the
+    // `.some` callback (a `let`'s narrowing resets across a closure boundary).
+    const cur = st;
+    if (cur && objs.some((o) => o.id === cur.id)) {
+      objectSel.value = cur.id; // keep the current object (preserve edits)
+      return;
+    }
+    if (objs.length > 0) {
+      const first = objs[0]!;
+      objectSel.value = first.id;
+      await loadObjectIntoSetup(first.id);
+    } else {
+      clearPreview();
+      objectSel.value = "";
+    }
+  }
+
+  return {
+    refresh,
+    resume: () => handles.resume(),
+    pause: () => handles.pause(),
+  };
+}

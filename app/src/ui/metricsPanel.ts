@@ -3,11 +3,7 @@
 // case sidecar to 3 decimals); `renderMetricsPanel` is the thin DOM assembly
 // and is only called from the browser entry point.
 
-import type {
-  CaseEntry,
-  GridInfo,
-  SolverTolerance,
-} from "../data/cases";
+import { windThetaPhi, type CaseEntry, type GridInfo, type SolverTolerance } from "../data/cases";
 import type { CpStats, LawsonCategory, PedestrianStats } from "../data/metrics";
 
 export interface MetricRow {
@@ -120,6 +116,7 @@ export function computeMetrics(
     });
 
     const re = reynolds(f.U_inf_mps, f.lRef_m);
+    const { thetaDeg, phiDeg } = windThetaPhi(entry.az, entry.el);
     sections.push({
       id: "flow",
       title: "Flow conditions",
@@ -128,8 +125,8 @@ export function computeMetrics(
         { label: "Aref", value: `${f.Aref_m2.toFixed(0)} m²` },
         { label: "U∞", value: `${f.U_inf_mps.toFixed(1)} m/s` },
         { label: "Re", value: `${fmtRe(re)} (${flowRegime(re)})` },
-        { label: "azimuth", value: `${entry.az}°` },
-        { label: "elevation", value: `${entry.el}°` },
+        { label: "φ", value: `${phiDeg}°` },
+        { label: "θ", value: `${thetaDeg}°` },
       ],
     });
 

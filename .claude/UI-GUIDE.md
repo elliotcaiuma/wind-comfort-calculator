@@ -17,7 +17,7 @@ one of these composes the primitives below.
 
 ## 1. Layout
 
-The app is **three pages** (Gallery / Upload / Viewer) under one top bar; the
+The app is **four pages** (Gallery / Upload / Setup / Viewer) under one top bar; the
 nav drives which page is shown (`.active`), and `main.ts`'s `showPage` /
 `syncTopbar` wire the pages + the top-bar blocks to the current
 `(page, viewerMode)` pair — that mapping is the pure, node-tested
@@ -27,14 +27,15 @@ nav drives which page is shown (`.active`), and `main.ts`'s `showPage` /
 #app (flex column)
 ├─ h1  (title)
 ├─ #topbar
-│  ├─ #nav          (the .seg Gallery/Upload/Viewer page nav — ui/nav.ts)
-│  ├─ #controls     (the Viewer's case picker: building / facade / speed /
-│  │                 azimuth / placement; shown ONLY in the Viewer's case mode)
+│  ├─ #nav          (the .seg Gallery/Upload/Setup/Viewer page nav — ui/nav.ts)
+│  ├─ #controls     (the Viewer's case picker: building / facade / placement /
+│  │                 speed / φ / θ; shown ONLY in the Viewer's case mode)
 │  └─ #object-mode  (the object-mode block: object name + stubbed Simulate;
 │                    shown ONLY in the Viewer's object mode — built in main.ts)
 ├─ #pages  (only the .active .page is shown)
 │  ├─ #page-gallery  (the gallery card grid — baked + uploaded)
 │  ├─ #page-upload   (the upload form: PLY picker + name + Upload)
+│  ├─ #page-setup    (the pre-bake setup: own preview + flip / domain / wind)
 │  └─ #page-viewer   (the viewer body)
 │     └─ #main (flex row)
 │        ├─ #viewport (the three.js canvas; flex:1)
@@ -43,7 +44,8 @@ nav drives which page is shown (`.active`), and `main.ts`'s `showPage` /
 │        │  └─ .probe-readout  (click-to-probe tooltip, positioned by JS)
 │        └─ #metrics  (right aside, fixed 244px, scrolls; the metric + control
 │                      stack — shown only while a case's field is loaded)
-└─ #status  (bottom status bar: case label + voxel count + Cd)
+└─ #status  (bottom status bar: case label + voxel count + Cd — shown only on
+             the Viewer page; hidden on Gallery / Upload / Setup)
 ```
 
 **Top-bar block visibility** (from `topbarVisibility(page, viewerMode)`): the
@@ -242,22 +244,26 @@ flow control by (1) adding the field to the pure type + a test, (2) building the
 control, (3) reading it in `readFlow()` / the emit, (4) consuming it in
 `main.ts`.
 
-## 5. Two coordinate frames (do not mix)
+## 5. Wind direction is θ/φ (spherical)
 
-There are **two** angular frames, and they must be labelled distinctly:
+Wind direction is displayed in **spherical θ/φ**, the same convention the camera
++ point-inspector readouts use: **θ = polar angle from +z (straight up)**, so a
+horizontal wind reads θ = 90° and straight up reads θ = 0°; **φ = azimuth** (the
+compass direction the wind blows *toward*, 0° = +x) — numerically identical to
+the old "azimuth".
 
-| Frame | Used for | Symbols | Display |
-|---|---|---|---|
-| **Polar** | the **camera** position + the **point** inspector | θ (from up) / φ (azimuth) | θ/φ — the *polar* symbols are fine here |
-| **Wind** | the flow **direction** | — | **azimuth / elevation, in full words** (no θ/φ, no `az`/`el`) |
-
-- Wind direction is `d = (cos(el)·cos(az), cos(el)·sin(az), sin(el))`, az =
-  azimuth the wind blows *toward* (0° = +x), el = elevation (+ = up).
-- **Never** abbreviate the wind frame as `az`/`el` in user-facing text — spell
-  "azimuth"/"elevation".
-- The **data layer keeps `az`/`el`**: the `CaseEntry.az/el` fields and
-  `cachekey.dirAttr("az=…;el=…")` are the **hash + sidecar contract** — do not
-  rename them. Full words are a *display* concern only.
+- Convert with **`windThetaPhi(az, el)`** in `data/cases.ts` → `{ thetaDeg:
+  90 − el, phiDeg: az }`. Use it (don't hand-roll `90 − el`) wherever a case's
+  direction is shown: the status-bar `caseLabel`, the FLOW-CONDITIONS rows, the
+  case picker, the gallery panel, and the Setup wind controls. Where only an `el`
+  is being turned into a θ label (the picker's θ options, the gallery panel's θ
+  select, the Setup sliders), use the **`thetaDeg(el)`** helper in the same
+  module — the `90 − el` half, centralized so the convention has one home.
+- The **data layer keeps `az`/`el`**: `CaseEntry.az/el`, `flowDirection(az, el)`,
+  and `cachekey.dirAttr("az=…;el=…")` are the **hash + sidecar contract** — do
+  not rename them. θ/φ is a *display* concern only. A `<select>` that presents θ
+  keeps its option **values** as `el` (data) and converts only the **label**
+  (`${90 − el}°`); its change handler reads the value back as `el`.
 - `el: HTMLElement` (a DOM element) is unrelated — it's "element".
 
 ## 6. Palette & typography tokens

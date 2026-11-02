@@ -56,18 +56,59 @@ guide. It does not repeat the pipeline, cache-key recipe, or house loop above.
 
 ## Agent workflows (skills)
 
-Two skill packs drive the per-stage loop. Invoke via the `Skill` tool or the matching slash command.
+Two packs, split by job: **mattpocock-skills own the build loop** (how a stage is
+written and reviewed); **gstack owns the browser and anything past the commit**
+(web fact-checking, QA, deploy). Invoke via the `Skill` tool or the matching slash
+command.
 
-**mattpocock-skills** — the engineering workflow pack; the ones that matter here:
-- `/mattpocock-skills:code-review <fixed-point>` — the **per-stage review gate**. Runs two parallel sub-agents: *Standards* (repo conventions + the Fowler smell baseline) and *Spec* (does the diff actually implement the plan). Run it **after each stage, before committing**. Fixed point = the previous stage's commit SHA; for **uncommitted** work, tell it to review `git diff HEAD` instead. The **Spec source is the relevant section of the `.claude/PHASE-*.md` doc** — this repo has no `docs/agents/issue-tracker.md`, so point the Spec axis straight at the phase doc (pass the doc path + the stage heading). Fix the findings, then commit.
-- `/mattpocock-skills:codebase-design` — the design vocabulary the plan docs and code comments use (deep module, seam, interface, leverage, locality). When adding a viewer feature, find a **pure node-testable seam behind a small interface** and TDD against it.
-- `/mattpocock-skills:tdd` — develop at the agreed seam (test first). `/mattpocock-skills:diagnosing-bugs` — the loop for a hard bug or a perf regression.
+### Which mattpocock skill, when
 
-**gstack** (`~/.claude/skills/gstack`, shared by every local Claude surface) — a virtual engineering team (CEO / designer / eng manager / reviewer / QA / security / release).
-- **`/browse` is the ONLY web-browsing tool.** Never use the `mcp__claude-in-chrome__*` tools.
-- `/gstack-upgrade` refreshes the install; `~/.claude/skills/gstack/bin/gstack-doctor` diagnoses problems.
+| Situation | Skill | Notes |
+|---|---|---|
+| Scope a **new phase** before writing its plan | `grill-with-docs` (`grill-me` with no codebase) | Still lands on a `.claude/PHASE-*.md` — no issue tracker, so skip `wayfinder`/`to-spec`/`to-tickets` unless a phase genuinely spans many sessions |
+| Build a **decided stage** into a commit | `implement` | Turns a PHASE-*.md stage heading into a commit: tdd at the seams → typecheck → code-review → commit |
+| Write a test **first** at a seam | `tdd` | Red-green at the pre-agreed pure seam (see CODEMAP.md) |
+| Decide **where the seam goes** | `codebase-design` | deep module, seam, interface, leverage, locality — a pure node-testable seam behind a small interface |
+| **Review a stage** before commit | `code-review <fixed-point>` | the gate — see below |
+| **Hard bug** or perf regression | `diagnosing-bugs` | systematic loop; pair with gstack `/investigate` for root-cause |
 
-**The house per-stage loop** (each `.claude/PHASE-*.md` restates it): implement one stage → fact-check live on **:5174** (headless Chrome CDP smoke — never 5173, that's RTWT) → `/mattpocock-skills:code-review` (Standards + Spec) → commit with the `Co-Authored-By: Claude Code` line → **`git push` to GitHub** (repo `github.com/elliotcaiuma/wind-comfort-calculator`, branch `main`). **Every commit is pushed, not just phase completions.** Update the memory folder + the parent `bussiness/CLAUDE.md` Status Log when a phase completes.
+**Invocation split** — some of these only you can start, some the agent starts on
+its own:
+- **User-invoked** (you type them; the agent can't self-start): `implement`,
+  `wayfinder`, `grill-with-docs`, `grill-me`, `ask-matt`. Use them to hand the
+  agent a fully-decided stage.
+- **Model-invoked** (the agent starts itself, or you type them): `code-review`,
+  `tdd`, `codebase-design`, `diagnosing-bugs`, `research`, `domain-modeling`.
+
+**`code-review` — the gate.** Two parallel sub-agents: *Standards* (repo conventions
++ the Fowler smell baseline) and *Spec* (does the diff implement the plan). Run it
+**after each stage, before committing**. Fixed point = the previous stage's commit
+SHA; for **uncommitted** work tell it to review `git diff HEAD`. The **Spec source
+is the relevant `.claude/PHASE-*.md` section** (this repo has no
+`docs/agents/issue-tracker.md`) — pass the doc path + stage heading. Fix findings,
+then commit.
+
+### Which gstack skill, when
+
+- **`/browse` is the ONLY web-browsing tool** — never `mcp__claude-in-chrome__*`.
+  Any web fact-check (a library's docs, an API, a GPU/model reference) goes through
+  `/browse`.
+- **Ship-facing** (reach for these at the end of a phase, *not* inside the per-stage
+  loop): `/review` (pre-landing prod-bug review), `/qa` (reproduce + fix bugs),
+  `/ship` (tests → review → push → PR), `/land-and-deploy` (merge → deploy → verify).
+  These are PR-based and sit idle while the repo pushes directly to `main` — adopt
+  them only if/when you switch to a PR workflow.
+- `/gstack-upgrade` refreshes the install; `~/.claude/skills/gstack/bin/gstack-doctor`
+  diagnoses problems.
+
+### The house per-stage loop
+
+Each `.claude/PHASE-*.md` restates it: implement one stage → fact-check live on
+**:5174** (headless Chrome CDP smoke — never 5173, that's RTWT) → `/code-review`
+(Standards + Spec) → commit with the `Co-Authored-By: Claude Code` line → **`git
+push`** (repo `github.com/elliotcaiuma/wind-comfort-calculator`, branch `main`).
+**Every commit is pushed, not just phase completions.** Update the memory folder +
+the parent `bussiness/CLAUDE.md` Status Log when a phase completes.
 
 ## UI conventions
 

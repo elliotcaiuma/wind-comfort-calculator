@@ -1,5 +1,6 @@
 // The top-bar page nav (Phase 3, P3.4): the .seg control that switches between
-// the Gallery / Upload / Viewer pages. Thin DOM over the pure ui/pages.ts. The
+// the Gallery / Upload / Setup / Viewer pages. Thin DOM over the pure
+// ui/pages.ts. The
 // active tab is the source of truth, and there is ONE place that moves it —
 // `setActive`, used both by a tab click and by main.ts (P3.8) when it navigates
 // programmatically (View on a card, a finished upload). makeNav returns a handle
@@ -9,6 +10,7 @@ import { PAGES, type Page } from "./pages";
 const LABELS: Record<Page, string> = {
   gallery: "Gallery",
   upload: "Upload",
+  setup: "Setup",
   viewer: "Viewer",
 };
 
