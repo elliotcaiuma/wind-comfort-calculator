@@ -94,3 +94,12 @@ export function planeFromEquation(
   const offset = dN - dot(n, center);
   return planeAt(n, offset, center);
 }
+
+/** The normal's azimuth/elevation in degrees, for the derived readout (the wind
+ *  frame: azimuth 0° = +x, positive toward; elevation + = up). Azimuth wraps to
+ *  [0, 360); elevation clamps the (unit) normal's z to asin's domain. */
+export function normalAzEl(normal: Vec3): { azDeg: number; elDeg: number } {
+  const az = (Math.atan2(normal[1]!, normal[0]!) * 180) / Math.PI;
+  const el = (Math.asin(Math.min(1, Math.max(-1, normal[2]!))) * 180) / Math.PI;
+  return { azDeg: az < 0 ? az + 360 : az, elDeg: el };
+}

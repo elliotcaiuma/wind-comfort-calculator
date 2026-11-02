@@ -208,6 +208,20 @@ export function inRegion(p: Vec3, box: BBox): boolean {
   );
 }
 
+/** Strict box-interior test: true when `p` is strictly between the box faces on
+ *  every axis (a point on the boundary counts as OUTSIDE — the complement of
+ *  `inRegion`'s inclusivity). The building-solid test: a voxel/seed/point on the
+ *  wall still sees fluid via trilinear sampling, so the interior must exclude
+ *  the boundary. Shared by the streamline integrator, the quiver, and the
+ *  arbitrary-plane quiver so the three solid drops can't drift apart. */
+export function strictlyInside(p: Vec3, box: BBox): boolean {
+  return (
+    p[0]! > box.min[0]! && p[0]! < box.max[0]! &&
+    p[1]! > box.min[1]! && p[1]! < box.max[1]! &&
+    p[2]! > box.min[2]! && p[2]! < box.max[2]!
+  );
+}
+
 /** The region face the freestream enters: the axis most aligned with the flow
  *  direction (`axis = argmax |d|`) and the coordinate on that axis the wind
  *  comes *from* (`d[axis] >= 0` → the min face, else the max face). Phase 1.11
@@ -418,11 +432,7 @@ export function integrateStreamline(
   const minSpeed = opts.minSpeed ?? 0.1;
   const maxSteps = opts.maxSteps ?? 2000;
   const solid = opts.solid;
-  const inSolid = (q: Vec3): boolean =>
-    solid !== undefined &&
-    q[0]! > solid.min[0]! && q[0]! < solid.max[0]! &&
-    q[1]! > solid.min[1]! && q[1]! < solid.max[1]! &&
-    q[2]! > solid.min[2]! && q[2]! < solid.max[2]!;
+  const inSolid = (q: Vec3): boolean => solid !== undefined && strictlyInside(q, solid);
   const region = opts.region;
   // stop when the next point leaves the region: the complement of the inclusive
   // inRegion test — the same box + bounds the quiver and the seed filter use.

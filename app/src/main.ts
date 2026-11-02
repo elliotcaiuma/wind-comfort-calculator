@@ -23,7 +23,7 @@ import {
   seedSpacing,
   type FlowPlane,
 } from "./ui/flowConfig";
-import { planeLayer, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
+import { planeLayer, resolveFlowPlane, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { loadBuildingPly, type BuildingMesh } from "./viewer/building";
 import {
@@ -34,11 +34,14 @@ import {
   flowDirection,
   inRegion,
   integrateStreamline,
+  planeSeedGrid,
   type BBox,
   type GridBox,
   type UniformField,
   type Vec3,
 } from "./viewer/geometry";
+import { planeBasis, planeOffset, type Plane } from "./viewer/plane";
+import { buildPlaneHandle, type PlaneHandle } from "./viewer/planeHandle";
 import { attachProbe, type ProbeHandles } from "./viewer/probe";
 import { buildForceArrows } from "./viewer/forceArrows";
 import {
@@ -49,7 +52,7 @@ import { formatReadout, type CoordMode } from "./viewer/cameraSpherical";
 import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
 import { applyDefaultView, createScene } from "./viewer/scene";
 import { buildStreamlines } from "./viewer/streamlines";
-import { buildVectorQuiver, quiverSamples } from "./viewer/vectors";
+import { buildVectorQuiver, planeQuiverSamples, quiverSamples } from "./viewer/vectors";
 import { buildWindIndicator } from "./viewer/windIndicator";
 
 const app = document.getElementById("app");
@@ -150,6 +153,7 @@ async function main(): Promise<void> {
       rebuildStreamlines();
       rebuildVectors();
       applyFlowVisibility(controls.state());
+      syncPlaneHandle(); // the handle footprint is the ROI projection
     });
   }
 
@@ -185,6 +189,9 @@ async function main(): Promise<void> {
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
   let probe: ProbeHandles | null = null;
+  // the self-defined ("custom") plane's drag handle — present only when
+  // Plane = Custom; created/disposed/updated by syncPlaneHandle.
+  let planeHandle: PlaneHandle | null = null;
   // case-load generation: a load is superseded if a newer one started after it
   let gen = 0;
   // the currently-loaded case (read by the Ground/Float toggle handler)
@@ -267,7 +274,16 @@ async function main(): Promise<void> {
     const centre = bboxCenter(bbox);
     const off = roiControls ? roiControls.read() : roiDefaults(centre, grid);
     const region = roiBox(centre, grid, off);
-    return { vel, bbox, grid, entry, f, axis: spec?.axis ?? null, spec, layer, region };
+    // the canonical { normal, point } plane (null for "3d"): for a self-defined
+    // plane it is `centre + offset·normal`; for the XY/YZ/XZ presets it is the
+    // axis-aligned plane through the held coordinate. The custom seeder + drag
+    // handle read this; the axis-aligned renderers keep their own snapped-layer
+    // path (unchanged).
+    const plane = resolveFlowPlane(f.plane, f.position, f.normal, f.offset, centre);
+    return {
+      vel, bbox, grid, entry, f,
+      axis: spec?.axis ?? null, spec, layer, region, centre, plane,
+    };
   }
 
   function rebuildStreamlines(): void {
@@ -275,36 +291,49 @@ async function main(): Promise<void> {
     if (!v) return;
     const spacing = seedSpacing(v.f.density);
     const dInf = flowDirection(v.entry.az, v.entry.el);
-    const baseSeeds =
-      v.spec
-        // seed ON the snapped layer (v.layer.pos) so the streamlines sit on the
-        // same plane as the vector quiver, not half a voxel off it; span the
-        // region's in-plane extent (not the grown footprint) so they match it.
-        ? axisSeedPlane(v.spec.axis, v.bbox, v.grid, spacing, {
-            position: v.layer!.pos,
-            region: v.region,
-          })
-        // 3D mode: seed the region's flow-entry face (argmax|d| axis, at the
-        // face the wind enters) over the full in-plane cross-section, so the
-        // whole domain — not just a building-sized upstream rake — is covered.
-        : entryFaceSeeds(dInf, v.bbox, v.grid, spacing, v.region);
+    let baseSeeds: Vec3[];
+    let planeNormal: Vec3 | undefined;
+    if (v.f.plane === "custom") {
+      // self-defined plane: seed a constant-spacing grid ON it within the ROI's
+      // in-plane footprint (planeSeedGrid), pinned to its normal (not a voxel
+      // layer — the plane is trilinearly sampled at arbitrary orientation).
+      const plane = v.plane!;
+      const { u: uAxis, v: vAxis } = planeBasis(plane.normal);
+      baseSeeds = planeSeedGrid(plane.point, uAxis, vAxis, spacing, v.region);
+      planeNormal = v.f.pinToPlane ? plane.normal : undefined;
+    } else if (v.spec) {
+      // axis-aligned preset: seed ON the snapped layer (v.layer.pos) so the
+      // streamlines sit on the same plane as the vector quiver, not half a voxel
+      // off it; span the region's in-plane extent (unchanged behaviour).
+      baseSeeds = axisSeedPlane(v.spec.axis, v.bbox, v.grid, spacing, {
+        position: v.layer!.pos,
+        region: v.region,
+      });
+      planeNormal = v.f.pinToPlane ? AXIS_NORMAL[v.spec.axis] : undefined;
+    } else {
+      // 3D mode: seed the region's flow-entry face (argmax|d| axis, at the face
+      // the wind enters) over the full in-plane cross-section, so the whole domain
+      // — not just a building-sized upstream rake — is covered.
+      baseSeeds = entryFaceSeeds(dInf, v.bbox, v.grid, spacing, v.region);
+    }
     // The 3D seeder places every seed on a region face (its in-plane spans are
     // clipped to the region), so for it this filter is a no-op; the plane seeder
-    // keeps a single held coordinate (v.layer.pos) that a narrowed ROI can push
-    // outside the region, in which case the filter drops those seeds. Kept so a
-    // future seeding change can't draw outside the ROI.
+    // keeps a single held coordinate that a narrowed ROI can push outside the
+    // region, in which case the filter drops those seeds (a slanted custom plane
+    // likewise loses the seeds its normal-direction span leaves outside the
+    // axis-aligned ROI). Kept so a future seeding change can't draw outside the ROI.
     const seeds = baseSeeds.filter((s) => inRegion(s, v.region));
     // Pinned (default, v.f.pinToPlane): hold the cut plane (the axis-aligned
-    // normal for the XY/YZ/XZ presets) so a plane mode draws a clean 2D slice
-    // for any wind direction. Free: omit it — integrate the full 3D velocity so
-    // the path may leave the plane (only the seed stays on it). 3D mode (no
-    // spec) integrates the full 3D velocity either way. Colour/emphasis stay on
-    // the true |U| (see integrateStreamline).
+    // normal for the XY/YZ/XZ presets, or the custom plane's normal) so a plane
+    // mode draws a clean 2D slice for any wind direction. Free: omit it — integrate
+    // the full 3D velocity so the path may leave the plane (only the seed stays on
+    // it). 3D mode (no plane) integrates the full 3D velocity either way.
+    // Colour/emphasis stay on the true |U| (see integrateStreamline).
     const lines = seeds.map((s) =>
       integrateStreamline(v.vel, s, {
         solid: v.bbox,
         region: v.region,
-        ...(v.spec && v.f.pinToPlane ? { planeNormal: AXIS_NORMAL[v.spec.axis] } : {}),
+        ...(planeNormal ? { planeNormal } : {}),
       })
     );
     if (stream) {
@@ -318,14 +347,25 @@ async function main(): Promise<void> {
   function rebuildVectors(): void {
     const v = flowView();
     if (!v) return;
-    const vsamples = quiverSamples(v.vel, {
-      solid: v.bbox,
-      step: quiverStep(v.f.density),
-      // bound to the ROI (full domain by default — where the streamlines reach);
-      // on a plane, pin the held axis to the snapped layer so it is sampled.
-      region: v.region,
-      ...(v.spec && v.layer ? { planeAxis: v.spec.axis, planeIndex: v.layer.index } : {}),
-    });
+    const vsamples =
+      v.f.plane === "custom"
+        // self-defined plane: sample ON it via trilinear interpolation (no voxel
+        // layer exists to read — planeQuiverSamples seeds a grid on the plane).
+        ? planeQuiverSamples(v.vel, v.plane!, {
+            solid: v.bbox,
+            step: quiverStep(v.f.density),
+            region: v.region,
+          })
+        : quiverSamples(v.vel, {
+            solid: v.bbox,
+            step: quiverStep(v.f.density),
+            // bound to the ROI (full domain by default — where the streamlines
+            // reach); on a plane, pin the held axis to the snapped layer.
+            region: v.region,
+            ...(v.spec && v.layer
+              ? { planeAxis: v.spec.axis, planeIndex: v.layer.index }
+              : {}),
+          });
     if (vectors) {
       handles.scene.remove(vectors);
       disposeGroup(vectors);
@@ -337,6 +377,50 @@ async function main(): Promise<void> {
       flowDirection(v.entry.az, v.entry.el)
     );
     handles.scene.add(vectors);
+  }
+
+  // The self-defined-plane drag handle, kept in lockstep with the flow state:
+  // present only when Plane = Custom, repositioned when the equation/ROI/case
+  // changes, and removed otherwise. On a drag it emits the new plane, which is
+  // folded back into the equation readouts (setCustomPlane) and re-rendered —
+  // the pure state is the single source of truth; the handle + inputs are thin
+  // adapters. During a drag it also parks OrbitControls so the two don't fight.
+  function syncPlaneHandle(): void {
+    const v = flowView();
+    if (!v || v.f.plane !== "custom" || !v.plane) {
+      planeHandle?.dispose();
+      planeHandle = null;
+      return;
+    }
+    const plane: Plane = v.plane;
+    if (planeHandle) {
+      planeHandle.update(plane, v.centre, v.region);
+      return;
+    }
+    planeHandle = buildPlaneHandle({
+      scene: handles.scene,
+      camera: handles.camera,
+      canvas: handles.renderer.domElement,
+      plane,
+      center: v.centre,
+      region: v.region,
+      onPlaneChange: (p) => {
+        // Read the CURRENT centre (not the handle-creation `v.centre`): a case
+        // reload while still on Custom reuses this handle via `update()` and never
+        // rebinds onPlaneChange, so the offset must be measured against the loaded
+        // building's centre. flowView()'s centre is stable across a drag (only the
+        // plane moves), so re-reading it here is always correct.
+        const cur = flowView();
+        if (!cur) return;
+        controls.setCustomPlane(p.normal, planeOffset(p, cur.centre));
+        rebuildStreamlines();
+        rebuildVectors();
+        applyFlowVisibility(controls.state());
+      },
+      setInteracting: (busy) => {
+        handles.controls.enabled = !busy;
+      },
+    });
   }
 
   // the world-metre domain of one grid axis (origin … last layer, in spacing
@@ -387,6 +471,9 @@ async function main(): Promise<void> {
       // quiver is always sampled on the plane layer, so skip the (unneeded) rebuild.
       if (changed !== "pin") rebuildVectors();
       applyFlowVisibility(controls.state());
+      // the drag handle follows the plane kind + its equation (not density/size/
+      // position/pin, which don't move the plane).
+      if (changed === "plane" || changed === "equation") syncPlaneHandle();
     },
     onResetView: () => {
       // "Back to default view": re-apply the geometry-driven default framing to
@@ -443,6 +530,9 @@ async function main(): Promise<void> {
         dims: entry.grid.dims,
       };
       slBBox = b.bbox;
+      // the self-defined plane's offset + equation `d` measure from this centre;
+      // hand it over so the equation readouts are correct before the first draw.
+      controls.setPlaneCenter(bboxCenter(slBBox));
       // first load only: frame the camera on the building's geometry (the
       // adaptive default). Later loads keep the user's orbited view; the
       // "Back to default view" button re-applies it on demand.
@@ -484,6 +574,9 @@ async function main(): Promise<void> {
       // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
       rebuildStreamlines();
       rebuildVectors();
+      // (re)build the drag handle if the current plane is Custom (the new case's
+      // centre + ROI); a no-op that disposes it when the plane is a preset / 3D.
+      syncPlaneHandle();
 
       // wind indicator: freestream arrow upstream + ground compass at az/el
       const bc: Vec3 = [

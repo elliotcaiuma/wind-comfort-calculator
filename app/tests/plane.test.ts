@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   equationFromPlane,
+  normalAzEl,
   planeAt,
   planeBasis,
   planeFromEquation,
@@ -94,5 +95,31 @@ describe("planeFromEquation: anchor sits at the building centre + offset", () =>
     const p = planeFromEquation(0, 0, 1, 25, center)!;
     expect(planeOffset(p, center)).toBeCloseTo(15, 9);
     expect(p.point[2]!).toBeCloseTo(25, 9);
+  });
+});
+
+describe("normalAzEl: the derived readout's direction in degrees", () => {
+  it("+x is azimuth 0°, elevation 0°", () => {
+    expect(normalAzEl([1, 0, 0])).toEqual({ azDeg: 0, elDeg: 0 });
+  });
+  it("+y is azimuth 90°", () => {
+    expect(normalAzEl([0, 1, 0])).toEqual({ azDeg: 90, elDeg: 0 });
+  });
+  it("−x wraps to azimuth 180°", () => {
+    expect(normalAzEl([-1, 0, 0])).toEqual({ azDeg: 180, elDeg: 0 });
+  });
+  it("−y wraps to 270° (not −90)", () => {
+    expect(normalAzEl([0, -1, 0])).toEqual({ azDeg: 270, elDeg: 0 });
+  });
+  it("+z is elevation +90° (azimuth of a vertical normal is its x/y projection)", () => {
+    const { azDeg, elDeg } = normalAzEl([0, 0, 1]);
+    expect(elDeg).toBeCloseTo(90, 9);
+    expect(azDeg).toBe(0); // atan2(0, 0) = 0
+  });
+  it("a slanted normal reads the expected az/el", () => {
+    const n = 1 / Math.sqrt(2);
+    const { azDeg, elDeg } = normalAzEl([n, n, 0]);
+    expect(azDeg).toBeCloseTo(45, 9);
+    expect(elDeg).toBeCloseTo(0, 9);
   });
 });

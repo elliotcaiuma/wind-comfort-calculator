@@ -25,11 +25,14 @@ import {
 import {
   customPlane,
   defaultFlow,
+  planeEquation,
   planePositionLabel,
   planeToAxis,
   type FlowChange,
   type FlowPlane,
 } from "./flowConfig";
+import type { Vec3 } from "../viewer/geometry";
+import { normalAzEl, planeFromEquation, planeOffset } from "../viewer/plane";
 import { makeNumberBox, type NumberBoxOpts } from "./editableValue";
 
 /** What changed when a display-state mutation is emitted. */
@@ -37,7 +40,7 @@ export type DisplayChange = OverlayKey | "flow" | "flowVisible";
 
 /** Which flow sub-control fired — the DOM layer knows, so it tells main (the
  *  same discriminator idiom as `DisplayChange`); main only branches on "plane". */
-export type FlowSubKey = "plane" | "density" | "size" | "position" | "pin";
+export type FlowSubKey = "plane" | "density" | "size" | "position" | "pin" | "equation";
 
 export interface ControlsHandlers {
   onCaseSelect: (key: string) => void;
@@ -63,6 +66,12 @@ export interface Controls {
   /** scale the flow-plane Position slider to the held axis's domain (value = centre).
    *  No-op from main.ts when the plane is "3d" (nothing to sweep). */
   setPlaneDomain: (min: number, max: number, step: number, value: number) => void;
+  /** the building centre (FOAM) the self-defined plane's offset + equation `d`
+   *  are measured from. Called on load; refreshes the equation readouts. */
+  setPlaneCenter: (center: Vec3) => void;
+  /** mirror a drag-handle change into the self-defined plane state + the equation
+   *  readouts (no emit — the handle already drove a rebuild). */
+  setCustomPlane: (normal: Vec3, offset: number) => void;
   /** the Display `<details>` menu, built detached. main.ts relocates it into the
    *  right #metrics aside (above .metrics-body); it never sits in the top bar. */
   displayMenu: HTMLElement;
@@ -90,6 +99,8 @@ export function buildControls(
       setCurrentCase: () => {},
       setForcesAvailable: () => {},
       setPlaneDomain: () => {},
+      setPlaneCenter: () => {},
+      setCustomPlane: () => {},
       // never relocated (no top bar); main.ts guards against attaching it
       displayMenu: document.createElement("details"),
       sync: () => {},
@@ -98,6 +109,16 @@ export function buildControls(
 
   let state = defaultDisplayState();
   const emit = (changed: DisplayChange) => handlers.onDisplay(state, changed);
+
+  // the self-defined ("custom") plane's live state: its unit normal + signed
+  // offset from the building centre. readFlow emits it; the equation inputs (here)
+  // and the drag handle (setCustomPlane from main.ts) both write it, so they stay
+  // one source of truth. `planeCenter` is the FOAM centre the offset/`d` measure
+  // from (set on load); null until a case loads, so the readouts stay blank.
+  const cp = customPlane();
+  let customNormal: Vec3 = [cp.normal[0]!, cp.normal[1]!, cp.normal[2]!];
+  let customOffset = cp.offset;
+  let planeCenter: Vec3 | null = null;
 
   // ---- grouped case selector: building → facade → speed → az → placement ----
   // Each level lists only values that have a cached case for the levels above
@@ -320,6 +341,7 @@ export function buildControls(
     ["xy", "XY"],
     ["yz", "YZ"],
     ["xz", "XZ"],
+    ["custom", "Custom"],
   ] as const) {
     const o = document.createElement("option");
     o.value = val;
@@ -356,14 +378,95 @@ export function buildControls(
   // it per plane so the readout names the physics coordinate it sweeps.
   const planePosLabel = planePosRow.row.firstElementChild as HTMLElement;
 
+  // ── self-defined plane equation (Custom only) ──
+  // Four typeable coefficients a·x + b·y + c·z = d (Hessian-normal: editing any of
+  // a/b/c re-normalises to a unit (a,b,c) and rescales d), plus a read-only derived
+  // line naming the normal's azimuth/elevation (full words, per §5). Shown only for
+  // Plane = Custom (syncPlaneOptions); the number inputs are plain `display-val`
+  // boxes, NOT the `editableValue` readout used by the slider rows — those are
+  // double-click-to-edit *behind a slider*, and these four coefficients have no
+  // slider to sit behind (they are pure typed values, not a sweep). This matches
+  // the point-inspector precedent (pointInspector.ts:96) for raw typed values.
+  const eqBlock = document.createElement("div");
+  eqBlock.className = "equation-block";
+  panel.appendChild(eqBlock);
+  section("Plane equation", eqBlock);
+  const mkEqInput = (label: string): HTMLInputElement => {
+    const { slot } = labelledRow(label, eqBlock);
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "any";
+    input.className = "display-val";
+    input.title = "plane equation coefficient";
+    slot.appendChild(input);
+    return input;
+  };
+  const aInput = mkEqInput("a");
+  const bInput = mkEqInput("b");
+  const cInput = mkEqInput("c");
+  const dInput = mkEqInput("d");
+  const dirRow = labelledRow("Normal direction", eqBlock);
+  const dirVal = document.createElement("span");
+  dirRow.slot.appendChild(dirVal);
+
+  // rewrite the a/b/c/d boxes + the derived direction line from the live
+  // normal/offset/centre. Blanks everything until a case supplies a centre.
+  function refreshEquation(): void {
+    if (!planeCenter) {
+      aInput.value = bInput.value = cInput.value = dInput.value = "";
+      dirVal.textContent = "—";
+      return;
+    }
+    const eq = planeEquation(customNormal, customOffset, planeCenter);
+    aInput.value = eq.a.toFixed(3);
+    bInput.value = eq.b.toFixed(3);
+    cInput.value = eq.c.toFixed(3);
+    dInput.value = eq.d.toFixed(1);
+    const { azDeg, elDeg } = normalAzEl(customNormal);
+    dirVal.textContent = `azimuth ${azDeg.toFixed(0)}° · elevation ${elDeg.toFixed(0)}°`;
+  }
+  refreshEquation();
+
+  // commit the four typed coefficients: build the plane (degenerate → revert),
+  // fold its normal + offset into the live state, then re-render + emit.
+  function applyEquation(): void {
+    if (!planeCenter) return;
+    const p = planeFromEquation(
+      Number(aInput.value),
+      Number(bInput.value),
+      Number(cInput.value),
+      Number(dInput.value),
+      planeCenter
+    );
+    if (!p) {
+      refreshEquation();
+      return;
+    }
+    customNormal = p.normal;
+    customOffset = planeOffset(p, planeCenter);
+    refreshEquation();
+    handlers.onFlow(readFlow(), "equation");
+  }
+  for (const inp of [aInput, bInput, cInput, dInput]) {
+    inp.addEventListener("change", applyEquation);
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        inp.blur();
+      }
+    });
+  }
+
   // a function declaration: hoisted, so the planeSel handler below can call it.
-  // The Position row is only meaningful for a cut plane (xy/yz/xz), not "3d".
+  // The Position row is only meaningful for a cut plane (xy/yz/xz), not "3d"; the
+  // equation block only for a self-defined ("custom") plane.
   function syncPlaneOptions(): void {
     planePosRow.row.style.display =
       planeToAxis(planeSel.value as FlowPlane) != null ? "" : "none";
     // label the swept axis (Height/Depth/Across) so "which coordinate am I
     // moving" is unambiguous (Phase 1.11 S3c).
     planePosLabel.textContent = planePositionLabel(planeSel.value as FlowPlane);
+    eqBlock.style.display = planeSel.value === "custom" ? "" : "none";
   }
   syncPlaneOptions();
 
@@ -405,9 +508,8 @@ export function buildControls(
     vectorScale: Number(sizeSlider.value),
     position: Number(planePosSlider.value),
     pinToPlane: flowPin,
-    // the self-defined plane is defaulted until the equation inputs wire it
-    // (Stage 6); spread so the config stays complete in the meantime.
-    ...customPlane(),
+    normal: customNormal,
+    offset: customOffset,
   });
   planeSel.addEventListener("change", () => {
     syncPlaneOptions();
@@ -423,12 +525,12 @@ export function buildControls(
   // Pinned = the held axis is zeroed and the path stays a clean 2D slice (the
   // default, Phase 1.9). Free = integrate the full 3D velocity, so only the seed
   // sits on the plane and the path may cross out of it ("the scheme before").
-  // Shown only for streamlines on a cut plane: vectors are always sampled on the
-  // plane layer (unaffected), and "3d" has no plane to cross. Sits ABOVE the
-  // overlay toggles (it is a streamline mode, not an overlay).
+  // Shown only for streamlines on a flow plane (axis-aligned OR self-defined):
+  // vectors are always sampled on the plane (unaffected), and "3d" has no plane
+  // to cross. Sits ABOVE the overlay toggles (a streamline mode, not an overlay).
   const pathRow = labelledRow("Path");
   pathRow.row.title =
-    "streamline path on the cut plane — Pinned: held to the plane · Free: continuous, may cross out of it (only the seed stays on the plane)";
+    "streamline path on the flow plane — Pinned: held to the plane · Free: continuous, may cross out of it (only the seed stays on the plane)";
   const pathGroup = document.createElement("span");
   pathGroup.className = "seg";
   const pathBtns = new Map<boolean, HTMLButtonElement>();
@@ -448,14 +550,14 @@ export function buildControls(
   }
   pathRow.slot.appendChild(pathGroup);
 
-  // Reveal the Pinned/Free row only for streamlines on a cut plane (not vectors,
-  // not "3d"). Hoisted; called after pathRow is built and on every mode/plane
-  // change, so it never runs before pathRow exists.
+  // Reveal the Pinned/Free row only for streamlines on a flow plane — the
+  // axis-aligned presets AND the self-defined ("custom") plane both pin to their
+  // normal, so Free is reachable for either. Not vectors (always sampled on the
+  // plane), not "3d" (no plane to cross). Hoisted; called after pathRow is built
+  // and on every mode/plane change, so it never runs before pathRow exists.
   function syncPathOptions(): void {
     pathRow.row.style.display =
-      state.flow === "streamlines" && planeToAxis(planeSel.value as FlowPlane) != null
-        ? ""
-        : "none";
+      state.flow === "streamlines" && planeSel.value !== "3d" ? "" : "none";
   }
   syncPathOptions();
 
@@ -544,6 +646,15 @@ export function buildControls(
     },
     setPlaneDomain: (min, max, step, value) =>
       scaleSlider(planePosSlider, planePosVal, min, max, step, value),
+    setPlaneCenter: (center) => {
+      planeCenter = [center[0]!, center[1]!, center[2]!];
+      refreshEquation();
+    },
+    setCustomPlane: (normal, offset) => {
+      customNormal = [normal[0]!, normal[1]!, normal[2]!];
+      customOffset = offset;
+      refreshEquation();
+    },
     sync: (s) => {
       state = s;
       for (const [k, btn] of overlayButtons) btn.classList.toggle("active", s[k]);

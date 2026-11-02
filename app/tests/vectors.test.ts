@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BBox, UniformField } from "../src/viewer/geometry";
-import { quiverSamples } from "../src/viewer/vectors";
+import { planeQuiverSamples, quiverSamples } from "../src/viewer/vectors";
 
 /** Build a UniformField whose voxel (i,j,k) has velocity fill(i,j,k). */
 function field(
@@ -100,5 +100,56 @@ describe("quiverSamples", () => {
     const f = field([4, 4, 4], () => [5, 0, 0]);
     const out = quiverSamples(f, { step: 2 });
     expect(out.length).toBe(8); // i,j,k in {0,2} → 2³
+  });
+});
+
+describe("planeQuiverSamples: the custom-plane quiver", () => {
+  const region: BBox = { min: [0, 0, 0], max: [2, 2, 2] };
+
+  it("seeds a regular grid ON the plane and samples the field trilinearly", () => {
+    const f = field([3, 3, 3], () => [5, 2, 1]);
+    // horizontal plane z = 1 (normal +z), the full region footprint.
+    const plane = { normal: [0, 0, 1] as [number, number, number], point: [0, 0, 1] as [number, number, number] };
+    const out = planeQuiverSamples(f, plane, { step: 1, region });
+    // 3×3 in-plane grid (spacing 1 over the 2 m region) at z = 1.
+    expect(out.length).toBe(9);
+    for (const s of out) {
+      expect(s.pos[2]!).toBeCloseTo(1, 5);
+      expect(s.vel).toEqual([5, 2, 1]);
+      expect(s.speed).toBeCloseTo(Math.hypot(5, 2, 1), 5);
+    }
+  });
+
+  it("returns [] without a region (no voxel layer to fall back on)", () => {
+    const f = field([3, 3, 3], () => [5, 0, 0]);
+    const plane = { normal: [0, 0, 1] as [number, number, number], point: [0, 0, 1] as [number, number, number] };
+    expect(planeQuiverSamples(f, plane, { step: 1 })).toEqual([]);
+  });
+
+  it("drops building-interior seeds", () => {
+    const f = field([3, 3, 3], () => [5, 0, 0]);
+    const plane = { normal: [0, 0, 1] as [number, number, number], point: [0, 0, 1] as [number, number, number] };
+    // solid covers the central column (x,y in (0.5,1.5), z all) → drops x,y=1
+    const solid: BBox = { min: [0.5, 0.5, -1], max: [1.5, 1.5, 3] };
+    const out = planeQuiverSamples(f, plane, { step: 1, region, solid });
+    expect(out.length).toBe(8); // 9 minus the single interior seed at (1,1,1)
+    for (const s of out) expect(s.pos).not.toEqual([1, 1, 1]);
+  });
+
+  it("drops every seed when the region does not reach the plane's height", () => {
+    const f = field([3, 3, 3], () => [5, 0, 0]);
+    const plane = { normal: [0, 0, 1] as [number, number, number], point: [0, 0, 1] as [number, number, number] };
+    // region sits at z 5..7 — the plane at z=1 is entirely outside it.
+    const offRegion: BBox = { min: [0, 0, 5], max: [2, 2, 7] };
+    expect(planeQuiverSamples(f, plane, { step: 1, region: offRegion })).toEqual([]);
+  });
+
+  it("samples off-voxel-centre points (trilinear, not voxel snaps)", () => {
+    const f = field([3, 3, 3], () => [5, 0, 0]);
+    // a plane at z = 0.5 (between the z=0 and z=1 centres) must still yield seeds.
+    const plane = { normal: [0, 0, 1] as [number, number, number], point: [0, 0, 0.5] as [number, number, number] };
+    const out = planeQuiverSamples(f, plane, { step: 1, region });
+    expect(out.length).toBeGreaterThan(0);
+    for (const s of out) expect(s.pos[2]!).toBeCloseTo(0.5, 5);
   });
 });
