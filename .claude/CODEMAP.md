@@ -48,6 +48,7 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `flowPlane.ts` | **single source of truth** for "which plane/region" — read by seeder *and* quiver | P |
 | `editableValue.ts` | always-on typeable number box (`makeNumberBox`), shared by every slider | S |
 | `galleryCard.ts` | unified gallery card — `cardForCase`/`cardForObject` → one `{ id, title, kind, stats, actions }`; actions differ by kind (baked: view; uploaded: view/rename/delete) | P |
+| `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); thin DOM over `galleryCard` + the object store | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
 | `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Viewer control (thin DOM over `pages.ts`) | S |
 | `pages.ts` | page router's pure state — `Page` set + `targetPage(action)` | P |

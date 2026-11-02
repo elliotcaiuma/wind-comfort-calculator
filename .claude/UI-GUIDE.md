@@ -162,6 +162,17 @@ For a one-shot **action** (not a state toggle) — currently "Back to default
 view". Outlined with accent text (distinct from the filled `.tgl` overlays).
 Reuse this class for future action buttons.
 
+### 3f. Inline text field (rename) — `.gallery-rename-input`
+
+For **transient in-place editing** of an existing value — today the gallery's
+inline Rename, where a card's title is swapped for a text box that commits on
+Enter/blur and reverts on Escape / empty. A plain `type="text"` input that
+carries the **shared input skin** (it joins the same `<style>` skin selector
+list as the `type="number"` boxes) and, in the card, full-width with a heavier
+weight to read as the title being edited. It is not a standing panel control
+and not the §3d number readout — it exists only while a value is being edited,
+and it commits through `cleanName` (trimmed, capped at `MAX_NAME_LEN`).
+
 ## 4. The Display panel, row by row
 
 `controls.ts` builds it as a `metrics-section` (`"metrics-section display-menu"`)

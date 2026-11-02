@@ -65,6 +65,20 @@ export function cardForObject(obj: UploadedObject): GalleryCard {
 
 // -- small pure display formatters, kept here so the card is self-contained --
 
+/** The gallery's ordered card list: every baked case, then the visitor's uploads
+ *  newest-first (createdAt desc). One source of truth for card order, so the DOM
+ *  (ui/gallery.ts) only renders the list; pinning the "uploads sort newest-first"
+ *  rule here (tested) keeps it out of the DOM. Does not mutate `objects`. */
+export function galleryCards(
+  cases: CaseEntry[],
+  objects: UploadedObject[],
+): GalleryCard[] {
+  const uploaded = [...objects]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(cardForObject);
+  return [...cases.map(cardForCase), ...uploaded];
+}
+
 /** epoch ms -> "YYYY-MM-DD" (stable for tests; a gallery date needn't localize). */
 function isoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);

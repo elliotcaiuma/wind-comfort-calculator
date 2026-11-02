@@ -40,7 +40,8 @@
       .coord-control select,
       #metrics select,
       .point-input input,
-      .display-val {
+      .display-val,
+      .gallery-rename-input {
         background: #1a2027;
         color: #e6edf3;
         border: 1px solid #3d4f61;
@@ -214,6 +215,70 @@
       .reset-view:hover {
         border-color: #4db3ff;
         background: #14232f;
+      }
+      /* ---- Gallery page (Phase 3, P3.6) — the card grid of baked + uploaded
+         objects. Cards reuse the dl.metrics stat grid + .reset-view action
+         buttons (§3e); the kind line is a small-caps label and the upload
+         rename field the inline-text primitive (§3f). ---- */
+      .gallery {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+        gap: 0.6rem;
+        padding: 0.5rem 0.75rem 0.75rem;
+        overflow-y: auto;
+      }
+      .gallery-empty {
+        grid-column: 1 / -1;
+        padding: 1.25rem;
+        text-align: center;
+        opacity: 0.6;
+        font-size: 0.85rem;
+      }
+      .gallery-card {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        background: #1a2027;
+        border: 1px solid #3d4f61;
+        border-radius: 6px;
+        padding: 0.6rem 0.7rem 0.7rem;
+      }
+      .gallery-cardhead {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+      }
+      .gallery-cardkind {
+        font-size: 0.62rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.09em;
+        opacity: 0.5;
+      }
+      .gallery-cardtitle {
+        font-size: 0.95rem;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .gallery-card dl.metrics {
+        flex: 1;
+      }
+      .gallery-cardactions {
+        display: flex;
+        gap: 0.3rem;
+      }
+      .gallery-cardactions .reset-view {
+        width: auto;
+        flex: 1;
+        padding: 0.25rem 0.4rem;
+        font-size: 0.75rem;
+      }
+      .gallery-rename-input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 0.2rem 0.4rem;
+        font-size: 0.9rem;
+        font-weight: 600;
       }
       #main {
         display: flex;

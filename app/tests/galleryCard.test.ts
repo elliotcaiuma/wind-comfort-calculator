@@ -5,7 +5,7 @@
 // uploaded object is the visitor's (view / rename / delete). The .seg/inline
 // DOM that renders these cards is thin and fact-checked on :5174.
 import { describe, expect, it } from "vitest";
-import { cardForCase, cardForObject } from "../src/ui/galleryCard";
+import { cardForCase, cardForObject, galleryCards } from "../src/ui/galleryCard";
 import { caseFromSidecar, type CaseEntry } from "../src/data/cases";
 import type { UploadedObject } from "../src/data/objectModel";
 import { SIDECAR } from "./fixtures/sidecar";
@@ -58,6 +58,28 @@ describe("cardForObject (uploaded)", () => {
     const c = cardForObject(objectFixture());
     expect(c.stats).toContainEqual({ label: "Uploaded", value: "2026-11-02" });
     expect(c.stats).toContainEqual({ label: "Size", value: "4 KB" });
+  });
+});
+
+describe("galleryCards (order)", () => {
+  const mkObj = (id: string, createdAt: number): UploadedObject => ({
+    id,
+    name: id,
+    ply: new ArrayBuffer(16),
+    createdAt,
+  });
+  it("lists baked cases first, then uploads newest-first", () => {
+    const objects = [mkObj("b", 1000), mkObj("a", 3000), mkObj("c", 2000)];
+    const ids = galleryCards([BAKED], objects).map((c) => c.id);
+    expect(ids).toEqual(["dc799526c5707992", "a", "c", "b"]);
+  });
+  it("does not mutate the objects argument", () => {
+    const objects = [mkObj("b", 1000), mkObj("a", 3000)];
+    galleryCards([], objects);
+    expect(objects.map((o) => o.id)).toEqual(["b", "a"]);
+  });
+  it("is empty when there are no cases and no uploads", () => {
+    expect(galleryCards([], [])).toEqual([]);
   });
 });
 
