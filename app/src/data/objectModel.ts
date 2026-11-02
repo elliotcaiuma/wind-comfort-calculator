@@ -39,3 +39,11 @@ export function cleanName(raw: string): string | null {
   if (name === "") return null;
   return name.slice(0, MAX_NAME_LEN);
 }
+
+/** The display name for an uploaded object (P3.7): the user's override when
+ *  non-empty (`cleanName`), else derived from the file name (`defaultName`). The
+ *  record itself is built by the upload form, which owns the browser bits (a
+ *  `crypto.randomUUID()` id + `Date.now()`). */
+export function uploadName(fileName: string, nameOverride: string): string {
+  return cleanName(nameOverride) ?? defaultName(fileName);
+}

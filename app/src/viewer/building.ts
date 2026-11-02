@@ -24,7 +24,12 @@ export function parseBuildingPly(
   zOffset = 0
 ): BuildingMesh {
   const geo = new PLYLoader().parse(arrayBuffer) as THREE.BufferGeometry;
-  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+  // PLYLoader silently parses a non-PLY / vertex-less buffer to an empty geometry
+  // instead of throwing, so a building (always non-empty) is only valid if it has
+  // vertices — reject otherwise. This is what makes the upload path's "parse to
+  // validate" (P3.7) actually reject a bad file, not just a blank one.
+  if (!pos || pos.count === 0) throw new Error("no vertices");
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < pos.count; i++) {

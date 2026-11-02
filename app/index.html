@@ -41,7 +41,8 @@
       #metrics select,
       .point-input input,
       .display-val,
-      .gallery-rename-input {
+      .gallery-rename-input,
+      .upload-name {
         background: #1a2027;
         color: #e6edf3;
         border: 1px solid #3d4f61;
@@ -279,6 +280,56 @@
         padding: 0.2rem 0.4rem;
         font-size: 0.9rem;
         font-weight: 600;
+      }
+      /* ---- Upload page (Phase 3, P3.7) — a centred card: a file picker + an
+         editable name field; Upload validates the PLY and stores it. The rows
+         reuse the Display panel's labelled-row layout; the name field the §3f
+         text skin. ---- */
+      .upload {
+        max-width: 420px;
+        margin: 1.5rem auto;
+        display: flex;
+        flex-direction: column;
+        gap: 0.7rem;
+        background: #1a2027;
+        border: 1px solid #3d4f61;
+        border-radius: 6px;
+        padding: 1rem 1.1rem 1.1rem;
+      }
+      .upload-hint {
+        margin: 0;
+        font-size: 0.85rem;
+        opacity: 0.7;
+      }
+      .upload-file {
+        font-size: 0.85rem;
+        color: #e6edf3;
+      }
+      .upload-file::file-selector-button {
+        background: #1a2027;
+        color: #e6edf3;
+        border: 1px solid #3d4f61;
+        border-radius: 4px;
+        padding: 0.2rem 0.6rem;
+        cursor: pointer;
+      }
+      .upload-name {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 0.3rem 0.5rem;
+        font-size: 0.9rem;
+      }
+      .upload .reset-view {
+        align-self: flex-start;
+        padding: 0.4rem 0.9rem;
+        font-size: 0.85rem;
+      }
+      .upload-status {
+        margin: 0;
+        font-size: 0.8rem;
+      }
+      .upload-status:empty {
+        display: none;
       }
       #main {
         display: flex;

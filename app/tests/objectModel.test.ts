@@ -2,7 +2,12 @@
 // no DOM, no IndexedDB, no three.js — so the name-derivation + rename-sanitizing
 // logic is node-testable here, the way the other data/ seams are.
 import { describe, expect, it } from "vitest";
-import { cleanName, defaultName, MAX_NAME_LEN } from "../src/data/objectModel";
+import {
+  cleanName,
+  defaultName,
+  MAX_NAME_LEN,
+  uploadName,
+} from "../src/data/objectModel";
 
 describe("defaultName", () => {
   it("drops the extension and trims", () => {
@@ -41,5 +46,18 @@ describe("cleanName", () => {
     expect(cleanName("x".repeat(MAX_NAME_LEN + 20))).toHaveLength(MAX_NAME_LEN);
     // exactly at the cap stays intact
     expect(cleanName("e".repeat(MAX_NAME_LEN))).toHaveLength(MAX_NAME_LEN);
+  });
+});
+
+describe("uploadName", () => {
+  it("uses the user's name when the override is non-empty (trimmed)", () => {
+    expect(uploadName("file.ply", "  My Tower  ")).toBe("My Tower");
+  });
+  it("falls back to the file's name when the override is blank", () => {
+    expect(uploadName("my building.ply", "")).toBe("my building");
+    expect(uploadName("my building.ply", "   ")).toBe("my building");
+  });
+  it("caps a long override at MAX_NAME_LEN", () => {
+    expect(uploadName("f.ply", "x".repeat(MAX_NAME_LEN + 5))).toHaveLength(MAX_NAME_LEN);
   });
 });

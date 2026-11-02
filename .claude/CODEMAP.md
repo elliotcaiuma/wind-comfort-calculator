@@ -34,7 +34,7 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `cases.ts` | `CaseEntry` / `GridInfo` / `ForcesInfo` model + manifest & sidecar parsing | P |
 | `metrics.ts` | Lawson comfort, facade Cp, percentile (port of RTWT `wind_metrics.py`) | P |
 | `npz.ts` | `.npz` (float32) loader via `fflate` | P |
-| `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName` (pure; the P3.3 IndexedDB store persists it) | P |
+| `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName`/`uploadName` (pure; the P3.3 IndexedDB store persists it) | P |
 | `objectStore.ts` | IndexedDB persistence for uploads — `add · list · get · rename · remove` (browser API, fact-checked) | S |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
@@ -47,8 +47,10 @@ code — that is exactly how `cameraView`, `flowPlane`, `vectors.quiverSamples`,
 | `flowConfig.ts` | flow mode / density / vector size + plane-region mapping | P |
 | `flowPlane.ts` | **single source of truth** for "which plane/region" — read by seeder *and* quiver | P |
 | `editableValue.ts` | always-on typeable number box (`makeNumberBox`), shared by every slider | S |
+| `row.ts` | the shared `.display-row` labelled-row builder (`makeLabelledRow`) — a §3d primitive, used by `controls.ts` + `upload.ts` | S |
 | `galleryCard.ts` | unified gallery card — `cardForCase`/`cardForObject` → one `{ id, title, kind, stats, actions }`; actions differ by kind (baked: view; uploaded: view/rename/delete) | P |
 | `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); thin DOM over `galleryCard` + the object store | S |
+| `upload.ts` | upload page — file picker + name field; validates the PLY (`parseBuildingPly`) then `objectStore.add`; thin DOM over `objectFromUpload` + the store; naming logic node-tested in `objectModel` | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
 | `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Viewer control (thin DOM over `pages.ts`) | S |
 | `pages.ts` | page router's pure state — `Page` set + `targetPage(action)` | P |

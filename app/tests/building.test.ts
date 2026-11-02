@@ -41,7 +41,15 @@ const at = (mesh: THREE.Mesh, i: number): [number, number, number] => {
   return [p.getX(i), p.getY(i), p.getZ(i)];
 };
 
+// A well-formed PLY header with zero vertices — a file that isn't a building.
+// PLYLoader parses it to an empty geometry without throwing, so the seam must.
+const EMPTY_PLY = ["ply", "format ascii 1.0", "element vertex 0", "end_header"].join("\n");
+
 describe("parseBuildingPly", () => {
+  it("throws on a PLY with no vertices (a building is never empty)", () => {
+    expect(() => parseBuildingPly(buf(EMPTY_PLY))).toThrow(/no vertices/);
+  });
+
   it("returns the FOAM bbox (pre-remap) + a three.js-remapped mesh", () => {
     const { bbox, mesh } = parseBuildingPly(buf(TINY_PLY));
     near3(bbox.min, [0, 0, 0]);

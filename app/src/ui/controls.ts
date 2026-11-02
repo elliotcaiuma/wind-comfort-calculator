@@ -33,6 +33,7 @@ import {
 import type { Vec3 } from "../viewer/geometry";
 import { normalSpherical } from "../viewer/plane";
 import { makeNumberBox, type NumberBox, type NumberBoxOpts } from "./editableValue";
+import { makeLabelledRow } from "./row";
 
 /** What changed when a display-state mutation is emitted. */
 export type DisplayChange = OverlayKey | "flow" | "flowVisible";
@@ -246,19 +247,13 @@ export function buildControls(
     parent.appendChild(h);
     return h;
   };
-  // a labelled row: fixed-width label on the left, a `slot` for the control(s)
+  // a labelled row: build the shared `.display-row` (ui/row.ts) + append it to
+  // `parent` (the display panel by default), returning the row + its control slot
   const labelledRow = (
     label: string,
     parent: HTMLElement = panel
   ): { row: HTMLElement; slot: HTMLElement } => {
-    const row = document.createElement("div");
-    row.className = "display-row";
-    const lbl = document.createElement("span");
-    lbl.className = "display-rowlabel";
-    lbl.textContent = label;
-    const slot = document.createElement("span");
-    slot.className = "display-rowctrl";
-    row.append(lbl, slot);
+    const { row, slot } = makeLabelledRow(label);
     parent.appendChild(row);
     return { row, slot };
   };

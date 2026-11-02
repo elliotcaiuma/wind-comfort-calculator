@@ -6,9 +6,11 @@ new control shapes. If a new primitive seems necessary, that's a signal to stop
 and reconsider — the panel should stay one visual family.
 
 All CSS lives in the inline `<style>` in **`app/index.html`** (there is no
-`.css` file). All control DOM is built in **`app/src/ui/controls.ts`** (top bar +
-the Display panel) and **`app/src/ui/metricsPanel.ts`** (the metric sections);
-the always-on typeable number box is **`app/src/ui/editableValue.ts`**.
+`.css` file). Control DOM is built in **`app/src/ui/controls.ts`** (top bar +
+the Display panel), **`app/src/ui/metricsPanel.ts`** (the metric sections), and
+the gallery/upload pages (**`ui/gallery.ts`**, **`ui/upload.ts`**); the
+always-on typeable number box is **`ui/editableValue.ts`** and the labelled row
+**`ui/row.ts`**. Every one of these composes the primitives below.
 
 ## 1. Layout
 
@@ -72,7 +74,7 @@ Display panel, …). It is a native `<details>`:
 
 ## 3. Control primitives
 
-Four primitives cover every control in the panel. Use exactly these.
+These primitives cover every control in the app. Use exactly these.
 
 ### 3a. Segmented button group — `.seg` / `.seg-btn`
 
@@ -138,8 +140,12 @@ typeable number box:
 </div>
 ```
 
-- `controls.ts` has helpers for this — **use them, don't hand-build**:
-  `labelledRow(label, parent)` → `{ row, slot }`; `mkRange(min,max,step,value,title)`;
+- **Use the shared helpers, don't hand-build the row.** The `.display-row`
+  itself comes from **`ui/row.ts`**: `makeLabelledRow(label)` → `{ row, slot }`
+  (a row + an empty control slot; the caller appends the row and fills the slot)
+  — used by both the Display panel and the upload form. `controls.ts` wraps it
+  for sliders: `labelledRow(label, parent)` (builds the row and appends it to
+  `parent`), `mkRange(min,max,step,value,title)`;
   `liveSliderRow(label, slider, opts, parent)` (row + slider + box, returns the
   `NumberBox` handle); `liveValue(slot, slider, opts)` for the box alone. `opts`
   is `{ unit?, decimals? }`.
@@ -162,16 +168,25 @@ For a one-shot **action** (not a state toggle) — currently "Back to default
 view". Outlined with accent text (distinct from the filled `.tgl` overlays).
 Reuse this class for future action buttons.
 
-### 3f. Inline text field (rename) — `.gallery-rename-input`
+### 3f. Text field — `.gallery-rename-input` / `.upload-name`
 
-For **transient in-place editing** of an existing value — today the gallery's
-inline Rename, where a card's title is swapped for a text box that commits on
-Enter/blur and reverts on Escape / empty. A plain `type="text"` input that
-carries the **shared input skin** (it joins the same `<style>` skin selector
-list as the `type="number"` boxes) and, in the card, full-width with a heavier
-weight to read as the title being edited. It is not a standing panel control
-and not the §3d number readout — it exists only while a value is being edited,
-and it commits through `cleanName` (trimmed, capped at `MAX_NAME_LEN`).
+For free **text entry** (distinct from the §3d number readout). Two uses today:
+the gallery's inline Rename (a card's title swapped for a text box that commits
+on Enter/blur and reverts on Escape / empty), and the upload form's name field
+(prefilled from the file name, editable before Upload). Both are plain
+`type="text"` inputs that carry the **shared input skin** (they join the same
+`<style>` skin selector list as the `type="number"` boxes) and are capped at
+`MAX_NAME_LEN` via `maxlength`; committing routes through `cleanName` (trimmed,
+capped).
+
+### 3g. File picker — `.upload-file`
+
+For choosing a file (the upload page's PLY picker). A plain `type="file"` input
+with `accept=".ply"` (the app's only file input today), restyled to the shared
+skin: the native button gets a `.upload-file::file-selector-button` rule and the
+whole input sits in a `.display-row` via `makeLabelledRow` (§3d) so it reads as
+a sibling of the name field above it. Picking a file enables the Upload
+(`.reset-view` action button) and prefills the name field (§3f).
 
 ## 4. The Display panel, row by row
 
