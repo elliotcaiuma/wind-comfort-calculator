@@ -135,6 +135,19 @@ export function coalesceBakeConfig(
   return { ...defaults, ...saved };
 }
 
+/** A one-line reason this config can't be solved yet, or null when supported —
+ *  the **client mirror** of `server/lib/makeArgs.js` `unsupportedReason` (Phase
+ *  3B Stage 5). The Setup Solve handler blocks these before POSTing (the honest
+ *  reason, never a silent clamp); the server's copy is the backstop
+ *  (defense-in-depth). Keep the two byte-identical — a node test pins each of the
+ *  three reasons against the server's golden strings. */
+export function unsupportedSolveReason(config: BakeConfig): string | null {
+  if (config.ground !== true) return "free-air (ground off) not solved yet";
+  if (config.turbulenceModel !== "kOmegaSST") return "k-ε not solved yet (k-ω SST only)";
+  if (config.boundaryLayer !== true) return "boundary-layer-off not solved yet";
+  return null;
+}
+
 /** The object's largest dimension (metres), from its (FOAM) bbox. */
 export function objectMaxDim(bbox: BBox): number {
   return Math.max(

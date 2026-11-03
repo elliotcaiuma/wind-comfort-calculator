@@ -1,6 +1,7 @@
 # Code map — where things live
 
-A fast orientation for `app/` (the three.js viewer). Read this before opening
+A fast orientation for `app/` (the three.js viewer) and `server/` (the Phase 3B
+solve server). Read this before opening
 source files; it tells you which module does what and **whether you can unit-test
 it or must fact-check it in the browser**. The full pipeline, the cache-key
 recipe, and the house loop live in `CLAUDE.md` / `README.md` — this file is the
@@ -37,7 +38,8 @@ three.js or DOM anywhere else here.
 | `npz.ts` | `.npz` (float32) loader via `fflate` | P |
 | `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName`/`uploadName` (pure; the P3.3 IndexedDB store persists it) | P |
 | `objectStore.ts` | IndexedDB persistence for uploads — `add · list · get · rename · remove` (browser API, fact-checked) | S |
-| `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip`/`DomainOffsets` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`scaleBox`/`scaleVertices`/`domainBox`/`presetOffsets`/`presetForOffsets`) + `seatHeight` (the "no ground → no elevation" rule) + `bakeTransform`/`transformForBake`/`transformThreeVertices` (the closed form that keeps the Setup preview mesh aligned to the domain box); wind reuses `flowDirection` | P |
+| `plyBase64.ts` | base64-encode an uploaded object's PLY bytes for the solve POST — `plyBytesToBase64(ArrayBuffer)` (chunked `btoa` over 0x8000-byte slices; a PLY can be MBs) | P |
+| `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip`/`DomainOffsets` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`scaleBox`/`scaleVertices`/`domainBox`/`presetOffsets`/`presetForOffsets`) + `seatHeight` (the "no ground → no elevation" rule) + `bakeTransform`/`transformForBake`/`transformThreeVertices` (the closed form that keeps the Setup preview mesh aligned to the domain box) + `unsupportedSolveReason` (the client mirror of `server/lib/makeArgs.js` — see Contracts); wind reuses `flowDirection` | P |
 | `bakeConfigStore.ts` | IndexedDB persistence for per-object pre-bake configs (Phase 3C) — `get · save · remove` keyed by `objectId` (browser API, fact-checked); a gallery delete cascades here via main.ts | S |
 
 `solve/` — the Phase 3B solve-progress core, all pure (node-tested). The one seam
@@ -51,7 +53,7 @@ stage 3) is a thin view over the pure state below. See
 | `contract.ts` | the SSE event contract — event types (`start`/`stage`/`iter`/`done`/`failed`) + `frameEvent(ev)` (the wire form) + the shared `EQ_KEYS`/`EqKey`/`Residuals`/`SolvePoint` vocabulary. The single seam the mock and the real runner both sit behind. | P |
 | `mockConvergence.ts` | the deterministic stand-in for a real simpleFoam run — `mockConvergence(iters, seed)` → per-iteration residuals (log-linear decay, seeded wobble) + a settling Cd. The mock adapter's physics. | P |
 | `uiState.ts` | the client reducer — `applySolveEvent(state, ev) → SolveUiState` (`phase/iters/iter/points/stage/cd/error`); `isTerminalPhase` (done/failed are absorbing). The browser's testable "brain" over the event stream. | P |
-| `convergenceData.ts` | the log-y convergence-chart geometry — the fixed decade band (`convergenceDomain`/`maxResidual`), iter→x / log10(residual)→y mappings, decade ticks, per-equation pixel polylines + end-of-line label anchors (`decollideEndLabels` pushes apart labels that would overlap). The canvas (stage 3) only strokes its output. | P |
+| `convergenceData.ts` | the log-y convergence-chart geometry — the fixed decade band (`convergenceDomain`/`maxResidual`), iter→x / log10(residual)→y mappings (a converged `residual = 0` is clamped to the band floor, never `-Infinity`/`NaN`), decade ticks, per-equation pixel polylines + end-of-line label anchors (`decollideEndLabels` pushes apart labels that would overlap). The canvas (stage 3) only strokes its output. | P |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
 
@@ -67,7 +69,7 @@ stage 3) is a thin view over the pure state below. See
 | `galleryCard.ts` | unified gallery card — `cardForBuildingGroup`/`cardForObject` → one `{ id, title, kind, stats, actions, variations?, thumb? }`; a baked *object* (building+facade+placement) is ONE card whose solved cases are its `variations`, an uploaded object is view/rename/delete; `groupKey`/`variationOf`/`galleryCards` (grouping + order) + the panel cascade `speedsOf`/`azimuthsOf`/`elevationsOf`/`resolveVariation` are the tested seams | P |
 | `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); the baked card's hover slide-out panel (speed/φ/θ dropdowns → View); thin DOM over `galleryCard` + the object store | S |
 | `upload.ts` | upload page — file picker + name field; validates the PLY (`parseBuildingPly`) then `objectStore.add`; thin DOM over `objectFromUpload` + the store; naming logic node-tested in `objectModel` | S |
-| `setup.ts` | Setup page (Phase 3C) — own three.js preview (object mesh + domain box + wind arrow) + the pre-bake controls (flip / domain / wind) + Save + the Solve button (POSTs a job, then points the block below at the `jobId`); thin DOM over the pure `bakeConfig` + `bakeConfigStore`; its scene loop runs only while the page is visible | S |
+| `setup.ts` | Setup page (Phase 3C) — own three.js preview (object mesh + domain box + wind arrow) + the pre-bake controls (flip / domain / wind) + Save + the Solve button (base64-encodes the object's PLY, POSTs the full `{ ply, config }`, then points the block below at the `jobId`; an unsupported config — free-air / k-ε / boundary-layer-off — disables Solve with the honest reason first); thin DOM over the pure `bakeConfig` + `bakeConfigStore`; its scene loop runs only while the page is visible | S |
 | `solveProgress.ts` | the live Solve block (progress bar + per-equation log-y convergence canvas + Cd readout + status line) — `mountSolveProgress(el, cb) → { start(jobId), dispose() }`; a thin DOM/canvas view over `solve/uiState` + `solve/convergenceData`, driven by the SSE `contract` (the canvas strokes the pure output, no geometry of its own); its 4 line hues are dataviz-validated | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
 | `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Setup/Viewer control (thin DOM over `pages.ts`) | S |
@@ -98,6 +100,22 @@ stage 3) is a thin view over the pure state below. See
 | `windIndicator.ts` | wind-direction arrow | S |
 | `axisGizmo.ts` | XYZ triad parented to camera | S |
 | `scene.ts` | renderer / camera / OrbitControls / ground | S |
+
+`server/` — the Phase 3B live-solve backend (plain-Node `http`, no framework). Runs
+inside the `foam` container, spawns `run_case.sh`, and streams the SSE contract to
+the browser. Node tests under `server/test/` (`node --test`); the pure seams here
+mirror the app's `solve/` modules, and the SSE framing **byte-matches** them.
+
+| module | role |
+|---|---|
+| `server.js` | the http app — `POST /api/jobs` (write upload, one active job at a time/409, abandon after 30 s if no client connects) + `GET /api/jobs/:id/events` (SSE). Spawns `run_case.sh`, tails stdout `=== step ===` markers → `stage`, tails `log.simpleFoam` → `iter`, reads `coefficient.dat` → `cd`. |
+| `lib/contract.js` | `frameEvent(ev)` + `EQ_KEYS` — **must byte-match** `app/src/solve/contract.ts` (golden string asserted in both test suites). |
+| `lib/jobs.js` | in-memory job table + `emit`/`finish` (the state machine over the runner's signals). |
+| `lib/makeArgs.js` | `BakeConfig` → the `make_case.py`/`run_case.sh` argv, plus `unsupportedReason(config)` — the server-side backstop that **must byte-match** `app/src/data/bakeConfig.ts` `unsupportedSolveReason`. |
+| `lib/parseFoamLog.js` | one `log.simpleFoam` line (`Time = N` + `Solving for X, Initial residual = …`) → `{ iter, residuals }`, U = max(Ux,Uy,Uz). |
+| `lib/parseCoeffs.js` | `coefficient.dat` → latest `{ time, cd }` (mirrors `postprocess_forces.py`'s `pick_coeff_file`). |
+| `lib/stage.js` | `=== step ===` marker → `meshing`/`solving` stage. |
+| `lib/tail.js` | follow a growing file (the solver log) line-by-line. |
 
 `main.ts` (~930 lines) — **the composition root**. It wires data → ui → viewer and
 applies control events to the scene, and owns the four-page routing (show/hide the
@@ -130,6 +148,14 @@ staged case and are skipped when `app/public/cache` isn't staged.
 - **Cache key byte-match.** `data/cachekey.ts` and `scripts/convert_building_cfd.py`
   must emit the same 16-hex key. Golden vectors live in *both* test suites — change
   one, change both.
+- **SSE contract byte-match.** `app/src/solve/contract.ts` and `server/lib/contract.js`
+  must frame the identical wire form (`event: <name>\ndata: <json>\n\n`) and share
+  `EQ_KEYS = ["U","p","k","omega"]`. A golden string is asserted in both suites.
+- **Unsupported-config reason byte-match.** `app/src/data/bakeConfig.ts`
+  `unsupportedSolveReason` and `server/lib/makeArgs.js` `unsupportedReason` must return
+  the same three one-line reasons (free-air / k-ε / boundary-layer-off). The client
+  blocks first (honest-claims, no round-trip); the server copy is the backstop. Golden
+  strings pinned in both test suites.
 - **The manifest is pipeline-owned.** `app/public/cache/manifest.json` is written only
   by `scripts/stage_public.py`; never hand-edit. Per-entry optional blocks (`forces`,
   `mesh_quality`, `solver`) mean the viewer **omits a section when the block is

@@ -16,3 +16,27 @@ export function makeLabelledRow(
   row.append(lbl, slot);
   return { row, slot };
 }
+
+/** Build a `.seg` group from `[value, label]` pairs and wire each button to
+ *  `onSelect(value)`. The highlight class is the caller's to maintain (toggle it
+ *  when re-pointing the group at a state); the buttons are the group's whole
+ *  DOM — query them for state, not the container. Thin DOM, no state — the
+ *  same seam `makeLabelledRow` is, for the UI-GUIDE §3a segmented group. */
+export function makeSegGroup<K extends string>(
+  options: readonly (readonly [K, string])[],
+  onSelect: (value: K) => void
+): { seg: HTMLSpanElement; btns: Map<K, HTMLButtonElement> } {
+  const seg = document.createElement("span");
+  seg.className = "seg";
+  const btns = new Map<K, HTMLButtonElement>();
+  for (const [value, label] of options) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "seg-btn";
+    b.textContent = label;
+    b.addEventListener("click", () => onSelect(value));
+    seg.appendChild(b);
+    btns.set(value, b);
+  }
+  return { seg, btns };
+}

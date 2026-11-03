@@ -46,7 +46,12 @@ export function iterToX(iter: number, iters: number, width: number): number {
  *  floor (1e^yMinLog) at y=height. Larger residuals → smaller y (higher). */
 export function residualToY(residual: number, domain: LogYDomain, height: number): number {
   const span = domain.yMaxLog - domain.yMinLog;
-  const t = span > 0 ? (domain.yMaxLog - Math.log10(residual)) / span : 0;
+  // A converged equation prints `Initial residual = 0` (the real simpleFoam
+  // output), whose log10 is -Infinity — and a negative residual would NaN the
+  // plot. Clamp to the band floor (1e^yMinLog) so residual 0 maps exactly to
+  // y=height (the floor), never below the canvas.
+  const clamped = Math.max(residual, Math.pow(10, domain.yMinLog));
+  const t = span > 0 ? (domain.yMaxLog - Math.log10(clamped)) / span : 0;
   return t * height;
 }
 

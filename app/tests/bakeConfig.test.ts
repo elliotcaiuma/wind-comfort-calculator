@@ -20,6 +20,7 @@ import {
   scaleBox,
   transformForBake,
   transformThreeVertices,
+  unsupportedSolveReason,
   type BakeConfig,
   type DomainOffsets,
   type Flip,
@@ -165,6 +166,32 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.boundaryLayer).toBe(false);
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(1500);
+  });
+});
+
+describe("unsupportedSolveReason (client mirror of server/lib/makeArgs.js)", () => {
+  const supported = defaultBakeConfig("obj-9", 4, 123);
+
+  it("is null for the default (supported) config", () => {
+    expect(unsupportedSolveReason(supported)).toBeNull();
+  });
+
+  it("blocks free-air (ground off) with the server's exact reason", () => {
+    expect(unsupportedSolveReason({ ...supported, ground: false })).toBe(
+      "free-air (ground off) not solved yet"
+    );
+  });
+
+  it("blocks k-ε with the server's exact reason", () => {
+    expect(unsupportedSolveReason({ ...supported, turbulenceModel: "kEpsilon" })).toBe(
+      "k-ε not solved yet (k-ω SST only)"
+    );
+  });
+
+  it("blocks boundary-layer-off with the server's exact reason", () => {
+    expect(unsupportedSolveReason({ ...supported, boundaryLayer: false })).toBe(
+      "boundary-layer-off not solved yet"
+    );
   });
 });
 

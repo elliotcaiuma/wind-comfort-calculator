@@ -26,6 +26,7 @@ import {
   scaleBox,
   seatHeight,
   transformForBake,
+  unsupportedSolveReason,
   type BakeConfig,
   type DomainOffsets,
   type DomainPreset,
@@ -34,6 +35,7 @@ import {
 } from "../data/bakeConfig";
 import { thetaDeg } from "../data/cases";
 import { objectStore } from "../data/objectStore";
+import { plyBytesToBase64 } from "../data/plyBase64";
 import { parseBuildingPly } from "../viewer/building";
 import {
   bboxCenter,
@@ -52,7 +54,7 @@ import {
 import { buildAxisGizmo, gizmoLocalPosition } from "../viewer/axisGizmo";
 import { arrowSpec } from "../viewer/windIndicator";
 import { makeNumberBox, type NumberBox } from "./editableValue";
-import { makeLabelledRow } from "./row";
+import { makeLabelledRow, makeSegGroup } from "./row";
 import { mountSolveProgress } from "./solveProgress";
 
 /** What the Setup page holds for the object currently being configured. */
@@ -110,29 +112,6 @@ function mkRange(min: string, max: string, step: string): HTMLInputElement {
   s.max = max;
   s.step = step;
   return s;
-}
-
-/** A one-of-N segmented button group (UI-GUIDE §3a): a `.seg` span of `.seg-btn`
- *  buttons, one per `[value, label]`, invoking `onSelect(value)` on click. Returns
- *  the group element + a value→button map so a `sync*()` can toggle `.active`.
- *  Shared by the preset / mesh / solver seg groups so the three can't drift. */
-function segGroup<K extends string>(
-  options: readonly (readonly [K, string])[],
-  onSelect: (value: K) => void
-): { seg: HTMLSpanElement; btns: Map<K, HTMLButtonElement> } {
-  const seg = document.createElement("span");
-  seg.className = "seg";
-  const btns = new Map<K, HTMLButtonElement>();
-  for (const [value, label] of options) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "seg-btn";
-    b.textContent = label;
-    b.addEventListener("click", () => onSelect(value));
-    seg.appendChild(b);
-    btns.set(value, b);
-  }
-  return { seg, btns };
 }
 
 /** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
@@ -390,7 +369,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // solve's floor is the ground plane, z=0).
   panel.appendChild(section("Domain"));
   const presetRow = makeLabelledRow("Preset");
-  const { seg: presetGroup, btns: presetBtns } = segGroup<DomainPreset>(
+  const { seg: presetGroup, btns: presetBtns } = makeSegGroup<DomainPreset>(
     [
       ["small", "Small"],
       ["medium", "Medium"],
@@ -467,7 +446,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // These only affect the future solve, not the preview — no scene rebuild.
   panel.appendChild(section("Mesh"));
   const refinementRow = makeLabelledRow("Refinement");
-  const { seg: meshSeg, btns: meshBtns } = segGroup<MeshRefinement>(
+  const { seg: meshSeg, btns: meshBtns } = makeSegGroup<MeshRefinement>(
     [
       ["coarse", "Coarse"],
       ["medium", "Medium"],
@@ -498,7 +477,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // solver settings: turbulence model (one-of-N seg) + iterations (slider row).
   panel.appendChild(section("Solver"));
   const turbRow = makeLabelledRow("Model");
-  const { seg: turbSeg, btns: turbBtns } = segGroup<TurbulenceModel>(
+  const { seg: turbSeg, btns: turbBtns } = makeSegGroup<TurbulenceModel>(
     [
       ["kOmegaSST", "k-ω SST"],
       ["kEpsilon", "k-ε"],
@@ -536,25 +515,36 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       .catch((e) => setStatus(`save failed: ${(e as Error).message}`));
   });
   const solveBtn = actionBtn("Solve");
-  solveBtn.title = "run an OpenFOAM solve (mock) and stream its convergence";
+  solveBtn.title = "run an OpenFOAM solve and stream its convergence";
   actionsRow.append(fitBtn, saveBtn, solveBtn);
   panel.appendChild(actionsRow);
   panel.appendChild(statusEl);
 
   // ---- Solve (Phase 3B) ---- the live block: progress bar + convergence graph
-  // + Cd + status, driven by the SSE contract. The button POSTs a job, then
-  // points the block at the returned jobId; the mock dev server (vite.config.ts)
-  // speaks the contract now, the real simpleFoam runner will later — this wiring
-  // never changes across that swap.
+  // + Cd + status, driven by the SSE contract. The button POSTs the full
+  // { ply, config } job to the real solver (Vite proxies /api → foam:3000), then
+  // points the block at the returned jobId. An unsupported config (free-air /
+  // k-ε / boundary-layer-off) disables the button with the honest reason first.
   panel.appendChild(section("Solve"));
   const solveBlockEl = document.createElement("div");
   solveBlockEl.className = "solve-block";
   panel.appendChild(solveBlockEl);
   let solving = false;
+
+  // The honest-claims gate: when the config can't be solved yet, disable Solve
+  // and surface the one-line reason (never a silent clamp). Re-run on every
+  // config change that affects the gate (ground / boundaryLayer / turbulenceModel)
+  // via the sync* hooks below, and on load.
+  function refreshSolveGate(): void {
+    const reason = st ? unsupportedSolveReason(st.config) : null;
+    solveBtn.disabled = reason !== null || solving;
+    solveBtn.title = reason ?? "run an OpenFOAM solve and stream its convergence";
+    if (reason !== null) setStatus(reason);
+  }
   // End a solve (converged, failed, or rejected): re-enable the button + status.
   function endSolve(msg: string): void {
     solving = false;
-    solveBtn.disabled = false;
+    refreshSolveGate();
     setStatus(msg);
   }
   const solveHandle = mountSolveProgress(solveBlockEl, {
@@ -563,15 +553,33 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   });
   solveBtn.addEventListener("click", () => {
     if (!st || solving) return;
+    // Defense against a stale gate: if the config became unsupported since the
+    // last gate refresh, block here rather than POST (the server would 400 the
+    // same reason — this just shows it without a round-trip).
+    if (unsupportedSolveReason(st.config) !== null) {
+      refreshSolveGate();
+      return;
+    }
     const jobIters = Math.max(1, Math.round(st.config.iterations));
     solving = true;
     solveBtn.disabled = true;
     setStatus(`Solving (${jobIters} iterations)…`);
-    fetch("/api/jobs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ iters: jobIters }),
-    })
+    // Fetch the uploaded object's PLY bytes → base64 (chunked; a PLY can be MBs),
+    // then POST the full BakeConfig. The server writes the PLY and maps the config
+    // to make_case.py argv; extra fields (updatedAt) are ignored server-side.
+    void objectStore
+      .get(st.config.objectId)
+      .then((obj) => {
+        if (!obj) throw new Error("uploaded object not found");
+        return plyBytesToBase64(obj.ply);
+      })
+      .then((ply) =>
+        fetch("/api/jobs", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ply, config: st!.config }),
+        })
+      )
       .then(async (res) => {
         if (!res.ok) {
           const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -582,6 +590,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       })
       .catch((e) => endSolve(`Solve failed: ${(e as Error).message}`));
   });
+  refreshSolveGate();
 
   // ---- preview (three.js) ----
   // Re-orient + re-seat the object mesh for the current flip: map every FOAM
@@ -782,6 +791,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     // no ground plane in the solve → the preview's ground grid vanishes too
     // ("when i choose no ground, the bottom grid should vanish").
     handles.grid.visible = st.config.ground;
+    refreshSolveGate();
   }
 
   function loadGroundControls(): void {
@@ -808,6 +818,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     for (const [ref, b] of meshBtns)
       b.classList.toggle("active", ref === st.config.meshRefinement);
     blTgl.classList.toggle("active", st.config.boundaryLayer);
+    refreshSolveGate();
   }
 
   // The Solver seg mirrors the config's turbulenceModel.
@@ -815,6 +826,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     if (!st) return;
     for (const [model, b] of turbBtns)
       b.classList.toggle("active", model === st.config.turbulenceModel);
+    refreshSolveGate();
   }
 
   function loadSolverControls(): void {

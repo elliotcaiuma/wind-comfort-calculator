@@ -36,6 +36,16 @@ describe("convergenceData (log-y chart geometry)", () => {
     expect(residualToY(1e-2, d, h)).toBeLessThan(residualToY(1e-5, d, h)); // bigger → higher
   });
 
+  it("clamps a converged (residual 0) or negative residual to the floor, not -Infinity/NaN", () => {
+    const d = convergenceDomain(0.1); // [-8, 0]
+    const h = 400;
+    // a converged equation prints `Initial residual = 0`; log10(0) is -Infinity.
+    expect(residualToY(0, d, h)).toBe(h); // 0 → clamped to 1e-8 → the floor
+    expect(residualToY(-5, d, h)).toBe(h); // negative → floor, no NaN
+    expect(residualToY(1e-12, d, h)).toBe(h); // below the 1e-8 floor → clamped to it
+    expect(Number.isFinite(residualToY(1e-12, d, h))).toBe(true);
+  });
+
   it("decadeTicks give one gridline per decade, labelled 1e0 … 1e-8, top to bottom", () => {
     const d = convergenceDomain(0.1); // [-8, 0] → 9 decades
     const ticks = decadeTicks(d, 400);
