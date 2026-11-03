@@ -39,6 +39,7 @@ import { makeGallery } from "./ui/gallery";
 import type { GalleryCard } from "./ui/galleryCard";
 import { makeUpload } from "./ui/upload";
 import { makeSetup } from "./ui/setup";
+import { makeWorkbench } from "./ui/workbench";
 import { bakeConfigStore } from "./data/bakeConfigStore";
 import {
   bakeTransform,
@@ -99,6 +100,7 @@ const navEl = document.getElementById("nav");
 const controlsEl = document.getElementById("controls");
 const objectModeEl = document.getElementById("object-mode");
 const pageGalleryEl = document.getElementById("page-gallery");
+const pageWorkbenchEl = document.getElementById("page-workbench");
 const pageUploadEl = document.getElementById("page-upload");
 const pageSetupEl = document.getElementById("page-setup");
 const pageViewerEl = document.getElementById("page-viewer");
@@ -112,6 +114,7 @@ if (
   !controlsEl ||
   !objectModeEl ||
   !pageGalleryEl ||
+  !pageWorkbenchEl ||
   !pageUploadEl ||
   !pageSetupEl ||
   !pageViewerEl
@@ -126,6 +129,7 @@ const navBar: HTMLElement = navEl;
 const controlBar: HTMLElement = controlsEl;
 const objectMode: HTMLElement = objectModeEl;
 const galleryPage: HTMLElement = pageGalleryEl;
+const workbenchPage: HTMLElement = pageWorkbenchEl;
 const uploadPage: HTMLElement = pageUploadEl;
 const setupPage: HTMLElement = pageSetupEl;
 const viewerPage: HTMLElement = pageViewerEl;
@@ -563,12 +567,26 @@ async function main(): Promise<void> {
   let currentPage: Page = DEFAULT_PAGE;
   const nav = makeNav(DEFAULT_PAGE, (p) => showPage(p));
   navBar.appendChild(nav.el);
+  // Phase 5: the Workbench replaces the Upload + Setup TABS — it is now the
+  // only routable page between Gallery and Viewer. The old two pages stay
+  // mounted below (unroutable) until the W5 cutover removes them.
   const pageEls: Record<Page, HTMLElement> = {
     gallery: galleryPage,
-    upload: uploadPage,
-    setup: setupPage,
+    workbench: workbenchPage,
     viewer: viewerPage,
   };
+  // the Workbench page (Phase 5, W2): the three pipeline panels — Panel 1 is
+  // the ANSYS-style project (header + group tree + archive + .wcc file flows).
+  // Created here (before the first showPage) so its DOM exists; showPage calls
+  // refresh() when it's shown. onObjectsChanged fires after an upload/rename/
+  // delete so the gallery + the Viewer's object-mode block resync (the same
+  // callbacks the gallery page gets — both fire post-startup only).
+  const workbench = makeWorkbench(workbenchPage, {
+    onObjectsChanged: () => {
+      void gallery.refresh();
+      void resyncObjectMode();
+    },
+  });
   // the Setup page (3C S2): an own preview + the pre-bake controls for an
   // uploaded object. Created here (before the first showPage) so its scene +
   // panel exist; showPage calls refresh() when it's shown.
@@ -605,11 +623,13 @@ async function main(): Promise<void> {
       // the viewport fills the row and #metrics isn't pushed off-screen.
       handles.resize();
     } else handles.pause();
-    if (page === "setup") setup.resume();
-    else setup.pause();
-    // the Setup page reloads its object list on show (a fresh upload appears
-    // without a page reload; it keeps the current selection if it still exists).
-    if (page === "setup") void setup.refresh();
+    // Phase 5: the Setup page is mounted but UNROUTABLE (its tab became the
+    // Workbench), so its scene stays paused — its resume/pause/refresh calls
+    // go with the page in the W5 cutover.
+    setup.pause();
+    // the Workbench page reloads its object list on show (a fresh upload
+    // appears without a page reload; a no-op on the W1 shell).
+    if (page === "workbench") void workbench.refresh();
   }
 
   // Swap the scene's building mesh for `next` (disposing the old one's geometry
@@ -743,8 +763,8 @@ async function main(): Promise<void> {
   }
 
   // The object-mode top-bar block: the object's name + a "Simulate" button that
-  // routes to Setup with this object pre-selected (the solve runs there — the
-  // Setup Solve block, streamed over the SSE contract).
+  // routes to the Workbench with this object pre-selected (the batch solve runs
+  // there — the Solve panel, streamed over the SSE contract).
   function setObjectModeBlock(name: string): void {
     objectMode.replaceChildren();
     const label = document.createElement("span");
@@ -760,7 +780,7 @@ async function main(): Promise<void> {
     sim.addEventListener("click", () => {
       const id = currentObjectId;
       if (!id) return;
-      setup.select(id);
+      workbench.select(id);
       showPage(targetPage({ type: "simulate-object" }));
     });
     objectMode.append(label, nameEl, sim);

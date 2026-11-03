@@ -602,6 +602,310 @@
         cursor: default;
         background: transparent;
       }
+      /* ---- Workbench page (Phase 5) — the three pipeline panels: big
+         rectangles (panel bg + soft border + numbered small-caps header) in a
+         row, joined by dimmed accent → connectors. Panel bodies are
+         independent scroll areas. ---- */
+      .wb {
+        display: flex;
+        align-items: stretch;
+        gap: 0.5rem;
+        flex: 1;
+        min-height: 0;
+        min-width: 0;
+        padding: 0.5rem;
+      }
+      .wb-panel {
+        flex: 1 1 0;
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        background: #1a2027;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+        padding: 0.6rem;
+      }
+      .wb-panelhead {
+        font-size: 0.78rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.09em;
+        opacity: 0.7;
+        margin: 0 0 0.5rem;
+      }
+      .wb-panelbody {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+      }
+      .wb-arrow {
+        flex: none;
+        align-self: center;
+        color: #2a9df4;
+        opacity: 0.5;
+        font-size: 1.2rem;
+      }
+      /* ---- Workbench Panel 1 (Phase 5 W2) — the ANSYS-style project: a
+         header row (workbench name + archive + New) over titled GROUP blocks
+         (schematic-style: accent border = the active/selected group), each
+         holding its object rows (thumb + name + ⚙/✕) + an add-objects row.
+         Reuses the UI-GUIDE skins (.reset-view, .tgl, .gallery-rename-input,
+         .upload-file, .upload-name, .display-row) — no new control shapes. ---- */
+      .wb-header {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+      }
+      .wb-nameinput {
+        flex: 0 1 220px;
+        min-width: 80px;
+        width: auto;
+        font-size: 0.9rem;
+      }
+      .wb-archivewrap {
+        position: relative;
+        flex: none;
+      }
+      .wb-header .reset-view {
+        padding: 0.25rem 0.5rem;
+        font-size: 0.78rem;
+        white-space: nowrap;
+      }
+      /* the archive: a click-toggled slide-out under the header button (the
+         gallery hover-panel pattern, minus the hover — it carries actions). */
+      .wb-archive {
+        position: absolute;
+        top: calc(100% + 4px);
+        right: 0;
+        z-index: 50;
+        width: 340px;
+        max-height: min(70vh, 460px);
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        background: #1a2027;
+        border: 1px solid #3d4f61;
+        border-radius: 6px;
+        padding: 0.55rem;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      }
+      .wb-archive[hidden] {
+        display: none;
+      }
+      .wb-archrow {
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+        padding: 0.35rem 0.45rem;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+      }
+      .wb-archname {
+        font-size: 0.85rem;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .wb-archmeta {
+        font-size: 0.72rem;
+        opacity: 0.6;
+      }
+      .wb-archacts {
+        display: flex;
+        gap: 0.25rem;
+      }
+      .wb-archacts .reset-view {
+        flex: 1;
+        padding: 0.2rem 0.3rem;
+        font-size: 0.72rem;
+      }
+      .wb-status {
+        margin: 0;
+        min-height: 1.1em;
+        font-size: 0.8rem;
+        opacity: 0.85;
+      }
+      .wb-hint {
+        margin: 0;
+        font-size: 0.85rem;
+        opacity: 0.7;
+      }
+      /* §5: the [＋ New] pulse on the no-workbench empty state */
+      .wb-newpulse {
+        animation: wb-pulse 1.6s ease-in-out infinite;
+      }
+      @keyframes wb-pulse {
+        0%,
+        100% {
+          box-shadow: 0 0 0 0 rgba(42, 157, 244, 0);
+        }
+        50% {
+          box-shadow: 0 0 0 5px rgba(42, 157, 244, 0.2);
+        }
+      }
+      .wb-groups {
+        display: flex;
+        flex-direction: column;
+        gap: 0.45rem;
+      }
+      /* one group = one ANSYS-schematic-style titled block; the ACTIVE group
+         (the "selected system") gets the accent border. */
+      .wb-group {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        background: #101418;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+        padding: 0.45rem;
+      }
+      .wb-group.active {
+        border-color: #2a9df4;
+      }
+      .wb-grouptitle {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        cursor: pointer;
+      }
+      .wb-groupname {
+        flex: 1;
+        min-width: 0;
+        text-align: left;
+        background: none;
+        border: none;
+        color: #e6edf3;
+        font-size: 0.9rem;
+        font-weight: 600;
+        padding: 0.15rem 0.3rem;
+        border-radius: 3px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .wb-groupname:hover {
+        background: #1a2027;
+      }
+      .wb-groupcount {
+        flex: none;
+        font-size: 0.72rem;
+        opacity: 0.6;
+      }
+      .wb-objlist {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+      }
+      .wb-objrow {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        padding: 0.35rem 0.45rem;
+        background: #1a2027;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+      }
+      .wb-objrow.selected {
+        border-color: #2a9df4;
+      }
+      .wb-objline {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+      }
+      .wb-thumb {
+        flex: none;
+        width: 34px;
+        height: 34px;
+        object-fit: cover;
+        background: #101418;
+        border: 1px solid #22303c;
+        border-radius: 3px;
+      }
+      .wb-objname {
+        flex: 1;
+        min-width: 0;
+        font-size: 0.88rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        cursor: text;
+      }
+      .wb-objacts {
+        flex: none;
+        display: flex;
+        gap: 0.2rem;
+      }
+      .wb-iconbtn {
+        background: transparent;
+        color: #e6edf3;
+        border: 1px solid #22303c;
+        border-radius: 3px;
+        font-size: 0.75rem;
+        line-height: 1;
+        padding: 0.22rem 0.35rem;
+        cursor: pointer;
+      }
+      .wb-iconbtn:hover {
+        border-color: #2a9df4;
+      }
+      /* the per-object ⚙ block — the same control set the old Setup page had
+         (flip / scale / ground / height), lazy-built inside its row. */
+      .wb-objcfg {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        border-top: 1px solid #22303c;
+        padding-top: 0.45rem;
+      }
+      .wb-section {
+        margin: 0.15rem 0 0;
+        font-size: 0.72rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        opacity: 0.65;
+      }
+      .wb-fliprow {
+        display: flex;
+        align-items: center;
+        gap: 0.3rem;
+        flex-wrap: wrap;
+      }
+      .wb-fliprow .reset-view {
+        padding: 0.22rem 0.45rem;
+        font-size: 0.75rem;
+      }
+      .wb-flipstate {
+        margin-left: auto;
+        font-size: 0.72rem;
+        opacity: 0.65;
+        white-space: pre;
+      }
+      .wb-addrow {
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        border-top: 1px solid #22303c;
+        padding-top: 0.45rem;
+      }
+      .wb-basefield {
+        flex: 0 1 130px;
+        min-width: 60px;
+        font-size: 0.8rem;
+        padding: 0.22rem 0.4rem;
+      }
+      .wb-addrow .upload-file {
+        flex: 1;
+        min-width: 0;
+        font-size: 0.78rem;
+      }
       /* the pages: only the .active one is shown. The Viewer + Setup pages are
          flex rows (viewport/preview + a panel); the Gallery + Upload pages
          scroll their own content. */
@@ -624,6 +928,9 @@
       #page-upload.active {
         display: block;
         overflow-y: auto;
+      }
+      #page-workbench.active {
+        display: flex;
       }
       #main {
         display: flex;
@@ -921,6 +1228,8 @@
       </div>
       <div id="pages">
         <div id="page-gallery" class="page"></div>
+        <div id="page-workbench" class="page"></div>
+        <!-- Phase 5: Upload + Setup merge into #page-workbench (W5 removes these) -->
         <div id="page-upload" class="page"></div>
         <div id="page-setup" class="page"></div>
         <div id="page-viewer" class="page">

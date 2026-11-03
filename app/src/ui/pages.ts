@@ -5,9 +5,10 @@
 // upload form all agree.
 
 /** The pages, in the order their tabs appear in the top-bar nav. Order is the
- *  upload→bake→view flow: Gallery (browse), Upload (add an object), Setup
- *  (configure it for a bake), Viewer (see the result). */
-export const PAGES = ["gallery", "upload", "setup", "viewer"] as const;
+ *  browse → build → view flow: Gallery (browse), Workbench (add objects, set
+ *  shared conditions, run the batch solve — Phase 5; it replaces the old
+ *  Upload + Setup tabs), Viewer (see the result). */
+export const PAGES = ["gallery", "workbench", "viewer"] as const;
 /** A page of the app. Derived from PAGES so the page set has one source of truth. */
 export type Page = (typeof PAGES)[number];
 /** Where the app opens: the gallery is the browse surface. */
@@ -16,8 +17,8 @@ export const DEFAULT_PAGE: Page = "gallery";
 export type PageAction =
   | { type: "nav"; page: Page } // a top-bar tab was chosen
   | { type: "view-object" } // "View" on a gallery card -> open it in the Viewer
-  | { type: "simulate-object" } // Viewer object-mode "Simulate" -> Setup (pre-select it)
-  | { type: "after-upload" }; // the upload form finished -> back to the gallery
+  | { type: "simulate-object" } // Viewer object-mode "Simulate" -> Workbench (pre-select it)
+  | { type: "after-upload" }; // a PLY drop finished -> stays on the Workbench (Panel 1)
 
 /** Which page an action lands on. Centralizes the "action -> page" mapping so
  *  nav.ts, gallery.ts and upload.ts all agree (and it stays node-testable). */
@@ -28,9 +29,9 @@ export function targetPage(action: PageAction): Page {
     case "view-object":
       return "viewer";
     case "simulate-object":
-      return "setup";
+      return "workbench";
     case "after-upload":
-      return "gallery";
+      return "workbench";
   }
 }
 

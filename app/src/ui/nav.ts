@@ -9,8 +9,7 @@ import { PAGES, type Page } from "./pages";
 
 const LABELS: Record<Page, string> = {
   gallery: "Gallery",
-  upload: "Upload",
-  setup: "Setup",
+  workbench: "Workbench",
   viewer: "Viewer",
 };
 

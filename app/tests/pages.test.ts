@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_PAGE, PAGES, targetPage, topbarVisibility } from "../src/ui/pages";
 
 describe("PAGES / DEFAULT_PAGE", () => {
-  it("lists the pages in nav-tab order (the upload→bake→view flow)", () => {
-    expect([...PAGES]).toEqual(["gallery", "upload", "setup", "viewer"]);
+  it("lists the pages in nav-tab order (browse → workbench → view flow)", () => {
+    expect([...PAGES]).toEqual(["gallery", "workbench", "viewer"]);
   });
   it("opens on the gallery (the browse surface)", () => {
     expect(DEFAULT_PAGE).toBe("gallery");
@@ -21,11 +21,11 @@ describe("targetPage", () => {
   it("View on a gallery card opens the Viewer", () => {
     expect(targetPage({ type: "view-object" })).toBe("viewer");
   });
-  it("Simulate on a viewed object routes to Setup (to run its solve)", () => {
-    expect(targetPage({ type: "simulate-object" })).toBe("setup");
+  it("Simulate on a viewed object routes to the Workbench (to run its solve)", () => {
+    expect(targetPage({ type: "simulate-object" })).toBe("workbench");
   });
-  it("finishing an upload returns to the Gallery", () => {
-    expect(targetPage({ type: "after-upload" })).toBe("gallery");
+  it("finishing an upload stays on the Workbench (the drop lands in Panel 1)", () => {
+    expect(targetPage({ type: "after-upload" })).toBe("workbench");
   });
 });
 
@@ -40,7 +40,7 @@ describe("topbarVisibility", () => {
   it("shows the object-mode block only in the Viewer's object mode", () => {
     expect(topbarVisibility("viewer", "object").objectMode).toBe(true);
     expect(topbarVisibility("viewer", "case").objectMode).toBe(false);
-    expect(topbarVisibility("upload", "object").objectMode).toBe(false);
+    expect(topbarVisibility("workbench", "object").objectMode).toBe(false);
   });
   it("shows the metrics aside whenever a case's field is loaded (page-independent)", () => {
     expect(topbarVisibility("viewer", "case").metrics).toBe(true);
@@ -48,11 +48,11 @@ describe("topbarVisibility", () => {
     expect(topbarVisibility("viewer", "object").metrics).toBe(false);
     expect(topbarVisibility("viewer", "empty").metrics).toBe(false);
   });
-  it("the Setup page hides the Viewer's top-bar blocks (case picker + object-mode)", () => {
+  it("the Workbench page hides the Viewer's top-bar blocks (case picker + object-mode)", () => {
     // (metrics is page-independent by design - it tracks the loaded field, and
     // its DOM element lives inside the hidden Viewer page, so it can't show here.)
     for (const mode of ["empty", "case", "object"] as const) {
-      const vis = topbarVisibility("setup", mode);
+      const vis = topbarVisibility("workbench", mode);
       expect(vis.casePicker).toBe(false);
       expect(vis.objectMode).toBe(false);
     }

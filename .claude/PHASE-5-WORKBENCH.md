@@ -1,95 +1,180 @@
-# Phase 5 Design — Workbench: batch objects + angle sweep
+# Phase 5 Design — Workbench: ANSYS-style project file of named groups
 
 ## 1. Goal
 
-The app today has four tabs (Gallery / **Upload** / **Setup** / Viewer): Upload is a
-single-file picker + name field, Setup configures **one** object at a time and fires
-**one** Solve job. The server allows **one active job at a time**
-(`server/lib/jobs.js` — POST returns 409 while any job is unfinished) and streams
-progress per `jobId` over the SSE contract (`app/src/solve/contract.ts`).
+The app has a **Workbench** tab (replacing the old Upload + Setup tabs) that runs
+**batches of objects** under one shared condition set, with a **sweep of wind
+azimuths**. Re-scoped 2026-11-03 to copy the **ANSYS Workbench structure**:
 
-Phase 5 replaces the two tabs with a single **Workbench** tab that runs **multiple
-objects in one batch under the same shared conditions**, with a **sweep of wind
-azimuths** — laid out as three big panels connected by arrows:
+- A **workbench** is a named, loadable project — saved as a single **`.wcc` JSON
+  file** (the analogue of an ANSYS `.wbpj`), containing a list of **groups**.
+- A **group** is a named block holding **many objects** at once (our deliberate
+  deviation from ANSYS, where a group wraps one model's system chain) plus one
+  shared condition set + angle sweep. The group **is** the batch.
+- The user **browses between groups** in a schematic-style tree (Panel 1) and
+  **browses between workbenches** in a **Workbench archive** list (load past
+  workbenches / create a new one).
+- The active group drives Panel 2 (Conditions) and Panel 3 (Solve):
+  `n objects × m angles = J jobs`, queued client-side over the one-active-job
+  server, streamed per `jobId` over the SSE contract (`app/src/solve/contract.ts`).
 
 ```
 #topbar:  Gallery · Workbench · Viewer
-┌────────────────────────────────────────────────────────────────────────┐
-│ ┌── 1 · OBJECTS ──────┐   ┌── 2 · CONDITIONS ─────┐   ┌── 3 · SOLVE ───┐ │
-│ │ [group name: tower]  │   │ wind   12 m/s         │   │ 3 × 4 = 12 jobs│ │
-│ │ [⬇ drop PLY / browse]│ → │ θ 90°  φ 0°           │ → │ [ Run batch ]  │ │
-│ │ ▸ tower-1   ✕  [⚙]   │   │ sweep  0–315° step 45°│   │ ▸ t1·0°   ✓ .98│ │
-│ │ ▸ tower-2   ✕  [⚙]   │   │ domain L · fine · k-ω │   │ ▸ t1·45°  ▓▓ 72%│ │
-│ │ ▸ tower-3   ✕  [⚙]   │   │ 800 iters             │   │ ▸ t2·0°   queued│ │
-│ └──────────────────────┘   └───────────────────────┘   └────────────────┘ │
+┌────────────────────────────────────────────────────────────────────────────┐
+│ ┌── 1 · WORKBENCH ──────────┐  ┌── 2 · CONDITIONS ─────┐  ┌── 3 · SOLVE ──┐ │
+│ │ tower   [archive] [＋new]  │  │ wind 12 m/s  θ 90 φ 0 │  │ 3 × 4 = 12 jobs│ │
+│ │ ┌─ Group: tower ────────┐  │ →│ sweep 0–315° step 45°│ →│ [ Run batch ]  │ │
+│ │ │ ▸ tower-1   [⚙] ✕    │  │  │ domain L · fine · k-ω │  │ ▸ t1·0° ✓ 0.98│ │
+│ │ │ ▸ tower-2   [⚙] ✕    │  │  │ 800 iters             │  │ ▸ t1·45° ▓ 72%│ │
+│ │ │ [＋ add] name: tower  │  │  └───────────────────────┘  │ ▸ t2·0° queued│ │
+│ │ └────────────────────────┘  │                           └────────────────┘ │
+│ │ ＋ group                     │                                              │
+│ └─────────────────────────────┘                                              │
 ```
 
-The batch is **`n objects × m angles = J jobs`**, queued on the client and executed
-one at a time against the unchanged server (the next job is POSTed the moment the
-active one reaches `done`/`failed`). The dev mock speaks the same per-`jobId` SSE,
-so the whole flow works against the mock now and swaps to real `simpleFoam` later
-without a frontend change.
+**Research**: `.claude/RESEARCH-WORKBENCH-PROJECTS.md` (ANSYS model + File System
+Access API facts, with verification status).
 
-## 2. Decisions (user-confirmed, 2026-11-02)
+## 2. Decisions
 
-| Decision | Value |
-|---|---|
-| Layout | **A — horizontal pipeline**: three side-by-side panels + `→` connectors, all visible at once |
-| Naming | **Group name field**: type a base name, drop N files → `tower-1 … tower-N` |
-| Single file | **No suffix**: dropping exactly one file keeps the plain base name (`solo`, not `solo-1`) |
-| Sweep | **Range + step**: Sweep toggle + start° / end° / step° sliders; job count updates live |
-| Ground | **Ground ON by default** for every object when the Workbench is launched (and for every new upload) — `defaultBakeConfig` already is `ground: true, floatHeight: 0`; free-air is an explicit per-object choice in the ⚙ pop-over |
+| Decision | Value | Date |
+|---|---|---|
+| Layout | **A — horizontal pipeline**: three side-by-side panels + `→` connectors, all visible at once | 2026-11-02 |
+| Naming on upload | **Group name field**: type a base name, drop N files → `tower-1 … tower-N` | 2026-11-02 |
+| Single file | **No suffix**: dropping exactly one file keeps the plain base name (`solo`, not `solo-1`) | 2026-11-02 |
+| Sweep | **Range + step**: Sweep toggle + start°/end°/step° sliders; job count updates live | 2026-11-02 |
+| Ground | **Ground ON by default** for every object (`defaultBakeConfig` is `ground: true, floatHeight: 0`); free-air is an explicit per-object choice in the ⚙ block | 2026-11-02 |
+| **Project model** | **ANSYS-style**: workbench = `.wcc` file of named **groups**; each group = multi-object batch + shared conditions + sweep | 2026-11-03 |
+| **Workbench name** | **Follows the group name**: workbench name = the **first group's** name; renaming group 1 renames the workbench, other groups keep their own names | 2026-11-03 |
+| **Archive** | **Workbench archive button** in Panel 1 lists all past workbenches (from an IndexedDB registry): Load / New / Save-to-file / Delete | 2026-11-03 |
+| **Files** | File System Access API (Chromium) for native open/save; download/upload fallback everywhere; the app never blocks on the API | 2026-11-03 |
 
 ## 3. What is shared vs per-object (the core invariant)
 
-**Panel 2 holds only shared conditions.** Every job in a batch uses the same speed,
-θ, sweep, domain preset, mesh, boundary-layer, turbulence model and iteration count —
-that *is* the "same condition" guarantee, enforced by construction (there is no
-per-job wind field anywhere in the batch UI).
+**Per group** — one `BatchConditions` (wind speed, θ, φ, sweep, domain preset,
+mesh, boundary-layer, turbulence, iterations). Every job in a group's batch uses
+that group's conditions — the "same condition" guarantee, now per group, enforced
+by construction (no per-job wind field anywhere in the UI).
 
-**Per-object settings live in each object row's ⚙ pop-over**: flip (which face is the
-ground), scale, ground toggle + elevation. They come from the object's saved
-`BakeConfig` (`data/bakeConfig.ts`, persisted per `objectId` by
-`data/bakeConfigStore.ts`) — so an object configured once keeps its orientation
-across batches. When a job is built, the shared conditions + the object's own
-`BakeConfig` combine (see §8 `jobPayload`).
+**Per object** — flip / scale / ground / elevation, in the object row's ⚙ block,
+coming from the object's saved `BakeConfig` (`data/bakeConfig.ts`, persisted per
+`objectId` by `data/bakeConfigStore.ts`). Config is **global to the object**
+(shared across workbenches and groups, like ANSYS shared components) — an object
+in two groups renders/solves identically in both.
 
-## 4. Panel 1 — Objects
+**Per workbench** — the group list + names. Objects themselves (PLY bytes) live
+in the global IndexedDB object store and are **referenced by `objectId`**, never
+copied into the workbench file.
 
-- **Group name field** (`.gallery-rename-input`-skin text input, `MAX_NAME_LEN = 60`):
-  prefilled from the first picked file via `defaultName` (`data/objectModel.ts`),
-  editable. Kept between drops so a second drop extends the same group.
-- **File picker** (`.upload-file` skin, `multiple`): one or more `.ply` per pick.
-  Each file is validated by `parseBuildingPly` — a bad file is rejected inline
-  (nothing stored), the good ones are stored via `objectStore.add`.
-- **Naming on upload** = `groupNames(base, n)` (§6). A drop of 3 files named
-  `tower` → `tower-1`, `tower-2`, `tower-3`; a drop of 1 named `solo` → `solo`.
-- **Object row** (one per uploaded object, newest first):
-  - thumbnail — `renderObjectThumb` (`viewer/thumb.ts`), reusing the gallery's
-    offscreen renderer;
-  - name — inline rename (gallery pattern: title swapped for a text box, commit on
-    Enter/blur, revert on Escape/empty, routed through `cleanName`);
-  - `✕` delete (confirm; cascades the object's `bakeConfigStore` record, same as
-    the gallery today);
-  - `⚙` per-object pop-over (a `metrics-section`-style flyout, not a modal):
-    **Ground face (flip)** — Flip X/Y/Z + Reset action buttons (the setup.ts
-    pattern), **Scale** slider row (0.001–1000 ×), **Ground** `.tgl` + **Height**
-    slider row (ground-aware: ground off disables Height — `seatHeight`'s
-    "no ground → no elevation" rule), size readout (`fmtM` pattern). Editing saves
-    through `bakeConfigStore.save` (debounced "Saved." status line).
-- **Empty state**: a one-line hint ("Drop building PLYs to start a batch") — no
-  rows, no controls greyed out.
+## 4. Workbench files, archive & storage
 
-No 3D preview in Panel 1 (the gallery thumbnails are the preview; the Workbench is
-a batch console, not a CAD window).
+### 4.1 The `.wcc` file (the `.wbpj` analogue)
 
-## 5. Panel 2 — Conditions (shared)
+```jsonc
+{
+  "version": 1,
+  "name": "tower",                  // = first group's name (§2 rule)
+  "groups": [
+    {
+      "id": "…",                    // crypto.randomUUID()
+      "name": "tower",              // the group name (cleanName, MAX_NAME_LEN)
+      "objectIds": ["…"],           // refs into the IndexedDB object store
+      "conditions": { /* BatchConditions verbatim — §6 of data/batchConfig.ts */ }
+    }
+  ]
+}
+```
 
-Built from UI-GUIDE primitives only. All values are **session state in
-`workbench.ts`** (not persisted), seeded from the defaults below — they describe
-"the run", not "the object":
+Plain JSON, everything serializable. Not in the file (stays IndexedDB): object PLY
+bytes, per-object `BakeConfig`, the archive registry.
 
-| Row | Primitive | Range / values | Default |
+### 4.2 Three storage layers
+
+1. **Global object library** (existing, unchanged): `objectStore` (PLY bytes +
+   names) + `bakeConfigStore` (per-object config).
+2. **`workbenches` store (new, IndexedDB)** — the archive registry + working
+   copy: one record per known workbench
+   `{ id, name, savedAt, source: "internal" | "file", fileHandle?, projectJSON }`.
+   `fileHandle` is a `FileSystemFileHandle` (structured-cloneable; MDN-confirmed
+   serializable into IndexedDB) — present only when the workbench was opened/saved
+   via the File System Access API. **Every created/opened workbench is
+   registered here**, so the archive lists "all past workbenches" with no folder
+   grant. While open, IndexedDB is the source of truth; the file is the
+   save/export/import mechanism (true file-as-truth is not possible
+   cross-browser).
+3. **Active workbench (in memory)** — `workbench.ts` holds the current project
+   state; every edit rewrites the registry record (so a reload never loses the
+   open workbench).
+
+### 4.3 Archive + New/Load/Save flows
+
+- **Workbench archive button** (Panel 1 header) → a slide-out panel (gallery
+  hover-panel pattern) listing the `workbenches` records: name, `g groups ·
+  o objects`, saved date, source chip. Row actions: **Load** (activate),
+  **Save** (write the `.wcc` file), **Delete** (confirm; removes the registry
+  record — the global objects are untouched).
+- **New workbench** — `[＋]` in the header: `{ name: "", groups: [] }`; the first
+  group added names it (§2 rule). If a workbench is already open with unsaved
+  edits, the current one is auto-registered (it always is) and switching is
+  lossless.
+- **Load** (from registry) — swap the active workbench. **Open file** —
+  `showOpenFilePicker({ types: [{ description: "Workbench", accept:
+  { "application/json": [".wcc"] } }] })` → parse → `validateProject` (§9) →
+  sanitize stale `objectIds` (objects deleted since) → register (source
+  `"file"`, store the handle) → activate. Re-opening a file whose (sanitized)
+  content already matches an existing file-sourced record refreshes THAT record
+  (no duplicate archive row). Fallback (non-Chromium):
+  `<input type="file" accept=".wcc,.json,application/json">`.
+- **Save** — `showSaveFilePicker` first time (stores the returned handle on the
+  record); afterwards reuse the handle: `queryPermission({ mode: "readwrite" })`
+  → if `"prompt"`, `requestPermission()` **inside the button's click gesture**
+  (MDN: the grant lapses on reload) → `createWritable()` → write → close.
+  Fallback: JSON `Blob` + `<a download="name.wcc">`. File name = workbench name
+  (the ANSYS rule: file name IS the project name).
+- **Naming rule (pure)**: `workbenchName(groups)` = the first group's name, or
+  `""` when there are no groups (the header shows the editable name input; on
+  save an empty name falls back to `Workbench-<date>`). Renaming group 1 updates
+  the workbench name live; it never propagates *from* the workbench name into
+  other groups.
+
+## 5. Panel 1 — Workbench (group tree + object rows)
+
+- **Header row**: the workbench name (`.gallery-rename-input` skin, `MAX_NAME_LEN`)
+  + `[⊞ Workbench archive]` + `[＋ New]` action buttons (`.reset-view`).
+- **Group block** (one per group, ANSYS schematic-style titled block):
+  - **Title bar**: `Group: <name>` (inline-rename on double-click, same pattern as
+    object rows) + object count + `✕` delete-group (confirm; removes the
+    group — objects stay in the library). The **active** group's block gets the
+    accent border (the "selected system" look); clicking the title activates it.
+  - **Object rows** — the W2 rows, now inside the block:
+    - thumbnail (`renderObjectThumb`, flip-only, gallery pattern);
+    - name — inline rename (Enter/blur commit via `cleanName`, Escape revert);
+    - `⚙` per-object config block (lazy-built on first open): **Ground face
+      (flip)** — Flip X/Y/Z + Reset, **Scale** slider (0.001–1000×), **Ground**
+      `.tgl` + **Height** slider (ground off → Height disabled, `seatHeight`
+      "no ground → no elevation"), size readout (`fmtM`). Saves through
+      `bakeConfigStore.save` ("Saved." status line).
+    - `✕` delete (confirm; cascades the `bakeConfigStore` record **and** removes
+      the id from every group that references it).
+  - **Add objects**: a group-name field (prefilled with the group's base name) +
+    multi-file `.ply` picker (`.upload-file` skin). Naming on upload =
+    `groupNames(base, n, nextGroupStart(…))` (§7) — the single-no-suffix rule
+    holds per drop. Each file is validated by `parseBuildingPly` (bad → rejected
+    inline); stored via `objectStore.add`; appended to **this group's**
+    `objectIds`.
+- **`＋ group`** — adds an empty group (`Group N`), immediately active; dropping
+  objects into it names it.
+- **Empty states**: no workbench open → hint line + `[＋ New]` pulse; workbench
+  with no groups → "Add a group to start".
+- No 3D preview in Panel 1 (thumbnails are the preview; the Workbench is a batch
+  console, not a CAD window).
+
+## 6. Panel 2 — Conditions (the active group's)
+
+The §2026-11-02 control table, unchanged in shape; the state now **belongs to the
+active group's `conditions`** (persisted with the workbench), not the session:
+
+| Row | Primitive | Range / values | Default (new group) |
 |---|---|---|---|
 | `Speed` | slider + typeable box | 1–30 m/s, step 0.5 | 10 |
 | `θ` (polar from up) | slider + box | 0–180°, step 1 | 90 (= horizontal) |
@@ -104,184 +189,193 @@ Built from UI-GUIDE primitives only. All values are **session state in
 | `Model` | `.seg` k-ω SST / k-ε | `TurbulenceModel` | k-ω SST |
 | `Iterations` | slider + box | 100–3000, step 100 | 500 |
 
-- **Sweep rows** (Start/End/Step) are hidden (`display: none`) while Sweep is off
-  — the `sync*()` show/hide pattern (UI-GUIDE §4).
-- **θ/φ display, az/el data**: θ is the display frame; the stored/queued value is
-  elevation = `thetaDeg(θ)` (`data/cases.ts`, UI-GUIDE §5). The sweep is over
-  **φ (azimuth) only** — θ and speed stay fixed for the whole batch.
-- **Domain is a preset, not the six offsets**: the preset is shared state; per-job
-  domain clearances are derived at job-build time per object via
-  `presetOffsets(objectScaledMaxDim, preset, ground)` (`data/bakeConfig.ts`), so
-  each object's domain is sized off *its own* scaled max dim. The six custom
-  offset sliders are out of scope for the batch (§13).
-- **Live count readout** under the panel header: `n objects × m angles = J jobs`,
-  where `m = anglesFor(sweep, basePhi).length` — recomputed on every relevant
-  change (object add/remove, sweep controls, φ).
+- **Sweep rows** hidden while Sweep is off (the `sync*()` show/hide pattern).
+- **θ/φ display, az/el data**: θ is the display frame; the job carries
+  elevation = `thetaDeg(θ)`. The sweep is over **φ only** — θ and speed are fixed
+  for the whole group run.
+- **Domain is a preset**: per-job clearances are derived at job-build time per
+  object via `presetOffsets(objectScaledMaxDim, preset, ground)` — each object's
+  domain is sized off *its own* scaled max dim. (The six custom offset sliders
+  are out of scope — §14.)
+- **Live count readout** under the header: `n objects × m angles = J jobs` for
+  the **active group**, `m = anglesFor(sweep, basePhi).length`.
+- Switching the active group re-points the controls at that group's `conditions`
+  (no cross-group bleed; unsaved edits commit to the group you were on).
+- No active group → the panel shows a hint and the controls are inert.
 
-## 6. Naming rules (pure — `data/batchConfig.ts`)
+## 7. Naming rules (pure — `data/batchConfig.ts`)
 
 ```ts
-groupNames(base: string, n: number): string[]
+groupNames(base: string, n: number, start?: number): string[]
+nextGroupStart(existing: string[], base: string): number  // 1 + highest existing `base-k`
+baseOf(name: string): string                              // the `base` in `base-1…base-N` (add-objects prefill)
 ```
 
-- `base` is always run through `cleanName` first (empty → the caller keeps the
-  previous base / falls back to `defaultName`).
-- **`n === 1` → `[base]`** — a single object keeps the plain name, no `-1`.
-- `n > 1` → `[`${base}-1`, …, `${base}-${n}`]`, with `base` **truncated** so the
-  longest entry fits `MAX_NAME_LEN` (60): `base.slice(0, 60 − len(`-${n}`))`.
-- Numbering is per-drop, not global: a second drop of 2 files named `tower` after
-  `tower-1/2/3` exist produces `tower-4`, `tower-5` (collision-safe: the group
-  start index is the next unused `tower-k`). Renaming a row freely is allowed —
-  names are labels, never identity (jobs carry `objectId`).
+- The caller runs `base` through `cleanName` first (empty → falls back to
+  `defaultName` / `Group N`); `groupNames` itself guards an empty base with a
+  plain `"Object"` so it can never return an empty name.
+- **`n === 1` → `[base]`** — single object keeps the plain name, no `-1`.
+- `n > 1` → `[`${base}-1` … `${base}-${n}`]`, `base` truncated so the longest
+  entry fits `MAX_NAME_LEN` (60).
+- `start` (default 1) continues an existing group — a second drop of 2 named
+  `tower` after `tower-1/2/3` → `tower-4/5`. Numbering is per base name across
+  the whole object library (collision-safe); names are labels, never identity
+  (jobs carry `objectId`).
 
-## 7. Sweep semantics (pure — `data/batchConfig.ts`)
+## 8. Sweep semantics (pure — `data/batchConfig.ts`, unchanged)
 
 ```ts
-sweepAngles(s: { startDeg: number; endDeg: number; stepDeg: number }): number[]
-anglesFor(sweep: SweepConfig, basePhi: number): number[]   // off → [basePhi]
+sweepAngles(s: SweepConfig): number[]                        // `enabled` ignored — anglesFor is the entry point
+anglesFor(sweep: SweepConfig, basePhi: number): number[]     // off → [basePhi]
 ```
 
-- **Inclusive range, stepped**: from `startDeg`, add `stepDeg` while `≤ endDeg`,
-  each value normalized to `[0, 360)` (`mod 360`).
-- **360 wraps to 0**: `End = 360` means "full circle back to 0°" — the value 360
-  itself never appears; `0–360 step 45` → `[0,45,…,315]` (8 values, no duplicate 0).
-- **De-duplicated + sorted ascending** after normalization, so a backwards or
-  wrapped range (e.g. `315–45 step 45`) still yields a sane, unique angle list.
-- `stepDeg < 1` is clamped to 1 by the controls; the pure function also guards
-  (`step = Math.max(1, …)`) so it can't loop forever.
-- Sweep **off** → `anglesFor` returns `[basePhi]` — the batch still runs, one
-  angle per object.
+- Inclusive range, stepped; each value normalized to `[0, 360)`.
+- `End = 360` wraps to 0 (`0–360 step 45` → 8 values, no duplicate 0).
+- De-duplicated + sorted ascending (a wrapped range `315–45 step 45` →
+  `[0, 45, 315]`; a wrapped range always continues increasing past 360 —
+  `45–315` is the full 8-step circle).
+- `stepDeg < 1` clamped to 1 (control + pure-function guard); non-integer
+  steps are rounded.
+- Sweep **off** → `[basePhi]` — the group still runs, one angle per object.
 
-## 8. Job model & client queue
+## 9. Workbench model (pure — `data/workbenchModel.ts`, new)
 
 ```ts
-// data/batchConfig.ts (pure)
+interface Group { id: string; name: string; objectIds: string[]; conditions: BatchConditions; }
+interface WorkbenchProject { version: 1; name: string; groups: Group[]; }
+
+defaultConditions(): BatchConditions                     // the §6 defaults
+newGroup(name, id): Group / newWorkbench(): WorkbenchProject
+workbenchName(groups: Group[]): string                   // first group's name | ""
+renameGroup(p, groupId, name): WorkbenchProject          // + renames p.name when it's group 1
+addGroup(p, group): WorkbenchProject / removeGroup(p, groupId): WorkbenchProject
+addObjectsToGroup(p, groupId, ids): WorkbenchProject     // de-dups ids
+removeObjectEverywhere(p, objectId): WorkbenchProject    // stale-id cleanup on object delete
+sanitizeProject(p, existingIds): WorkbenchProject        // drop unknown objectIds
+setConditions(p, groupId, conditions): WorkbenchProject  // W3's Panel-2 setter
+validateProject(json: unknown): WorkbenchProject | null  // shape + version + §6 control ranges
+projectToJSON(p): string / projectFromJSON(s): WorkbenchProject | null
+```
+
+All pure, node-tested. The scene layer (`workbench.ts`) treats the project as
+immutable state replaced on every edit; the registry rewrite (§4.2 layer 2)
+happens on each replacement.
+
+## 10. Job model & client queue (pure — unchanged seams, group-scoped)
+
+```ts
+// data/batchConfig.ts
 interface JobSpec { objectId: string; objectName: string; phiDeg: number; }
-batchJobs(objects: { id: string; name: string }[], angles: number[]): JobSpec[]
-//  objects OUTER, angles INNER: tower-1 runs its whole sweep before tower-2.
-jobPayload(spec, object, bakeConfig, conditions): object
-//  the POST /api/jobs body for one job. Today: the mock's shape ({ iters, … });
-//  later: the real multipart body's fields (PHASE-3B-DESIGN §8) — geometry
-//  (ply + flip + scale), per-object domain (presetOffsets), shared wind
-//  (speed, θ→el, φ from spec.phiDeg), mesh/solver. The frontend queue never
-//  changes across that swap, same as the single-job Solve path.
+batchJobs(objects: { id; name }[], angles: number[]): JobSpec[]   // objects outer, angles inner
+jobPayload(spec, bake, conditions): JobPayload                    // the POST /api/jobs body
 
-// ui/workbenchQueue.ts (pure — the client queue reducer)
-interface QueueState {
-  pending: JobSpec[];                 // not yet POSTed
-  activeJobId: string | null;         // the one job the server is running
-  activeSpec: JobSpec | null;
-  results: Map<string, SolveUiState>; // per jobId, via solve/uiState.ts
-}
-enqueue(state, specs): QueueState
-bindJob(state, spec, jobId): QueueState        // after POST returns { jobId }
-applyEvent(state, jobId, ev): QueueState       // per-job applySolveEvent
-advance(state): QueueState                     // active job terminal → next pending
-isActiveTerminal(state): boolean
-batchSummary(state): { done: number; failed: number; running: boolean }
+// ui/workbenchQueue.ts (pure reducer)
+interface QueueState { pending: JobSpec[]; activeJobId: string | null; activeSpec: JobSpec | null;
+                       results: Map<string, SolveUiState>; }
+enqueue(state, specs) · bindJob(state, spec, jobId) · applyEvent(state, jobId, ev)
+advance(state) · isActiveTerminal(state)
+batchSummary(state): { done; failed; running }
 ```
 
-**Execution loop (scene, `workbench.ts`)**: Run → `enqueue(batchJobs(…))` →
-`advance` → `POST /api/jobs` (`jobPayload`) → on `{ jobId }` `bindJob` + open
-`GET /api/jobs/:id/events` → each SSE frame goes through `applyEvent`; on
-`done`/`failed` the loop calls `advance` and POSTs the next pending job. A
-**failed job does not stop the batch** — its row goes to the failed state and the
-queue continues. Run is disabled while the queue is active; re-Run after
-completion rebuilds the queue from the current panel state. The server-side
-409 (one active job) is never hit because the client serializes.
+**Execution loop (scene, `workbench.ts`)** runs **the active group's** batch:
+Run → `enqueue(batchJobs(activeGroupObjects, anglesFor(conditions)))` → POST
+`jobPayload` one at a time → `bindJob` → `GET /api/jobs/:id/events` →
+`applyEvent` per frame → on `done`/`failed`, `advance` + POST the next. A
+**failed job does not stop the batch**. Run is disabled while the queue is
+active or the group has 0 jobs. If the user switches active group while a run is
+active, the run keeps streaming (it's tied to the group that launched it) but the
+Solve panel shows the *launching* group's rows with a "running in Group X" note;
+a new Run is blocked until it finishes. The server-side 409 is never hit because
+the client serializes. The mock and the real runner are swapped behind the same
+per-`jobId` SSE — the queue never changes.
 
-## 9. Panel 3 — Solve
+## 11. Panel 3 — Solve (the active group's run)
 
-- **Count row** (same formula as Panel 2's readout, restated here next to Run).
+- **Count row** next to Run (same formula as Panel 2).
 - **`Run batch`** — `.reset-view` action button; disabled when `J = 0` or while
-  the queue is active.
-- **Job rows** — one per job in queue order: `objectName · φ X°` + a status
-  chip (`queued` dim / `running` accent / `done` ✓ + Cd value / `failed` danger
-  + one-line error) + a slim progress bar (iteration fraction, driven by the
-  job's `SolveUiState.iter/iters`). The `failed` color is the shared `#e66767`,
-  always paired with text (never color-alone — UI-GUIDE §6).
-- **Row click** expands the row and mounts the full convergence block for that
-  job — `mountSolveProgress` (`ui/solveProgress.ts`) pointed at the job's SSE
-  (the exact same component the old Setup Solve button used, now per-row). One
-  row expanded at a time.
-- **Batch end status line**: "Batch complete — 12 done" / "Batch complete —
-  11 done, 1 failed" (honest counts, no "success" wording).
+  a run is active.
+- **Job rows** in queue order: `objectName · φ X°` + status chip (`queued` dim /
+  `running` accent / `done` ✓ + Cd / `failed` `#e66767` + one-line error, always
+  paired with text) + slim progress bar (iteration fraction from the job's
+  `SolveUiState.iter/iters`).
+- **Row click** expands that row's full convergence block — `mountSolveProgress`
+  (`ui/solveProgress.ts`) pointed at the job's SSE; one row expanded at a time.
+- **Batch end status line**: "Batch complete — 12 done" / "… 11 done, 1 failed"
+  (honest counts).
 
-## 10. Routing & top bar
+## 12. Routing & top bar
 
 - `ui/pages.ts`: `PAGES = ["gallery", "workbench", "viewer"]`;
-  `simulate-object` → `"workbench"`, `after-upload` → `"workbench"` (a drop
-  lands you back in Panel 1, not on a page bounce); `view-object` unchanged.
-  `topbarVisibility` shape unchanged (the Viewer's case/object/metrics mapping is
-  untouched).
-- `ui/nav.ts`: the seg becomes **Gallery / Workbench / Viewer**.
-- Viewer object-mode **Simulate** routes to the Workbench with that object
-  pre-highlighted (Panel 1 row selected, ⚙ state visible) — the same
-  `select(objectId)` contract the old Setup handle had.
+  `simulate-object` → `"workbench"`, `after-upload` → `"workbench"`;
+  `topbarVisibility` shape unchanged.
+- `ui/nav.ts`: seg = **Gallery / Workbench / Viewer**.
+- Viewer object-mode **Simulate** → Workbench, activating the group containing
+  that object (first one if in several) with its row highlighted + ⚙ open —
+  `select(objectId)` on the workbench handle. When the object lives in an
+  ARCHIVED (non-active) workbench, that workbench is loaded first; when it is
+  in no group, a status line says so (never a silent no-op).
 
-## 11. Files
+## 13. Files
 
 | File | Change |
 |---|---|
-| `app/src/data/batchConfig.ts` | **new** (P) — §6/§7/§8 pure seams |
-| `app/src/ui/workbenchQueue.ts` | **new** (P) — §8 queue reducer |
-| `app/src/ui/workbench.ts` | **new** (S) — the three panels + execution loop |
-| `app/src/ui/pages.ts` | changed (P) — §10 |
-| `app/src/ui/nav.ts` | changed (S) — labels |
-| `app/src/main.ts` | changed (S) — 4→3 page routing; Simulate → Workbench pre-select |
-| `app/index.html` | changed — `#page-workbench`; remove `#page-upload`/`#page-setup` + CSS; new `.wb-*` styles (tokens: panel `#1a2027`, border `#3d4f61`, accent `#2a9df4`, danger `#e66767`) |
-| `app/tests/batchConfig.test.ts`, `workbenchQueue.test.ts` | **new** (node) |
-| `app/tests/pages.test.ts` | changed |
-| `app/src/ui/upload.ts`, `app/src/ui/setup.ts` | **removed** (W5, after the control builders are ported into `workbench.ts`) |
-| `server/*` | **unchanged** — one-active-job store + SSE already fit the client-serialized queue |
-| `.claude/CODEMAP.md`, `.claude/UI-GUIDE.md` | updated (W5) — new modules; register `.wb-panel` / `.wb-arrow` / job-row shapes |
+| `app/src/data/batchConfig.ts` | **new** (P) — §7/§8/§10 seams (done) |
+| `app/src/data/workbenchModel.ts` | **new** (P) — §9 project/group model |
+| `app/src/data/workbenchStore.ts` | **new** (S, IndexedDB) — §4.2 archive registry |
+| `app/src/ui/workbenchQueue.ts` | **new** (P) — §10 queue reducer |
+| `app/src/ui/workbench.ts` | **new** (S) — panels + group tree + archive + execution loop |
+| `app/src/ui/pages.ts` / `ui/nav.ts` | changed (P/S) — §12 (done) |
+| `app/src/main.ts` | changed (S) — 3-page routing; Simulate → group pre-select |
+| `app/index.html` | changed — `#page-workbench`; `.wb-*` container styles (tokens: bg `#101418`, panel `#1a2027`, border-soft `#22303c`, accent `#2a9df4`, danger `#e66767`); W5 removes `#page-upload`/`#page-setup` |
+| `app/tests/batchConfig.test.ts` (done), `workbenchModel.test.ts`, `workbenchQueue.test.ts` | **new** (node) |
+| `app/src/ui/upload.ts`, `app/src/ui/setup.ts` | **removed** (W5) |
+| `server/*` | **unchanged** |
+| `.claude/CODEMAP.md`, `.claude/UI-GUIDE.md` | updated (W5) — new modules; register `.wb-*` shapes |
 
-## 12. UI conventions
+## 14. Out of scope
 
-New **containers** (not controls): `.wb-panel` (big rectangle — panel bg, 1px
-`border-soft` border, small-caps numbered header `1 · OBJECTS`), `.wb-arrow`
-(the `→` connector, dimmed accent). Everything *inside* the panels is an existing
-UI-GUIDE §3 primitive — no new control shapes. All new blocks are registered in
-`UI-GUIDE.md` §1/§3 when they land (W5). Wind is always shown in θ/φ (§5 of the
-guide); the data layer keeps az/el.
-
-## 13. Out of scope
-
-- Six custom domain offsets per object in a batch (preset only; custom offsets
-  remain a per-object `BakeConfig` field the batch doesn't expose).
-- Parallel server-side jobs (server stays one-at-a-time; the queue is client-side).
-- Sweeping θ or speed (φ only); batch history persistence; per-job result
-  landing in the Gallery (that is the real pipeline's job — the mock has no result
-  artifacts, and its Cd readout carries the same mock-stage semantics as today's
-  single-job Solve).
-- Server API changes (incl. the real multipart payload — tracked in
+- Embedding object PLY bytes in the `.wcc` file (portability to other machines);
+  v1 references the local object library.
+- Folder-based archive (`showDirectoryPicker`) — the IndexedDB registry answers
+  "list all past workbenches" without a folder grant.
+- Editing two workbenches at once (one active in memory; the registry keeps the
+  rest).
+- Six custom domain offsets per object in a batch (preset only); parallel
+  server-side jobs; sweeping θ or speed; per-job results landing in the Gallery
+  (the real pipeline's job); server API changes (tracked in
   `PHASE-3B-DESIGN.md` §8; `jobPayload` is the seam).
 
-## 14. Stages (house loop each: tdd at the pure seam → tsc → eslint → :5174
+## 15. Stages (house loop each: tdd at the pure seam → tsc → eslint → :5174
 fact-check → `/code-review` (Standards + Spec, spec source = this doc) → commit + push)
 
 | Stage | Contents |
 |---|---|
-| **W0** | This design doc, committed alone |
-| **W1** | `pages.ts`/`nav.ts` swap to Workbench; `#page-workbench` with three empty `.wb-panel` rectangles + arrows; old pages mounted but unroutable. Pure tests for the page set |
-| **W2** | `batchConfig.ts` TDD (sweepAngles/anglesFor incl. wrap + de-dup, groupNames incl. single-no-suffix + truncation + collision-safe numbering, batchJobs ordering, jobPayload). Panel 1: multi-file picker, group name, rows (thumb/rename/delete/⚙ pop-over) |
-| **W3** | Panel 2: port the shared control set from setup.ts + the Sweep block (tgl + 3 rows, show/hide) + live `n × m = J` readout |
-| **W4** | `workbenchQueue.ts` TDD. Panel 3: sequential execution loop, compact rows, per-row expanded convergence block, failed-continues, batch-end status |
-| **W5** | Cutover: delete `upload.ts`/`setup.ts` + their CSS; Viewer Simulate → Workbench pre-select; Gallery still lists objects; CODEMAP + UI-GUIDE + parent `bussiness/CLAUDE.md` Status Log |
+| **W0** | This design doc (revised 2026-11-03), committed |
+| **W1** | `pages.ts`/`nav.ts` swap to Workbench; `#page-workbench` + three `.wb-panel` rectangles + arrows; old pages mounted but unroutable (done, fact-checked) |
+| **W2** | `workbenchModel.ts` TDD (schema, naming rule, stale-id cleanup, JSON round-trip) + `workbenchStore.ts`. Panel 1 rework: workbench header (name/archive/＋), group blocks (title/activate/rename/delete), object rows inside the active groups (thumb/rename/⚙/delete), add-objects per group, `＋ group`, archive slide-out (list/load/new/delete) |
+| **W3** | Panel 2: the §6 control set bound to the active group's `conditions` + Sweep show/hide + live `n × m = J` readout; group switch re-points the controls |
+| **W4** | `workbenchQueue.ts` TDD. Panel 3: execution loop for the active group, compact job rows, per-row expanded convergence, failed-continues, Run gating, batch-end status |
+| **W5** | Cutover: delete `upload.ts`/`setup.ts` + CSS; Viewer Simulate → group pre-select; Gallery still lists objects; save/open file flows fact-checked (fallback download/upload on the headless Chromium counts as the API path); CODEMAP + UI-GUIDE + parent `bussiness/CLAUDE.md` Status Log |
 
-## 15. Verification
+## 16. Verification
 
-- `app/`: `node ../node_modules/typescript/lib/tsc.js --noEmit`; vitest
-  (existing suites + `batchConfig` / `workbenchQueue` / `pages`); eslint.
+- `app/`: `node ../node_modules/typescript/lib/tsc.js --noEmit`; vitest (existing
+  suites + `workbenchModel` / `workbenchQueue` / `pages` / `batchConfig`); eslint.
 - **Headless :5174** (never 5173):
-  - Drop 1 file, group `solo` → row reads `solo` (no `-1`); drop 3 as `tower` →
-    `tower-1/2/3`; rename one; delete one → count drops; new upload is
-    **grounded by default** (Ground tgl active in its ⚙, Height enabled, grid on).
-  - Sweep off → `n × 1`; sweep 0–315 step 45 → `3 × 8 = 24`; sweep 315–45 →
-    de-duplicated sane list.
-  - **Run batch** → first job streams (bar + convergence on expand); the next
-    row flips queued→running only after the previous reaches done; a failed row
-    (induced via the mock) doesn't stop the rest; Run disabled while active;
-    end status line has honest counts.
-  - Viewer object-mode **Simulate** → Workbench, that object's row selected.
+  - New workbench → drop 1 file, base `solo` → group `solo`, row `solo` (no
+    `-1`); drop 3 as `tower` → `tower-1/2/3`; workbench name follows the first
+    group.
+  - Rename one row; delete one → row gone + removed from every group; ⚙ shows
+    **Ground ON by default** (tgl active, Height enabled).
+  - `＋ group` → second group; switching groups shows each group's own
+    conditions + object set (no bleed).
+  - Archive: every created workbench is listed; Load restores it after a reload
+    (registry persistence); Save produces a downloadable `.wcc` (valid JSON,
+    `version: 1`); Open-file round-trips a saved workbench.
+  - Sweep off → `n × 1`; sweep 0–315 step 45 → `3 × 8 = 24`.
+  - **Run batch** → first job streams (bar + convergence on expand); next row
+    flips queued→running only after the previous reaches done; a failed row
+    doesn't stop the rest; Run disabled while active; honest end counts.
+  - Viewer object-mode **Simulate** → Workbench, that object's group active +
+    row selected.
   - No console errors; Gallery lists all objects.
