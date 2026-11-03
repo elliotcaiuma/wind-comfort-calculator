@@ -188,6 +188,15 @@ export function parseManifest(text: string): Manifest {
   return j;
 }
 
+/** Parse a `<key>.json` sidecar text (written by convert_building_cfd.py) into a
+ *  Sidecar. The `grid` block is the one field the viewer can't render without, so
+ *  a sidecar missing it is rejected loudly rather than half-loaded. */
+export function parseSidecar(text: string): Sidecar {
+  const j = JSON.parse(text) as Sidecar;
+  if (!j.grid || !Array.isArray(j.grid.origin)) throw new Error("sidecar: missing grid");
+  return j;
+}
+
 export interface CaseSelection {
   building: string;
   facade: string;

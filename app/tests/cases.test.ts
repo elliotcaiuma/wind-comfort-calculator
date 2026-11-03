@@ -8,6 +8,7 @@ import {
   findCaseFor,
   findModeKey,
   parseManifest,
+  parseSidecar,
   thetaDeg,
   windThetaPhi,
   type CaseEntry,
@@ -48,6 +49,65 @@ describe("caseFromSidecar: without a mesh_quality block", () => {
   it("leaves mesh_quality undefined (older sidecars)", () => {
     const c = caseFromSidecar({ ...SIDECAR, mesh_quality: undefined });
     expect(c.mesh_quality).toBeUndefined();
+  });
+});
+
+describe("parseSidecar + caseFromSidecar (a solved uploaded-geometry sidecar)", () => {
+  // A live Phase 3B result sidecar: buildingConfig = "uploaded_<uuid>", a
+  // non-zero floatHeight present only because the object floats. The uuid is
+  // hyphen-separated so `split("_")` yields exactly ["uploaded", "<uuid>"].
+  const uploaded: Record<string, unknown> = {
+    prim_path: "/World/Inference",
+    requested_outputs: ["nvdb_pressure", "nvdb_velocity", "nvdb_velocity_magnitude"],
+    app_state: {
+      "omni:rtwt:app_state:mirrors": "On",
+      "omni:rtwt:app_state:rims": "Standard",
+      "omni:rtwt:app_state:spoiler": "On",
+      "omni:rtwt:app_state:velocity": "12",
+      "omni:rtwt:app_state:windDirection": "az=45;el=0",
+      "omni:rtwt:app_state:windSpeed": "12",
+      "omni:rtwt:app_state:terrainType": "Open",
+      "omni:rtwt:app_state:buildingConfig": "uploaded_0c6f9a2e-4b1d-4a5e-8f3c-1234567890ab",
+      "omni:rtwt:app_state:floatHeight": "15",
+    },
+    created: "2026-11-03T00:00:00+00:00",
+    grid: {
+      origin: [-59.0625, -59.375, 0.78125],
+      spacing: [1.875, 1.25, 1.5625],
+      dims: [96, 96, 64],
+    },
+  };
+
+  it("parseSidecar round-trips a sidecar with a grid", () => {
+    const s = parseSidecar(JSON.stringify(uploaded));
+    expect(s.grid.dims).toEqual([96, 96, 64]);
+    expect(s.app_state["omni:rtwt:app_state:buildingConfig"]).toBe(
+      "uploaded_0c6f9a2e-4b1d-4a5e-8f3c-1234567890ab"
+    );
+  });
+
+  it("parseSidecar rejects a sidecar without a grid", () => {
+    expect(() => parseSidecar(JSON.stringify({ prim_path: "/x", app_state: {} }))).toThrow(
+      /missing grid/
+    );
+  });
+
+  it("caseFromSidecar decodes building=\"uploaded\", facade=<uuid>, floatHeight", () => {
+    const c = caseFromSidecar(parseSidecar(JSON.stringify(uploaded)));
+    expect(c.building).toBe("uploaded");
+    expect(c.facade).toBe("0c6f9a2e-4b1d-4a5e-8f3c-1234567890ab");
+    expect(c.speed).toBe(12);
+    expect(c.az).toBe(45);
+    expect(c.el).toBe(0);
+    expect(c.floatHeight).toBe(15);
+  });
+
+  it("floatHeight is absent when the object is on the ground", () => {
+    const appState = { ...(uploaded.app_state as Record<string, string>) };
+    delete appState["omni:rtwt:app_state:floatHeight"];
+    const grounded = { ...uploaded, app_state: appState };
+    const c = caseFromSidecar(parseSidecar(JSON.stringify(grounded)));
+    expect(c.floatHeight).toBeUndefined();
   });
 });
 

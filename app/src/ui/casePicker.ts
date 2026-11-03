@@ -2,8 +2,10 @@
 // load the selected case's NPZ (+ mesh via viewer/building.ts).
 
 import {
+  caseFromSidecar,
   floatSuffix,
   parseManifest,
+  parseSidecar,
   windThetaPhi,
   type CaseEntry,
   type Manifest,
@@ -34,6 +36,20 @@ export async function loadManifest(
 export async function loadCase(man: Manifest, key: string): Promise<LoadedCase> {
   const entry = man.cases.find((c) => c.key === key);
   if (!entry) throw new Error(`no case with key ${key}`);
+  const res = await fetch(`cache/${key}.npz`);
+  if (!res.ok) throw new Error(`npz: HTTP ${res.status} for ${key}`);
+  return { entry, npz: loadCaseNpz(new Uint8Array(await res.arrayBuffer())) };
+}
+
+/** Load a SOLVED case (a live Phase 3B result) by its cache key alone — there is
+ *  no manifest entry for it. The sidecar `<key>.json` (fetched, then parsed via
+ *  `caseFromSidecar`) supplies the CaseEntry (including the decoded
+ *  `buildingConfig` / `windDirection` / `floatHeight`), and `<key>.npz` the field
+ *  — the same `LoadedCase` shape `loadCase` returns. */
+export async function loadSolvedCase(key: string): Promise<LoadedCase> {
+  const sidecarRes = await fetch(`cache/${key}.json`);
+  if (!sidecarRes.ok) throw new Error(`sidecar: HTTP ${sidecarRes.status} for ${key}`);
+  const entry = caseFromSidecar(parseSidecar(await sidecarRes.text()));
   const res = await fetch(`cache/${key}.npz`);
   if (!res.ok) throw new Error(`npz: HTTP ${res.status} for ${key}`);
   return { entry, npz: loadCaseNpz(new Uint8Array(await res.arrayBuffer())) };

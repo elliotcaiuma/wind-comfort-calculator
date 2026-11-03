@@ -62,7 +62,7 @@ stage 3) is a thin view over the pure state below. See
 
 | module | role | kind |
 |---|---|---|
-| `casePicker.ts` | fetch manifest, list cases, load NPZ + mesh | S |
+| `casePicker.ts` | fetch manifest, list cases, load NPZ + mesh; `loadSolvedCase(key)` loads a live Phase 3B result by key alone (sidecar → `caseFromSidecar`, no manifest entry) | S |
 | `controls.ts` | top bar: case picker (building → facade → placement → speed → φ → θ, wind shown in spherical θ/φ) + the Display ▾ menu (largest file, ~645 lines) | S |
 | `displayConfig.ts` | which scene overlays are visible | P |
 | `flowConfig.ts` | flow mode / density / vector size + plane-region mapping | P |
