@@ -45,10 +45,19 @@ describe("topbarVisibility", () => {
     expect(topbarVisibility("viewer", "object").metrics).toBe(false);
     expect(topbarVisibility("viewer", "empty").metrics).toBe(false);
   });
+  it("a solved upload shows the object block + metrics but no case picker", () => {
+    const vis = topbarVisibility("viewer", "solved");
+    expect(vis.objectMode).toBe(true);
+    expect(vis.metrics).toBe(true);
+    expect(vis.casePicker).toBe(false);
+    // off the Viewer page the object block still hides, but the field stays loaded
+    expect(topbarVisibility("gallery", "solved").metrics).toBe(true);
+    expect(topbarVisibility("gallery", "solved").objectMode).toBe(false);
+  });
   it("the Workbench page hides the Viewer's top-bar blocks (case picker + object-mode)", () => {
     // (metrics is page-independent by design - it tracks the loaded field, and
     // its DOM element lives inside the hidden Viewer page, so it can't show here.)
-    for (const mode of ["empty", "case", "object"] as const) {
+    for (const mode of ["empty", "case", "object", "solved"] as const) {
       const vis = topbarVisibility("workbench", mode);
       expect(vis.casePicker).toBe(false);
       expect(vis.objectMode).toBe(false);

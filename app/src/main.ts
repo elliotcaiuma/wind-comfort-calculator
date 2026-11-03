@@ -5,6 +5,7 @@
 // field data.
 import * as THREE from "three";
 import { caseMode, type CaseEntry, type Manifest } from "./data/cases";
+import type { CaseNpz } from "./data/npz";
 import {
   facadeCpStats,
   freestreamPRef,
@@ -12,7 +13,7 @@ import {
   pedestrianZoneStats,
   RHO,
 } from "./data/metrics";
-import { caseLabel, loadCase, loadManifest } from "./ui/casePicker";
+import { caseLabel, loadCase, loadManifest, loadSolvedCase } from "./ui/casePicker";
 import { buildControls, type Controls } from "./ui/controls";
 import { buildPointInspector, type PointInspector } from "./ui/pointInspector";
 import { buildRoiControls, type RoiControls } from "./ui/roiControls";
@@ -46,6 +47,7 @@ import {
   scaleVertices,
   seatHeight,
   transformThreeVertices,
+  type BakeConfig,
 } from "./data/bakeConfig";
 import { objectStore } from "./data/objectStore";
 import {
@@ -577,6 +579,11 @@ async function main(): Promise<void> {
       void gallery.refresh();
       void resyncObjectMode();
     },
+    onViewResult: (objectId, key) => {
+      viewerMode = "solved";
+      showPage(targetPage({ type: "view-object" }));
+      void viewSolvedResult(objectId, key);
+    },
   });
 
   // Show/hide the three top-bar blocks for the current (page, viewerMode) pair.
@@ -693,6 +700,31 @@ async function main(): Promise<void> {
     else await loadObject(card.id);
   }
 
+  // Apply an uploaded object's saved pre-bake config (flip + scale + float) to its
+  // parsed mesh, in place: scale the mesh uniformly (raw PLY units → metres), then
+  // re-orient + re-seat it at the configured float height — the same pure path the
+  // Setup preview uses, so the Viewer shows the object as the solve bakes it. No
+  // config → the raw mesh, untransformed. Returns the (mutated) mesh + the placed
+  // (post-flip/float) bbox, which matches the solved field's FOAM coordinates.
+  function transformUploadedMesh(
+    mesh: THREE.Mesh,
+    bbox: BBox,
+    cfg: BakeConfig | undefined
+  ): { mesh: THREE.Mesh; placed: BBox } {
+    let placed: BBox = bbox;
+    if (cfg) {
+      const scaled = scaleBox(bbox, cfg.scale);
+      const seat = seatHeight(cfg.ground, cfg.floatHeight); // no ground → no elevation
+      const t = bakeTransform(scaled, cfg.flip, seat);
+      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+      const src = pos.array as Float32Array;
+      pos.array.set(transformThreeVertices(scaleVertices(src, cfg.scale), t));
+      pos.needsUpdate = true;
+      placed = placeFlipped(scaled, cfg.flip, seat);
+    }
+    return { mesh, placed };
+  }
+
   // Load an uploaded object into the Viewer: parse its PLY, clear the stale case
   // + every CFD overlay (no field exists yet — the solve is Phase 3B), then show
   // the mesh + a default wind arrow. A gen guard (shared with load) supersedes a
@@ -716,24 +748,10 @@ async function main(): Promise<void> {
     // a default +x freestream arrow (the Phase 3B solve's assumed direction).
     const cfg = await bakeConfigStore.get(id);
     if (!current()) return; // superseded
-    let placed: BBox = bbox;
-    if (cfg) {
-      // scale the mesh uniformly (raw PLY units → metres), then re-orient + seat
-      // it at the configured float height — the same pure path the Setup preview
-      // uses, so the Viewer shows the object as the solve will bake it.
-      const scaled = scaleBox(bbox, cfg.scale);
-      const seat = seatHeight(cfg.ground, cfg.floatHeight); // no ground → no elevation
-      const t = bakeTransform(scaled, cfg.flip, seat);
-      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
-      const src = pos.array as Float32Array;
-      pos.array.set(transformThreeVertices(scaleVertices(src, cfg.scale), t));
-      pos.needsUpdate = true;
-      placed = placeFlipped(scaled, cfg.flip, seat);
-      rebuildWindIndicator(cfg.windAzimuth, cfg.windElevation, bboxCenter(placed));
-    } else {
-      rebuildWindIndicator(0, 0, bboxCenter(bbox));
-    }
-    setBuilding({ mesh, bbox: placed });
+    const { mesh: placedMesh, placed } = transformUploadedMesh(mesh, bbox, cfg);
+    if (cfg) rebuildWindIndicator(cfg.windAzimuth, cfg.windElevation, bboxCenter(placed));
+    else rebuildWindIndicator(0, 0, bboxCenter(bbox));
+    setBuilding({ mesh: placedMesh, bbox: placed });
     // frame the object (the field-only legend stays hidden — clearFieldAndOverlays
     // hid it), scale the ground + clip planes to it (an upload can be mm-scale or
     // km-scale), and record the loaded field's bbox for the reset-view button.
@@ -745,21 +763,23 @@ async function main(): Promise<void> {
     setStatus(`previewing "${obj.name}" — Simulate to run a solve`);
   }
 
-  // The object-mode top-bar block: the object's name + a "Simulate" button that
-  // routes to the Workbench with this object pre-selected (the batch solve runs
-  // there — the Solve panel, streamed over the SSE contract).
-  function setObjectModeBlock(name: string): void {
+  // The object-mode top-bar block: the object's name + a button that routes to
+  // the Workbench with this object pre-selected (the batch solve runs there —
+  // the Solve panel, streamed over the SSE contract). For a mesh-only view the
+  // button is "Simulate"; for an already-solved view it's "Re-solve" (re-run the
+  // solve, e.g. under different conditions).
+  function setObjectModeBlock(name: string, solved = false): void {
     objectMode.replaceChildren();
     const label = document.createElement("span");
     label.className = "obj-viewing";
-    label.textContent = "Viewing:";
+    label.textContent = solved ? "Solved:" : "Viewing:";
     const nameEl = document.createElement("span");
     nameEl.className = "obj-name";
     nameEl.textContent = name;
     const sim = document.createElement("button");
     sim.type = "button";
     sim.className = "reset-view";
-    sim.textContent = "Simulate";
+    sim.textContent = solved ? "Re-solve" : "Simulate";
     sim.addEventListener("click", () => {
       const id = currentObjectId;
       if (!id) return;
@@ -772,20 +792,26 @@ async function main(): Promise<void> {
   // Keep the object-mode block in sync when the gallery's object set changes
   // (rename / delete) while we're viewing an object: a rename refreshes the name,
   // a delete (the object is gone) clears the Viewer back to the empty state.
+  // Applies to both the mesh-only ("object") and solved ("solved") views.
   async function resyncObjectMode(): Promise<void> {
-    if (viewerMode !== "object") return;
+    if (viewerMode !== "object" && viewerMode !== "solved") return;
     const id = currentObjectId;
     if (!id) return;
     const obj = await objectStore.get(id);
     // the viewed object / mode changed while the read was in flight — give up.
-    if (viewerMode !== "object" || currentObjectId !== id) return;
+    if (
+      (viewerMode !== "object" && viewerMode !== "solved") ||
+      currentObjectId !== id
+    )
+      return;
     if (!obj) {
       clearFieldAndOverlays();
       viewerMode = "empty";
       showPage(currentPage);
       return;
     }
-    setObjectModeBlock(obj.name); // rename → refresh (idempotent if unchanged)
+    // rename → refresh (idempotent if unchanged); a solved view keeps its label
+    setObjectModeBlock(obj.name, viewerMode === "solved");
   }
 
   // gallery + upload pages: the gallery lists baked + uploaded cards (view /
@@ -837,153 +863,202 @@ async function main(): Promise<void> {
       );
       if (!current()) return; // superseded by a newer case
       setBuilding(b);
+      renderCase(entry, npz, b, !hasFramed);
+    } catch (e) {
+      if (!current()) return; // superseded; don't report a stale failure
+      setStatus(`load failed: ${(e as Error).message}`);
+    }
+  }
 
-      const f = entry.forces;
-      // shared per-voxel coordinates (feed the metrics panel + the Cp pRef)
-      const { x, y, z } = gridCoordArrays(entry.grid);
-      const uInf = f?.U_inf_mps ?? entry.speed;
+  // Render a loaded case's full field into the Viewer — the shared body behind
+  // both `load` (a baked case) and `viewSolvedResult` (a live-solved upload). The
+  // building mesh must already be in the scene (setBuilding) and aligned to the
+  // field's FOAM coordinates. `frame` re-applies the adaptive default framing
+  // (baked cases frame once via hasFramed; a solved upload always frames, like
+  // loadObject does).
+  function renderCase(
+    entry: CaseEntry,
+    npz: CaseNpz,
+    b: BuildingMesh,
+    frame: boolean
+  ): void {
+    const f = entry.forces;
+    // shared per-voxel coordinates (feed the metrics panel + the Cp pRef)
+    const { x, y, z } = gridCoordArrays(entry.grid);
+    const uInf = f?.U_inf_mps ?? entry.speed;
 
-      const field: UniformField = {
-        origin: entry.grid.origin,
-        spacing: entry.grid.spacing,
-        dims: entry.grid.dims,
-        values: npz.velocity,
-        channels: 3,
-      };
-      slVel = field;
-      slPres = { ...field, values: npz.pressure, channels: 1 };
-      slGrid = {
-        origin: entry.grid.origin,
-        spacing: entry.grid.spacing,
-        dims: entry.grid.dims,
-      };
-      slBBox = b.bbox;
-      // the self-defined plane's offset + equation `d` measure from this centre;
-      // hand it over (with the d slider's reach + step) so the equation readouts
-      // are correct before the first draw.
-      const reach = planeReach(bboxCenter(slBBox), slGrid);
-      controls.setPlaneCenter(bboxCenter(slBBox), reach.radius, reach.step);
-      // first load only: frame the camera on the building's geometry (the
-      // adaptive default). Later loads keep the user's orbited view; the
-      // "Back to default view" button re-applies it on demand.
-      if (!hasFramed) {
-        applyDefaultView(handles.camera, handles.controls, b.bbox, handles.scene.fog);
-        handles.sizeGround(bboxMaxDim(b.bbox));
-        hasFramed = true;
-      }
-      slQ = 0.5 * RHO * uInf * uInf;
-      slVMax = entry.speed;
-      slPRef = freestreamPRef(npz.pressure, x, y, z);
+    const field: UniformField = {
+      origin: entry.grid.origin,
+      spacing: entry.grid.spacing,
+      dims: entry.grid.dims,
+      values: npz.velocity,
+      channels: 3,
+    };
+    slVel = field;
+    slPres = { ...field, values: npz.pressure, channels: 1 };
+    slGrid = {
+      origin: entry.grid.origin,
+      spacing: entry.grid.spacing,
+      dims: entry.grid.dims,
+    };
+    slBBox = b.bbox;
+    // the self-defined plane's offset + equation `d` measure from this centre;
+    // hand it over (with the d slider's reach + step) so the equation readouts
+    // are correct before the first draw.
+    const reach = planeReach(bboxCenter(slBBox), slGrid);
+    controls.setPlaneCenter(bboxCenter(slBBox), reach.radius, reach.step);
+    // frame the camera on the building's geometry (the adaptive default). A baked
+    // case frames once (hasFramed); a solved upload always frames (it may be at a
+    // wholly different scale/location than whatever was framed before).
+    if (frame) {
+      applyDefaultView(handles.camera, handles.controls, b.bbox, handles.scene.fog);
+      handles.sizeGround(bboxMaxDim(b.bbox));
+      hasFramed = true;
+    }
+    slQ = 0.5 * RHO * uInf * uInf;
+    slVMax = entry.speed;
+    slPRef = freestreamPRef(npz.pressure, x, y, z);
 
-      // point-inspection: sample the same fields. Keeps the user's chosen point
-      // across the reload, so |U| at one spot can be compared across speeds.
-      pointInspector?.setField(
-        slVel,
-        slPres,
-        slPRef,
-        slQ,
+    // point-inspection: sample the same fields. Keeps the user's chosen point
+    // across the reload, so |U| at one spot can be compared across speeds.
+    pointInspector?.setField(
+      slVel,
+      slPres,
+      slPRef,
+      slQ,
+      flowDirection(entry.az, entry.el)
+    );
+
+    // scale the flow-plane Position slider to this case's held axis, centred
+    // on the building, BEFORE the flow rebuild so the first draw sits on the
+    // right layer.
+    syncPlaneDomain(controls.flow().plane);
+
+    // rescale the ROI sliders to this case's domain extents (reset to full),
+    // BEFORE the flow rebuild so flowView reads the full-domain region. Also
+    // hand over the building bbox + wind direction so the "shrink to object"
+    // preset knows what to hug and which face is windward vs the wake.
+    if (slBBox && slGrid)
+      roiControls?.setDomain(
+        bboxCenter(slBBox),
+        slGrid,
+        slBBox,
         flowDirection(entry.az, entry.el)
       );
 
-      // scale the flow-plane Position slider to this case's held axis, centred
-      // on the building, BEFORE the flow rebuild so the first draw sits on the
-      // right layer.
-      syncPlaneDomain(controls.flow().plane);
+    // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
+    rebuildStreamlines();
+    rebuildVectors();
+    // (re)build the drag handle if the current plane is Custom (the new case's
+    // centre + ROI); a no-op that disposes it when the plane is a preset / 3D.
+    syncPlaneHandle();
 
-      // rescale the ROI sliders to this case's domain extents (reset to full),
-      // BEFORE the flow rebuild so flowView reads the full-domain region. Also
-      // hand over the building bbox + wind direction so the "shrink to object"
-      // preset knows what to hug and which face is windward vs the wake.
-      if (slBBox && slGrid)
-        roiControls?.setDomain(
-          bboxCenter(slBBox),
-          slGrid,
-          slBBox,
-          flowDirection(entry.az, entry.el)
-        );
+    // wind indicator: freestream arrow upstream + ground compass at az/el,
+    // centred on the building (bc is reused as the probe's raycast target below).
+    const bc: Vec3 = bboxCenter(b.bbox);
+    rebuildWindIndicator(entry.az, entry.el, bc);
 
-      // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
-      rebuildStreamlines();
-      rebuildVectors();
-      // (re)build the drag handle if the current plane is Custom (the new case's
-      // centre + ROI); a no-op that disposes it when the plane is a preset / 3D.
-      syncPlaneHandle();
-
-      // wind indicator: freestream arrow upstream + ground compass at az/el,
-      // centred on the building (bc is reused as the probe's raycast target below).
-      const bc: Vec3 = bboxCenter(b.bbox);
-      rebuildWindIndicator(entry.az, entry.el, bc);
-
-      // force arrows at the CofR (only for cases with a forces block)
-      if (f) {
-        if (forces) {
-          handles.scene.remove(forces);
-          disposeGroup(forces);
-        }
-        forces = buildForceArrows(f);
-        handles.scene.add(forces);
-        controls.setForcesAvailable(true);
-      } else {
-        if (forces) {
-          handles.scene.remove(forces);
-          disposeGroup(forces);
-          forces = null;
-        }
-        controls.setForcesAvailable(false);
+    // force arrows at the CofR (only for cases with a forces block)
+    if (f) {
+      if (forces) {
+        handles.scene.remove(forces);
+        disposeGroup(forces);
       }
-
-      // click-to-probe: raycast to the view plane through the building center
-      probe?.dispose();
-      probe = attachProbe({
-        canvas: handles.renderer.domElement,
-        camera: handles.camera,
-        scene: handles.scene,
-        field: slVel!,
-        target: foamToThree(bc),
-        readout: probeEl,
-        onProbe: (f) => pointInspector?.setFromFoam(f[0]!, f[1]!, f[2]!),
-      });
-
-      // apply the current display state (visibility + legend)
-      applyDisplay(controls.state());
-
-      // grouped selector: reflect the loaded case's selection (no emit)
-      controls.setCurrentCase({
-        building: entry.building,
-        facade: entry.facade,
-        speed: entry.speed,
-        az: entry.az,
-        el: entry.el,
-        mode: caseMode(entry),
-      });
-
-      // metrics panel: forces + Lawson badge + facade Cp + convergence
-      if (metricsEl) {
-        const ped = pedestrianZoneStats(npz.mag, x, y, z);
-        const bBbox: [[number, number], [number, number], [number, number]] = [
-          [b.bbox.min[0]!, b.bbox.max[0]!],
-          [b.bbox.min[1]!, b.bbox.max[1]!],
-          [b.bbox.min[2]!, b.bbox.max[2]!],
-        ];
-        const cp = facadeCpStats(npz.pressure, x, y, z, entry.grid, bBbox, uInf);
-        // renderMetricsPanel rebuilds only its .metrics-body child, so the
-        // coordinate + point-inspection blocks (appended to the aside at init)
-        // are left untouched — no re-append needed.
-        renderMetricsPanel(metricsEl, computeMetrics(entry, ped, cp));
-        // The Display menu (built detached in controls.ts) is the aside's
-        // topmost collapsible, above .metrics-body (badge + FORCES + …). Re-
-        // inserted after every render: a .metrics-body rebuild re-prepends that
-        // child, so pinning Display before it each load keeps it on top. Idempotent.
-        metricsEl.insertBefore(
-          controls.displayMenu,
-          metricsEl.querySelector(".metrics-body") ?? null
-        );
+      forces = buildForceArrows(f);
+      handles.scene.add(forces);
+      controls.setForcesAvailable(true);
+    } else {
+      if (forces) {
+        handles.scene.remove(forces);
+        disposeGroup(forces);
+        forces = null;
       }
+      controls.setForcesAvailable(false);
+    }
 
-      setStatus(
-        `${caseLabel(entry)} — ${npz.velocity.length / 3} voxels` +
-          (f ? ` — Cd ${f.Cd.toFixed(3)}` : "")
+    // click-to-probe: raycast to the view plane through the building center
+    probe?.dispose();
+    probe = attachProbe({
+      canvas: handles.renderer.domElement,
+      camera: handles.camera,
+      scene: handles.scene,
+      field: slVel!,
+      target: foamToThree(bc),
+      readout: probeEl,
+      onProbe: (f) => pointInspector?.setFromFoam(f[0]!, f[1]!, f[2]!),
+    });
+
+    // apply the current display state (visibility + legend)
+    applyDisplay(controls.state());
+
+    // grouped selector: reflect the loaded case's selection (no emit)
+    controls.setCurrentCase({
+      building: entry.building,
+      facade: entry.facade,
+      speed: entry.speed,
+      az: entry.az,
+      el: entry.el,
+      mode: caseMode(entry),
+    });
+
+    // metrics panel: forces + Lawson badge + facade Cp + convergence
+    if (metricsEl) {
+      const ped = pedestrianZoneStats(npz.mag, x, y, z);
+      const bBbox: [[number, number], [number, number], [number, number]] = [
+        [b.bbox.min[0]!, b.bbox.max[0]!],
+        [b.bbox.min[1]!, b.bbox.max[1]!],
+        [b.bbox.min[2]!, b.bbox.max[2]!],
+      ];
+      const cp = facadeCpStats(npz.pressure, x, y, z, entry.grid, bBbox, uInf);
+      // renderMetricsPanel rebuilds only its .metrics-body child, so the
+      // coordinate + point-inspection blocks (appended to the aside at init)
+      // are left untouched — no re-append needed.
+      renderMetricsPanel(metricsEl, computeMetrics(entry, ped, cp));
+      // The Display menu (built detached in controls.ts) is the aside's
+      // topmost collapsible, above .metrics-body (badge + FORCES + …). Re-
+      // inserted after every render: a .metrics-body rebuild re-prepends that
+      // child, so pinning Display before it each load keeps it on top. Idempotent.
+      metricsEl.insertBefore(
+        controls.displayMenu,
+        metricsEl.querySelector(".metrics-body") ?? null
       );
+    }
+
+    setStatus(
+      `${caseLabel(entry)} — ${npz.velocity.length / 3} voxels` +
+        (f ? ` — Cd ${f.Cd.toFixed(3)}` : "")
+    );
+  }
+
+  // Load a LIVE-SOLVED result (a Phase 3B solve's cache key) around its uploaded
+  // object: fetch the sidecar + field by key (no manifest entry), parse the
+  // object's PLY, apply its saved pre-bake transform so the mesh aligns to the
+  // field, then render the full field via renderCase. Lands the Viewer in "solved"
+  // mode (object block + metrics, no case picker).
+  async function viewSolvedResult(objectId: string, key: string): Promise<void> {
+    const myGen = ++gen;
+    const current = () => myGen === gen;
+    currentEntry = null;
+    currentObjectId = null;
+    try {
+      setStatus(`loading solved ${key} …`);
+      const { entry, npz } = await loadSolvedCase(key);
+      if (!current()) return;
+      const obj = await objectStore.get(objectId);
+      if (!current()) return;
+      if (!obj) {
+        setStatus(`object not found (${objectId})`);
+        return;
+      }
+      const { mesh, bbox } = parseBuildingPly(obj.ply);
+      const cfg = await bakeConfigStore.get(objectId);
+      if (!current()) return;
+      const { mesh: placedMesh, placed } = transformUploadedMesh(mesh, bbox, cfg);
+      currentEntry = entry;
+      setBuilding({ mesh: placedMesh, bbox: placed });
+      renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, true);
+      currentObjectId = objectId;
+      setObjectModeBlock(obj.name, true);
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);

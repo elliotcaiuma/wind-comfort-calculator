@@ -115,6 +115,8 @@ export interface WorkbenchCallbacks {
   /** The global object library changed (upload / rename / delete) — the
    *  gallery + the Viewer's object-mode block resync from this. */
   onObjectsChanged?: () => void;
+  /** "View" on a done job row — open the solved result in the Viewer. */
+  onViewResult?: (objectId: string, key: string) => void;
 }
 
 export interface WorkbenchHandle {
@@ -1055,6 +1057,17 @@ export function makeWorkbench(
       line.className = "wb-jobstatus";
       line.textContent = `done${st.cd !== null ? ` — Cd ${st.cd.toFixed(3)}` : ""}`;
       el.appendChild(line);
+      // a done job whose server handed back the cache key can be opened in the
+      // Viewer — the "View" action routes to the solved result (Stage 6).
+      if (st.key) {
+        const key = st.key;
+        const view = document.createElement("button");
+        view.type = "button";
+        view.className = "reset-view wb-jobview";
+        view.textContent = "View";
+        view.addEventListener("click", () => cbs.onViewResult?.(row.spec.objectId, key));
+        el.appendChild(view);
+      }
       if (st.points.length > 0) {
         const canvas = document.createElement("canvas");
         canvas.className = "wb-jobcanvas";
