@@ -172,6 +172,38 @@ can land *inside* the solid. Replace with a guaranteed-fluid point: the inlet fa
 mid-height, a fixed distance inside the domain (outside the bbox because the domain
 extends `factor×Lz` beyond it). Keep it simple and shape-agnostic.
 
+## 6b. Display ↔ solve contract (BakeConfig → make_case.py)
+
+The Setup page (Phase 3C) lets the visitor tune the full `BakeConfig`
+(`app/src/data/bakeConfig.ts`). The solve (`make_case.py`) and the cache key
+(`convert_building_cfd.py`) **must consume the same config** so the domain/mesh
+the viewer shows is exactly the one OpenFOAM solves — the user's explicit
+"same displayed and solved" requirement. This table is the contract; the ❌ rows
+are gaps to close in Phase 3B before a real solve.
+
+| `BakeConfig` field | solve mapping today | status |
+|---|---|---|
+| `windSpeed` | `--speed` | ✅ already mapped |
+| `windAzimuth` / `windElevation` | `--az` / `--el` | ✅ already mapped |
+| `floatHeight` (when `ground`) | `--float` | ✅ already mapped |
+| `iterations` | `--iters` | ✅ already mapped |
+| `flip` (which face is down) | — no arg; `make_case.py` assumes upright, base at z=0, `ply_to_stl` only does a `z_offset` | ❌ **gap** |
+| `scale` (user-chosen mm→m) | — §6 says "normalize to ~30 m"; the Setup page now stores the visitor's own `scale`, which must win | ❌ **gap** |
+| `ground: false` (free air) | — `domain_box` hardcodes `z = (0, Lz + m)`; there is no free-air (all-faces-open) mode | ❌ **gap** |
+| `domain` (six offsets) | — `--domain-factor` is one symmetric margin `factor × Lz` on all faces | ❌ **gap** (asymmetric + per-face offsets unsupported) |
+| `meshRefinement` coarse/medium/fine | `--build-level` + `--base-cell` (no coarse/medium/fine mapping yet) | ⚠️ partial |
+| `boundaryLayer` on/off | snappy layer config is fixed in the template | ⚠️ partial |
+| `turbulenceModel` k-ε | — template is k-ω SST only | ❌ **gap** |
+
+**Cache-key hazard** (extends §7): `app_state_for` (`convert_building_cfd.py:93`)
+keys on `windDirection`/`windSpeed`/`terrainType`/`buildingConfig`/`floatHeight`
+only. `scale`, `ground`, the six `domain` offsets, `flip`, `meshRefinement`,
+`boundaryLayer` and `turbulenceModel` are **not** in the key, so two configs that
+differ only in these would collide on one cache entry. When Phase 3B consumes the
+full `BakeConfig`, fold every key-affecting field into the key (or, per §7's open
+decision (b), treat each job as an ephemeral session-manifest entry and never
+persist solve output as a shared cache row).
+
 ## 7. Cache-key extension (no algorithm change)
 
 The key is SHA256 over `"/World/Inference"` + **sorted** app-state attrs
