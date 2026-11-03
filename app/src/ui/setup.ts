@@ -53,6 +53,7 @@ import { buildAxisGizmo, gizmoLocalPosition } from "../viewer/axisGizmo";
 import { arrowSpec } from "../viewer/windIndicator";
 import { makeNumberBox, type NumberBox } from "./editableValue";
 import { makeLabelledRow } from "./row";
+import { mountSolveProgress } from "./solveProgress";
 
 /** What the Setup page holds for the object currently being configured. */
 interface SetupState {
@@ -531,13 +532,53 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       .then(() => setStatus("Saved."))
       .catch((e) => setStatus(`save failed: ${(e as Error).message}`));
   });
-  const solveBtn = actionBtn("Solve (Phase 3B)");
-  solveBtn.addEventListener("click", () =>
-    setStatus("Solve is stubbed - the OpenFOAM solve ships in Phase 3B.")
-  );
+  const solveBtn = actionBtn("Solve");
+  solveBtn.title = "run an OpenFOAM solve (mock) and stream its convergence";
   actionsRow.append(fitBtn, saveBtn, solveBtn);
   panel.appendChild(actionsRow);
   panel.appendChild(statusEl);
+
+  // ---- Solve (Phase 3B) ---- the live block: progress bar + convergence graph
+  // + Cd + status, driven by the SSE contract. The button POSTs a job, then
+  // points the block at the returned jobId; the mock dev server (vite.config.ts)
+  // speaks the contract now, the real simpleFoam runner will later — this wiring
+  // never changes across that swap.
+  panel.appendChild(section("Solve"));
+  const solveBlockEl = document.createElement("div");
+  solveBlockEl.className = "solve-block";
+  panel.appendChild(solveBlockEl);
+  let solving = false;
+  // End a solve (converged, failed, or rejected): re-enable the button + status.
+  function endSolve(msg: string): void {
+    solving = false;
+    solveBtn.disabled = false;
+    setStatus(msg);
+  }
+  const solveHandle = mountSolveProgress(solveBlockEl, {
+    onDone: () => endSolve("Solve complete."),
+    onFailed: (err) => endSolve(`Solve failed: ${err}`),
+  });
+  solveBtn.addEventListener("click", () => {
+    if (!st || solving) return;
+    const jobIters = Math.max(1, Math.round(st.config.iterations));
+    solving = true;
+    solveBtn.disabled = true;
+    setStatus(`Solving (${jobIters} iterations)…`);
+    fetch("/api/jobs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ iters: jobIters }),
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error ?? `job rejected (HTTP ${res.status})`);
+        }
+        const { jobId } = (await res.json()) as { jobId: string };
+        solveHandle.start(jobId);
+      })
+      .catch((e) => endSolve(`Solve failed: ${(e as Error).message}`));
+  });
 
   // ---- preview (three.js) ----
   // Re-orient + re-seat the object mesh for the current flip: map every FOAM

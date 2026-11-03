@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initialSolveState, applySolveEvent } from "../src/solve/uiState";
+import { initialSolveState, applySolveEvent, isTerminalPhase } from "../src/solve/uiState";
 
 // The client reducer is the browser's "brain": it turns a stream of contract
 // events into the UI state the progress bar, convergence graph, Cd readout, and
@@ -64,5 +64,12 @@ describe("uiState.applySolveEvent (client SSE reducer)", () => {
     expect(s.phase).toBe("failed");
     expect(s.error).toBe("segfault at iter 40");
     expect(s.stage).toBe("solving");
+  });
+
+  it("isTerminalPhase: only done and failed are terminal (idle/running are not)", () => {
+    expect(isTerminalPhase("idle")).toBe(false);
+    expect(isTerminalPhase("running")).toBe(false);
+    expect(isTerminalPhase("done")).toBe(true);
+    expect(isTerminalPhase("failed")).toBe(true);
   });
 });

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   convergenceDomain,
+  decollideEndLabels,
   decadeTicks,
   iterToX,
+  maxResidual,
   plotConvergence,
   residualToY,
 } from "../src/solve/convergenceData";
@@ -58,5 +60,25 @@ describe("convergenceData (log-y chart geometry)", () => {
     expect(plot.lines.k[0]).toEqual([200, 200]); // iter 50, k=1e-4 (log midpoint)
     expect(plot.endLabels.U).toEqual({ x: 400, y: 400 });
     expect(plot.endLabels.omega).toBeNull();
+  });
+
+  it("maxResidual is the largest of a (possibly partial) set, 0 when none — the band's input", () => {
+    expect(maxResidual({})).toBe(0); // a zero-equation subset → no band yet
+    expect(maxResidual({ U: 1e-3 })).toBe(1e-3); // one reported equation
+    expect(maxResidual({ U: 1e-4, p: 1e-2, k: 1e-6 })).toBe(1e-2); // the max, not the first
+  });
+
+  it("decollideEndLabels sorts top-to-bottom and pushes apart labels that would overlap", () => {
+    const labels = {
+      U: { x: 100, y: 50 },
+      p: { x: 100, y: 55 }, // 5px below U (< default gap 11) → pushed to 50+11
+      k: { x: 100, y: 5 },
+      omega: null, // no line → dropped
+    };
+    const out = decollideEndLabels(labels);
+    expect(out.map((l) => l.eq)).toEqual(["k", "U", "p"]); // top-to-bottom
+    expect(out[0]?.y).toBe(5);
+    expect(out[1]?.y).toBe(50);
+    expect(out[2]?.y).toBe(61); // 50 + the 11px min gap
   });
 });

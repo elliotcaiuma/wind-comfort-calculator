@@ -50,8 +50,8 @@ stage 3) is a thin view over the pure state below. See
 |---|---|---|
 | `contract.ts` | the SSE event contract — event types (`start`/`stage`/`iter`/`done`/`failed`) + `frameEvent(ev)` (the wire form) + the shared `EQ_KEYS`/`EqKey`/`Residuals`/`SolvePoint` vocabulary. The single seam the mock and the real runner both sit behind. | P |
 | `mockConvergence.ts` | the deterministic stand-in for a real simpleFoam run — `mockConvergence(iters, seed)` → per-iteration residuals (log-linear decay, seeded wobble) + a settling Cd. The mock adapter's physics. | P |
-| `uiState.ts` | the client reducer — `applySolveEvent(state, ev) → SolveUiState` (`phase/iters/iter/points/stage/cd/error`); terminal states absorbing. The browser's testable "brain" over the event stream. | P |
-| `convergenceData.ts` | the log-y convergence-chart geometry — the fixed decade band, iter→x / log10(residual)→y mappings, decade ticks, per-equation pixel polylines + end-of-line label anchors. The canvas (stage 3) only strokes its output. | P |
+| `uiState.ts` | the client reducer — `applySolveEvent(state, ev) → SolveUiState` (`phase/iters/iter/points/stage/cd/error`); `isTerminalPhase` (done/failed are absorbing). The browser's testable "brain" over the event stream. | P |
+| `convergenceData.ts` | the log-y convergence-chart geometry — the fixed decade band (`convergenceDomain`/`maxResidual`), iter→x / log10(residual)→y mappings, decade ticks, per-equation pixel polylines + end-of-line label anchors (`decollideEndLabels` pushes apart labels that would overlap). The canvas (stage 3) only strokes its output. | P |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
 
@@ -67,7 +67,8 @@ stage 3) is a thin view over the pure state below. See
 | `galleryCard.ts` | unified gallery card — `cardForBuildingGroup`/`cardForObject` → one `{ id, title, kind, stats, actions, variations?, thumb? }`; a baked *object* (building+facade+placement) is ONE card whose solved cases are its `variations`, an uploaded object is view/rename/delete; `groupKey`/`variationOf`/`galleryCards` (grouping + order) + the panel cascade `speedsOf`/`azimuthsOf`/`elevationsOf`/`resolveVariation` are the tested seams | P |
 | `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); the baked card's hover slide-out panel (speed/φ/θ dropdowns → View); thin DOM over `galleryCard` + the object store | S |
 | `upload.ts` | upload page — file picker + name field; validates the PLY (`parseBuildingPly`) then `objectStore.add`; thin DOM over `objectFromUpload` + the store; naming logic node-tested in `objectModel` | S |
-| `setup.ts` | Setup page (Phase 3C) — own three.js preview (object mesh + domain box + wind arrow) + the pre-bake controls (flip / domain / wind) + Save; thin DOM over the pure `bakeConfig` + `bakeConfigStore`; its scene loop runs only while the page is visible | S |
+| `setup.ts` | Setup page (Phase 3C) — own three.js preview (object mesh + domain box + wind arrow) + the pre-bake controls (flip / domain / wind) + Save + the Solve button (POSTs a job, then points the block below at the `jobId`); thin DOM over the pure `bakeConfig` + `bakeConfigStore`; its scene loop runs only while the page is visible | S |
+| `solveProgress.ts` | the live Solve block (progress bar + per-equation log-y convergence canvas + Cd readout + status line) — `mountSolveProgress(el, cb) → { start(jobId), dispose() }`; a thin DOM/canvas view over `solve/uiState` + `solve/convergenceData`, driven by the SSE `contract` (the canvas strokes the pure output, no geometry of its own); its 4 line hues are dataviz-validated | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
 | `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Setup/Viewer control (thin DOM over `pages.ts`) | S |
 | `pages.ts` | page router's pure state — `Page` set + `targetPage(action)` | P |

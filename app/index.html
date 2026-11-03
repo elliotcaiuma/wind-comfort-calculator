@@ -519,6 +519,89 @@
         font-variant-numeric: tabular-nums;
         margin: 0.2rem 0;
       }
+      /* ---- Solve block (Phase 3B) — the live solve: progress bar, the
+         per-equation convergence canvas, a Cd stat readout, and a status line.
+         Driven by ui/solveProgress.ts over the SSE contract; all colors from
+         the tokens above (the canvas's 4 line hues live in that module). ---- */
+      .solve-block {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        margin-top: 0.15rem;
+      }
+      .solve-progress {
+        height: 6px;
+        border-radius: 3px;
+        background: #22303c;
+        overflow: hidden;
+      }
+      .solve-progress-fill {
+        height: 100%;
+        width: 0;
+        border-radius: 3px;
+        background: #2a9df4;
+        transition: width 0.15s linear;
+      }
+      .solve-progmeta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.72rem;
+        opacity: 0.75;
+        font-variant-numeric: tabular-nums;
+      }
+      .solve-progmeta-stage {
+        text-transform: capitalize;
+      }
+      .solve-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.15rem 0.6rem;
+        font-size: 0.72rem;
+      }
+      .solve-legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.28rem;
+      }
+      .solve-legend-item i {
+        width: 12px;
+        height: 3px;
+        border-radius: 2px;
+        display: inline-block;
+      }
+      .solve-canvas {
+        width: 100%;
+        height: 150px;
+        display: block;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+      }
+      .solve-cd {
+        display: flex;
+        align-items: baseline;
+        gap: 0.4rem;
+        font-size: 0.78rem;
+      }
+      .solve-cd-label {
+        opacity: 0.6;
+      }
+      .solve-cd-value {
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .solve-status {
+        font-size: 0.78rem;
+        opacity: 0.85;
+      }
+      .solve-status.fail {
+        color: #e66767;
+        opacity: 1;
+      }
+      .setup-actions .reset-view:disabled {
+        opacity: 0.45;
+        cursor: default;
+        background: transparent;
+      }
       /* the pages: only the .active one is shown. The Viewer + Setup pages are
          flex rows (viewport/preview + a panel); the Gallery + Upload pages
          scroll their own content. */

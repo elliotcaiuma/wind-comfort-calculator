@@ -32,11 +32,16 @@ export function initialSolveState(): SolveUiState {
   return { phase: "idle", iters: 0, iter: 0, stage: null, points: [], cd: null, error: null };
 }
 
+/** A solve can't leave a terminal phase — done and failed are absorbing. */
+export function isTerminalPhase(phase: SolvePhase): boolean {
+  return phase === "done" || phase === "failed";
+}
+
 /** Fold one contract event into the current state, returning a new state.
  *  Terminal states (done/failed) are absorbing — a late event is a no-op, so a
  *  slow/overlapping SSE stream can't resurrect a finished solve. */
 export function applySolveEvent(state: SolveUiState, ev: SolveEvent): SolveUiState {
-  if (state.phase === "done" || state.phase === "failed") return state;
+  if (isTerminalPhase(state.phase)) return state;
   switch (ev.name) {
     case "start":
       return { ...state, phase: "running", iters: ev.payload.iters };

@@ -279,6 +279,7 @@ the old "azimuth".
 | accent-hover | `#4db3ff` | hover border/text |
 | text | `#e6edf3` | body |
 | dark-on-accent | `#0b0f13` | text on a filled accent button |
+| danger | `#e66767` | error/failure state (the Solve block's failed status line) — the one non-accent "bad" color, always paired with a "Failed …" text label, never color-alone |
 
 - Body `system-ui`; numeric readouts use `font-variant-numeric: tabular-nums`
   so digits don't jitter. Small-caps headers: `text-transform: uppercase`,

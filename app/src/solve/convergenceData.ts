@@ -5,7 +5,7 @@
 // held for the whole solve, so you watch the lines fall rather than the axis
 // jump. No DOM, no three.js, no canvas.
 
-import { EQ_KEYS, type EqKey, type SolvePoint } from "./contract";
+import { EQ_KEYS, type EqKey, type Residuals, type SolvePoint } from "./contract";
 
 /** The fixed log10 band. Computed once at the first `iter` event. */
 export interface LogYDomain {
@@ -23,6 +23,18 @@ export function convergenceDomain(maxInitialResidual: number): LogYDomain {
   // a clean whole decade (+0), never -0 (which would leak into residualToY).
   const yMaxLog = Math.ceil(Math.log10(maxInitialResidual) + 1);
   return { yMinLog: FLOOR_LOG, yMaxLog: yMaxLog === 0 ? 0 : yMaxLog };
+}
+
+/** The largest residual in a (possibly partial) per-equation set, or 0 if none —
+ *  the "largest initial residual" that `convergenceDomain` is computed from. Pure
+ *  over the weak `Residuals` type: an iteration may report a subset of equations. */
+export function maxResidual(residuals: Residuals): number {
+  let max = 0;
+  for (const eq of EQ_KEYS) {
+    const r = residuals[eq];
+    if (r !== undefined && r > max) max = r;
+  }
+  return max;
 }
 
 /** x = iteration → px, linear across the plot width (0→iters). */
@@ -84,4 +96,33 @@ export function plotConvergence(
     }
   }
   return { lines, endLabels, ticks: decadeTicks(domain, height) };
+}
+
+/** An end-of-line label ready to stroke: which line it names, and where. */
+export interface EndLabel {
+  eq: EqKey;
+  x: number;
+  y: number;
+}
+
+/** De-collide the end-of-line labels so two lines that end at the same residual
+ *  (U and k do in the mock) don't print on top of each other: sort top-to-bottom,
+ *  then push any label closer than `minGap` down to `minGap` below the one above
+ *  it. Returns the labels in stroke order; the caller adds its own padding. */
+export function decollideEndLabels(
+  endLabels: Record<EqKey, { x: number; y: number } | null>,
+  minGap = 11,
+): EndLabel[] {
+  const items: EndLabel[] = [];
+  for (const eq of EQ_KEYS) {
+    const a = endLabels[eq];
+    if (a) items.push({ eq, x: a.x, y: a.y });
+  }
+  items.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < items.length; i++) {
+    const cur = items[i];
+    const prev = items[i - 1];
+    if (cur && prev && cur.y - prev.y < minGap) cur.y = prev.y + minGap;
+  }
+  return items;
 }
