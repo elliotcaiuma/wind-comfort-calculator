@@ -54,9 +54,9 @@ export function createScene(container: HTMLElement): SceneHandles {
   // scale (400 m grid, 25 m axes for a 50 m building) but are recreated by
   // sizeGround to follow whatever object the page loads — a fixed 400 m grid is
   // invisible under a km-scale building and swallows a mm-scale one.
-  const grid = new THREE.GridHelper(400, 40, 0x3d4f61, 0x22303c);
+  let grid = new THREE.GridHelper(400, 40, 0x3d4f61, 0x22303c);
   scene.add(grid);
-  const axes = new THREE.AxesHelper(25);
+  let axes = new THREE.AxesHelper(25);
   scene.add(axes);
 
   const sizeGround = (maxDim: number): void => {
@@ -69,8 +69,12 @@ export function createScene(container: HTMLElement): SceneHandles {
     const nextGrid = new THREE.GridHelper(m * 8, 40, 0x3d4f61, 0x22303c);
     nextGrid.visible = grid.visible;
     scene.add(nextGrid);
-    scene.add(new THREE.AxesHelper(m * 0.5));
-    handles.grid = nextGrid;
+    grid = nextGrid;
+    const nextAxes = new THREE.AxesHelper(m * 0.5);
+    nextAxes.visible = axes.visible;
+    scene.add(nextAxes);
+    axes = nextAxes;
+    handles.grid = grid;
   };
 
   scene.add(new THREE.HemisphereLight(0xbfd4e6, 0x1a2027, 0.9));

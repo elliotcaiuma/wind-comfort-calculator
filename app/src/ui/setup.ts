@@ -49,6 +49,7 @@ import {
   createScene,
   type SceneHandles,
 } from "../viewer/scene";
+import { buildAxisGizmo, gizmoLocalPosition } from "../viewer/axisGizmo";
 import { arrowSpec } from "../viewer/windIndicator";
 import { makeNumberBox, type NumberBox } from "./editableValue";
 import { makeLabelledRow } from "./row";
@@ -157,6 +158,24 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     roughness: 0.85,
     metalness: 0.05,
   });
+
+  // bottom-left XYZ triad, counter-rotated each frame to track the WORLD axes —
+  // the same gizmo as the Viewer's (see axisGizmo.ts). The Viewer pins it at a
+  // fixed depth 20 in front of the camera, but the Setup camera can sit 0.1 m
+  // (a mm-scale object) to ~100 km (a km-scale one) from the object, so a fixed
+  // 20 lands past the far plane (clipped) for small objects. Pin it just past the
+  // near plane instead (d = 2·near, always in front of the clip) and scale the
+  // triad by d/20 so its apparent size stays the Viewer's 1/20 rad; the NDC
+  // offset gizmoLocalPosition returns is depth-independent, so the corner is fixed.
+  const gizmo = buildAxisGizmo();
+  handles.camera.add(gizmo);
+  handles.scene.add(handles.camera); // required for camera-parented children
+  handles.onFrame = () => {
+    const d = Math.max(handles.camera.near * 2, 1e-6);
+    gizmo.position.copy(gizmoLocalPosition(handles.camera, -0.78, -0.78, d));
+    gizmo.quaternion.copy(handles.camera.quaternion).invert();
+    gizmo.scale.setScalar(d / 20);
+  };
 
   // Ctrl + left-drag pans (the CAD convention): OrbitControls maps left-drag to
   // ROTATE and pan to right-drag, which a trackpad / one-button mouse can't reach.
@@ -698,6 +717,9 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     height.box.input.disabled = !st.config.ground;
     domainSliders.nz.slider.disabled = st.config.ground;
     domainSliders.nz.box.input.disabled = st.config.ground;
+    // no ground plane in the solve → the preview's ground grid vanishes too
+    // ("when i choose no ground, the bottom grid should vanish").
+    handles.grid.visible = st.config.ground;
   }
 
   function loadGroundControls(): void {
