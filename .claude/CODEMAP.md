@@ -71,7 +71,7 @@ stage 3) is a thin view over the pure state below. See
 | `row.ts` | the shared `.display-row` labelled-row builder (`makeLabelledRow`) + the segmented-group builder (`makeSegGroup`) — §3d primitives, used by `controls.ts` + `workbench.ts` | S |
 | `galleryCard.ts` | unified gallery card — `cardForBuildingGroup`/`cardForObject` → one `{ id, title, kind, stats, actions, variations?, thumb? }`; a baked *object* (building+facade+placement) is ONE card whose solved cases are its `variations`, an uploaded object is view/rename/delete; `groupKey`/`variationOf`/`galleryCards` (grouping + order) + the panel cascade `speedsOf`/`azimuthsOf`/`elevationsOf`/`resolveVariation` are the tested seams | P |
 | `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); the baked card's hover slide-out panel (speed/φ/θ dropdowns → View); thin DOM over `galleryCard` + the object store | S |
-| `workbench.ts` | the Workbench page (Phase 5 redesign) — a card-based overview (Object / Conditions / Solve brief-info cards) that expands to full-screen details with a `← Back` button, under a persistent top-left header (editable name + `⊞ archive` + `＋ New`). An internal view router (`overview`/`object`/`conditions`/`solve`) over `#page-workbench`; the Conditions detail drives `preview.ts`, the Solve detail runs the batch queue + streams each job's SSE and strokes a per-row convergence canvas (`renderConvergence`). Owns the object flows (multi-file drop, rename/delete, flip/scale/ground), the archive slide-out, and the `.wcc` open/save flows. The `select(objectId)` route (Viewer Simulate) lands on the object in the Object detail | S |
+| `workbench.ts` | the Workbench page (Phase 5 redesign) — a card-based overview (Object / Conditions / Solve brief-info cards) that expands to full-screen details with a `← Back` button, under a persistent top-left header (editable name + `⊞ archive` + `＋ New`). An internal view router (`overview`/`object`/`conditions`/`solve`) over `#page-workbench`; the Conditions detail drives `preview.ts`, the Solve detail runs the batch queue + streams each job's SSE and strokes a per-row convergence canvas (`renderConvergence`). Owns the object flows (multi-file drop, rename/delete, flip/scale/ground), the archive slide-out, and the `.wcc` open/save flows. The `select(objectId)` route (Viewer Simulate) lands on the object in the Object detail. A done job row gains a **View** button (`.wb-jobview`) when `row.state.key` is present, routing to `cbs.onViewResult(objectId, key)` (main.ts's `viewSolvedResult`) | S |
 | `workbenchQueue.ts` | the client-side batch queue reducer (Phase 5 W4) — `QueueState { pending, activeJobId, activeSpec, results }` + `enqueue`/`advance`/`bindJob`/`applyEvent`/`isActiveTerminal`/`batchSummary`; the server allows ONE active job (409), so the client serializes n×m jobs; a failed job is terminal and the batch advances past it | P |
 | `preview.ts` | the Workbench Conditions detail's 3D preview (extracted from the old Setup page) — `makePreview(container) → { load, clear, resume, pause, setConditions }`, rendering the object mesh + domain box + wind arrow + axis gizmo + Ctrl-pan; thin three.js over the pure `bakeConfig` + `viewer/geometry` seams | S |
 | `solveProgress.ts` | the convergence canvas — `renderConvergence(canvas, state)` strokes one job's per-equation log-y chart (grid + polylines + end labels) over the pure `solve/convergenceData`, plus the exported `SERIES_COLOR`/`EQ_LABEL` palette; `workbench.ts`'s per-row Solve detail calls it | S |
@@ -122,14 +122,20 @@ mirror the app's `solve/` modules, and the SSE framing **byte-matches** them.
 | `lib/stage.js` | `=== step ===` marker → `meshing`/`solving` stage. |
 | `lib/tail.js` | follow a growing file (the solver log) line-by-line. |
 
-`main.ts` (~900 lines) — **the composition root**. It wires data → ui → viewer and
+`main.ts` (~1000 lines) — **the composition root**. It wires data → ui → viewer and
 applies control events to the scene, and owns the three-page routing (show/hide the
 pages + the top-bar blocks via the pure `topbarVisibility`, load a case's field,
 load an uploaded object's mesh). The Viewer's scene renders only while its page is
 visible — `showPage` pauses it otherwise via `scene.ts`'s `pause`/`resume` (the
 Workbench's own preview scene is paused/resumed by `workbench.ts` internally). The
 Viewer's object-mode **Simulate** routes to `workbench.select(id)` then shows the
-Workbench. When "which module actually applies my new setting" is unclear, the
+Workbench. Stage 6 added the solved-field path: `renderCase(entry, npz, building,
+frame)` is `load()`'s extracted render body, `transformUploadedMesh(mesh, bbox, cfg)`
+is `loadObject`'s extracted solve-transform (shared so preview + solved view can't
+drift), and `viewSolvedResult(objectId, key)` loads a live solve's field via
+`loadSolvedCase` and renders it around the transformed uploaded mesh (viewerMode
+`solved`). The Workbench's `onViewResult` callback (a done job's **View** button)
+routes here. When "which module actually applies my new setting" is unclear, the
 answer is almost always here.
 
 Tests mirror modules: `app/tests/<name>.test.ts`. `factcheck-*.test.ts` run a real

@@ -35,8 +35,10 @@ card-based view router (`overview` / `object` / `conditions` / `solve`) — see
 │  ├─ #nav          (the .seg Gallery/Workbench/Viewer page nav — ui/nav.ts)
 │  ├─ #controls     (the Viewer's case picker: building / facade / placement /
 │  │                 speed / φ / θ; shown ONLY in the Viewer's case mode)
-│  └─ #object-mode  (the object-mode block: object name + Simulate → Workbench;
-│                    shown ONLY in the Viewer's object mode — built in main.ts)
+│  └─ #object-mode  (the object-mode block — built in main.ts. Two variants:
+│                    "Viewing: <name>" + Simulate in object mode, or "Solved:
+│                    <name>" + Re-solve after a live solve; shown in the Viewer's
+│                    object OR solved mode)
 ├─ #pages  (only the .active .page is shown)
 │  ├─ #page-gallery    (the gallery card grid — baked + uploaded)
 │  ├─ #page-workbench  (the Workbench: a header + a view — overview cards /
@@ -56,9 +58,10 @@ card-based view router (`overview` / `object` / `conditions` / `solve`) — see
 
 **Top-bar block visibility** (from `topbarVisibility(page, viewerMode)`): the
 case picker `#controls` shows only in the Viewer's `case` mode, the object-mode
-block `#object-mode` only in the Viewer's `object` mode, and the `#metrics`
-aside only while a case's field is loaded (any page). Off the Viewer page the
-top-bar blocks are always hidden.
+block `#object-mode` in the Viewer's `object` or `solved` mode (a solved upload
+has no picker, so it never shows `#controls`), and the `#metrics` aside only
+while a case's field is loaded — `case` or `solved` (any page). Off the Viewer
+page the top-bar blocks are always hidden.
 
 ### The `#metrics` aside — order (top to bottom)
 

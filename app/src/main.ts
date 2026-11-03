@@ -793,17 +793,14 @@ async function main(): Promise<void> {
   // (rename / delete) while we're viewing an object: a rename refreshes the name,
   // a delete (the object is gone) clears the Viewer back to the empty state.
   // Applies to both the mesh-only ("object") and solved ("solved") views.
+  const isObjectView = (m: ViewerMode) => m === "object" || m === "solved";
   async function resyncObjectMode(): Promise<void> {
-    if (viewerMode !== "object" && viewerMode !== "solved") return;
+    if (!isObjectView(viewerMode)) return;
     const id = currentObjectId;
     if (!id) return;
     const obj = await objectStore.get(id);
     // the viewed object / mode changed while the read was in flight — give up.
-    if (
-      (viewerMode !== "object" && viewerMode !== "solved") ||
-      currentObjectId !== id
-    )
-      return;
+    if (!isObjectView(viewerMode) || currentObjectId !== id) return;
     if (!obj) {
       clearFieldAndOverlays();
       viewerMode = "empty";
@@ -864,6 +861,7 @@ async function main(): Promise<void> {
       if (!current()) return; // superseded by a newer case
       setBuilding(b);
       renderCase(entry, npz, b, !hasFramed);
+      hasFramed = true; // a baked case has been framed once; later ones keep the camera
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);
@@ -909,11 +907,12 @@ async function main(): Promise<void> {
     controls.setPlaneCenter(bboxCenter(slBBox), reach.radius, reach.step);
     // frame the camera on the building's geometry (the adaptive default). A baked
     // case frames once (hasFramed); a solved upload always frames (it may be at a
-    // wholly different scale/location than whatever was framed before).
+    // wholly different scale/location than whatever was framed before). The
+    // `hasFramed` flag itself is owned by the callers, not here — a solved upload
+    // frames without consuming the baked-case "frame once" allowance.
     if (frame) {
       applyDefaultView(handles.camera, handles.controls, b.bbox, handles.scene.fog);
       handles.sizeGround(bboxMaxDim(b.bbox));
-      hasFramed = true;
     }
     slQ = 0.5 * RHO * uInf * uInf;
     slVMax = entry.speed;
@@ -991,15 +990,20 @@ async function main(): Promise<void> {
     // apply the current display state (visibility + legend)
     applyDisplay(controls.state());
 
-    // grouped selector: reflect the loaded case's selection (no emit)
-    controls.setCurrentCase({
-      building: entry.building,
-      facade: entry.facade,
-      speed: entry.speed,
-      az: entry.az,
-      el: entry.el,
-      mode: caseMode(entry),
-    });
+    // grouped selector: reflect the loaded case's selection (no emit). A solved
+    // upload has building "uploaded" — no real picker value — and its picker is
+    // hidden in "solved" mode; skipping this keeps populate() from silently
+    // resolving "uploaded" to the first baked building and leaving stale state.
+    if (entry.building !== "uploaded") {
+      controls.setCurrentCase({
+        building: entry.building,
+        facade: entry.facade,
+        speed: entry.speed,
+        az: entry.az,
+        el: entry.el,
+        mode: caseMode(entry),
+      });
+    }
 
     // metrics panel: forces + Lawson badge + facade Cp + convergence
     if (metricsEl) {
@@ -1056,6 +1060,10 @@ async function main(): Promise<void> {
       const { mesh: placedMesh, placed } = transformUploadedMesh(mesh, bbox, cfg);
       currentEntry = entry;
       setBuilding({ mesh: placedMesh, bbox: placed });
+      // a solved upload is a fresh object at its own scale — invalidate the baked
+      // "frame once" allowance so the next baked case re-frames instead of keeping
+      // the solved object's (possibly km-scaled) camera.
+      hasFramed = false;
       renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, true);
       currentObjectId = objectId;
       setObjectModeBlock(obj.name, true);

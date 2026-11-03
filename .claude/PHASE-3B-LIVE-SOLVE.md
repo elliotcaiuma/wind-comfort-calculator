@@ -147,6 +147,15 @@ negative guard map to the floor (no `-Infinity`/`NaN`).
 
 ## 4. Stage 6 — load the solved field into the Viewer (design)
 
+> **Status: implemented** (2026-11-03, four stages S1–S4 — see the plan
+> `C:\Users\elliotcai\.claude\plans\before-moving-on-i-stateless-nygaard.md`). The
+> actual cut **deviated from the "prefer the former" note in §4.5** on one point: the
+> `done` SSE event was extended to `{ jobId, key }` (not a second result fetch), and the
+> server *stages* the solved `<key>.{npz,json}` into the Vite-served `app/public/cache/`
+> (not a per-job result route). Commits `8c5a42f` (S1) · `988eb9f` (S2) · `1e9264f`
+> (S3+S4). The `renderCase`/`transformUploadedMesh`/`viewSolvedResult` extraction in
+> `main.ts` is the §4.4 `loadField` seam under a different name.
+
 **Separate increment, not in Stage 5.** The solve writes a solved `.npz`/`.json`
 cache entry (the same format the pre-baked viewer loads), but nothing yet renders it.
 The Viewer must load an uploaded object's *freshly solved* field — streamlines, forces,
