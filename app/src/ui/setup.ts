@@ -292,6 +292,33 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     fitView(); // scale changes the object's size — reframe so it stays in view
   });
 
+  // a live readout of the object's current size (x × y × z of the placed bbox),
+  // so scaling shows the real metres rather than a bare multiplier.
+  const dimReadout = document.createElement("div");
+  dimReadout.className = "setup-dimension";
+  panel.appendChild(dimReadout);
+
+  const fmtM = (v: number): string => {
+    const a = Math.abs(v);
+    if (a === 0) return "0";
+    if (a >= 100) return v.toFixed(0);
+    if (a >= 1) return v.toFixed(2);
+    if (a >= 0.01) return v.toFixed(3);
+    return v.toPrecision(2);
+  };
+
+  function updateDims(): void {
+    if (!st) {
+      dimReadout.textContent = "";
+      return;
+    }
+    const p = placedBox(st);
+    const w = p.max[0]! - p.min[0]!;
+    const d = p.max[1]! - p.min[1]!;
+    const h = p.max[2]! - p.min[2]!;
+    dimReadout.textContent = `size ${fmtM(w)} × ${fmtM(d)} × ${fmtM(h)} m`;
+  }
+
   // ground + elevation: whether the solve includes a ground plane, and — only
   // when grounded — how high the object's bottom sits above it. Ground off → the
   // object floats in free air and the elevation is ignored ("no ground → no
@@ -562,12 +589,17 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     const c = bboxCenter(placed);
     const d = flowDirection(st.config.windAzimuth, st.config.windElevation);
     const maxDim = scaledMaxDim(st);
-    // centre → the object's own upwind face (not the domain's); the shaft spans
-    // that reach plus a ~0.6·maxDim gap upstream, so the tail clears the object
-    // and the head lands on the centre — all sized off the object.
+    // centre → the object's own upwind face (not the domain's). The arrow floats
+    // clear of the object: the head tip stops a `gap` upstream of the upwind face
+    // (never inside the mesh), and the shaft runs `len` further upstream from
+    // there — so the arrow indicates the freestream without colliding with it.
     const reach = upwindReach(placed, c, d);
+    const gap = 0.5 * maxDim;
     const len = reach + 0.6 * maxDim;
-    const { base, dir } = arrowSpec(d, c, len);
+    // arrowSpec's upstream distance is centre → tail, so `reach + gap + len`
+    // places the head tip at `reach + gap` from the centre (= `gap` clear of the
+    // upwind face) and the tail `len` beyond that.
+    const { base, dir } = arrowSpec(d, c, reach + gap + len);
     windArrow = new THREE.ArrowHelper(
       new THREE.Vector3(...foamToThree(dir)).normalize(),
       new THREE.Vector3(...foamToThree(base)),
@@ -583,12 +615,16 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // Fit the OBJECT to the view (not the domain box): the domain's preset
   // clearances grow it to 4–8× the object, so framing on it zooms way out. Frame
   // on the placed object bbox instead — the domain box + wind arrow extend past
-  // it, but the object is the thing to see. Called automatically when the scale
-  // changes (the one control that changes the object's size by orders of
-  // magnitude) and by the "Fit view" button for any other reframing.
+  // it, but the object is the thing to see. Also scales the ground grid + the
+  // clip planes/fog to the object's current size (the scale slider spans
+  // 0.001–1000×, so a fixed 400 m grid / 3000 m far plane can't cover it).
+  // Called automatically when the scale changes (the one control that changes
+  // the object's size by orders of magnitude) and by the "Fit view" button.
   function fitView(): void {
     if (!st) return;
-    applyDefaultView(handles.camera, handles.controls, placedBox(st));
+    const placed = placedBox(st);
+    applyDefaultView(handles.camera, handles.controls, placed, handles.scene.fog);
+    handles.sizeGround(scaledMaxDim(st));
   }
 
   // A flip re-grounds + re-centres the object, so all three preview pieces move.
@@ -596,6 +632,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     rebuildMesh();
     rebuildDomainBox();
     rebuildWindArrow();
+    updateDims();
   }
 
   // ---- control <-> state sync ----

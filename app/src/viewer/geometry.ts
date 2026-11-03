@@ -195,6 +195,16 @@ export function bboxCenter(bbox: BBox): Vec3 {
   ];
 }
 
+/** The largest extent of a bbox (max over the three axes) — the one size that
+ *  everything camera/clip/grid is scaled off (a single metre length). */
+export function bboxMaxDim(bbox: BBox): number {
+  return Math.max(
+    bbox.max[0]! - bbox.min[0]!,
+    bbox.max[1]! - bbox.min[1]!,
+    bbox.max[2]! - bbox.min[2]!,
+  );
+}
+
 /** The distance from `center` to the `domain` face the wind enters through: the
  *  ray from `center` along −`dir` exits the axis-aligned box at the nearest
  *  face — min over axes with `dir[a] ≠ 0` of (center[a] − face[a]) / |dir[a]|,

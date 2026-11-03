@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { DEFAULT_VIEW_DIR, defaultView } from "./cameraView";
-import type { BBox } from "./geometry";
+import { bboxMaxDim, type BBox } from "./geometry";
 
 export interface SceneHandles {
   scene: THREE.Scene;
@@ -22,6 +22,8 @@ export interface SceneHandles {
   resume: () => void;
   /** stop the per-frame render loop (idempotent - a no-op if already paused) */
   pause: () => void;
+  /** resize the ground grid + origin axes to a new object scale (metres) */
+  sizeGround: (maxDim: number) => void;
 }
 
 export function createScene(container: HTMLElement): SceneHandles {
@@ -48,10 +50,28 @@ export function createScene(container: HTMLElement): SceneHandles {
   controls.maxPolarAngle = Math.PI; // allow orbiting below the horizon (θ > 90°)
   controls.update();
 
-  // ground at three-y = 0 (foam z = 0)
+  // ground at three-y = 0 (foam z = 0). The grid + axes start at the tower's
+  // scale (400 m grid, 25 m axes for a 50 m building) but are recreated by
+  // sizeGround to follow whatever object the page loads — a fixed 400 m grid is
+  // invisible under a km-scale building and swallows a mm-scale one.
   const grid = new THREE.GridHelper(400, 40, 0x3d4f61, 0x22303c);
   scene.add(grid);
-  scene.add(new THREE.AxesHelper(25));
+  const axes = new THREE.AxesHelper(25);
+  scene.add(axes);
+
+  const sizeGround = (maxDim: number): void => {
+    const m = Math.max(maxDim, 1e-6);
+    grid.dispose();
+    scene.remove(grid);
+    axes.dispose();
+    scene.remove(axes);
+    // grid = 8× the object (the tower's 400 m / 50 m ratio), axes = 0.5× (25 m / 50 m)
+    const nextGrid = new THREE.GridHelper(m * 8, 40, 0x3d4f61, 0x22303c);
+    nextGrid.visible = grid.visible;
+    scene.add(nextGrid);
+    scene.add(new THREE.AxesHelper(m * 0.5));
+    handles.grid = nextGrid;
+  };
 
   scene.add(new THREE.HemisphereLight(0xbfd4e6, 0x1a2027, 0.9));
   const sun = new THREE.DirectionalLight(0xffffff, 1.1);
@@ -109,6 +129,7 @@ export function createScene(container: HTMLElement): SceneHandles {
     dispose,
     resume,
     pause,
+    sizeGround,
   };
 
   resume();
@@ -117,20 +138,35 @@ export function createScene(container: HTMLElement): SceneHandles {
 
 /** Move the camera to the building's default framing (see ./cameraView for the
  *  pure math). Target = the building centre; distance ∝ the building's largest
- *  dimension; a fixed 3/4 direction. Called on the first load and by the
- *  "Back to default view" button. Thin three.js layer over the pure
- *  `defaultView`. */
+ *  dimension; a fixed 3/4 direction. Also scales the clip planes (and, when
+ *  given, the fog) to the object — the defaults (near 0.1, far 3000, fog
+ *  500–1500) were tuned for the ~50 m tower, so a km-scale upload sits past the
+ *  far plane (clipped) and past the fog far (hidden), while a mm-scale one
+ *  z-fights at the near plane. Called on the first load, by "Back to default
+ *  view", and by the Setup preview's "Fit view". Thin three.js layer over the
+ *  pure `defaultView`. */
 export function applyDefaultView(
   camera: THREE.PerspectiveCamera,
   controls: OrbitControls,
   bbox: BBox,
+  fog?: THREE.Fog | THREE.FogExp2 | null,
 ): void {
   const { target, distance } = defaultView(bbox);
+  const maxDim = bboxMaxDim(bbox);
   controls.target.set(target[0]!, target[1]!, target[2]!);
   camera.position.set(
     controls.target.x + DEFAULT_VIEW_DIR[0]! * distance,
     controls.target.y + DEFAULT_VIEW_DIR[1]! * distance,
     controls.target.z + DEFAULT_VIEW_DIR[2]! * distance,
   );
+  // near = a small fraction of the object (so you can zoom in), far = plenty of
+  // headroom past the orbit distance (so nothing clips). Both track the object.
+  camera.near = Math.max(maxDim / 1000, 1e-3);
+  camera.far = Math.max(distance * 20, maxDim * 20);
+  camera.updateProjectionMatrix();
+  if (fog && "near" in fog) {
+    fog.near = distance * 2;
+    fog.far = distance * 20;
+  }
   controls.update();
 }

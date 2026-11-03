@@ -52,6 +52,7 @@ import { objectStore } from "./data/objectStore";
 import {
   axisSeedPlane,
   bboxCenter,
+  bboxMaxDim,
   entryFaceSeeds,
   foamToThree,
   flowDirection,
@@ -546,7 +547,8 @@ async function main(): Promise<void> {
     onResetView: () => {
       // "Back to default view": re-apply the geometry-driven default framing to
       // the currently-loaded building (no-op until a case is loaded).
-      if (slBBox) applyDefaultView(handles.camera, handles.controls, slBBox);
+      if (slBBox)
+        applyDefaultView(handles.camera, handles.controls, slBBox, handles.scene.fog);
     },
   });
   controls.setCases(man.cases);
@@ -730,8 +732,10 @@ async function main(): Promise<void> {
     }
     setBuilding({ mesh, bbox: placed });
     // frame the object (the field-only legend stays hidden — clearFieldAndOverlays
-    // hid it) and record the loaded field's bbox for the reset-view button.
-    applyDefaultView(handles.camera, handles.controls, placed);
+    // hid it), scale the ground + clip planes to it (an upload can be mm-scale or
+    // km-scale), and record the loaded field's bbox for the reset-view button.
+    applyDefaultView(handles.camera, handles.controls, placed, handles.scene.fog);
+    handles.sizeGround(bboxMaxDim(placed));
     slBBox = placed;
     currentObjectId = id;
     setObjectModeBlock(obj.name);
@@ -862,7 +866,8 @@ async function main(): Promise<void> {
       // adaptive default). Later loads keep the user's orbited view; the
       // "Back to default view" button re-applies it on demand.
       if (!hasFramed) {
-        applyDefaultView(handles.camera, handles.controls, b.bbox);
+        applyDefaultView(handles.camera, handles.controls, b.bbox, handles.scene.fog);
+        handles.sizeGround(bboxMaxDim(b.bbox));
         hasFramed = true;
       }
       slQ = 0.5 * RHO * uInf * uInf;

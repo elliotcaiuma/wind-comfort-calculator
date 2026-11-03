@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   axisSeedPlane,
   bboxCenter,
+  bboxMaxDim,
   entryFace,
   entryFaceSeeds,
   foamToThree,
@@ -252,6 +253,14 @@ describe("bboxCenter: the midpoint of a box's min/max", () => {
   it("handles a non-origin-centred, non-symmetric box", () => {
     const bbox: BBox = { min: [1, 2, 3], max: [9, 10, 11] };
     eq(bboxCenter(bbox), [5, 6, 7]);
+  });
+});
+
+describe("bboxMaxDim: the largest extent (the one size the camera/grid scale off)", () => {
+  it("picks the max over the three axes", () => {
+    expect(bboxMaxDim({ min: [-15, -10, 0], max: [15, 10, 50] })).toBe(50); // z
+    expect(bboxMaxDim({ min: [0, 0, 0], max: [3, 5, 4] })).toBe(5); // y
+    expect(bboxMaxDim({ min: [0, 0, 0], max: [7, 2, 1] })).toBe(7); // x
   });
 });
 
