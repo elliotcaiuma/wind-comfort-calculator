@@ -543,11 +543,14 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     handles.scene.add(domBox);
   }
 
-  // The freestream wind arrow: a big arrow whose tail sits just outside the
-  // domain's upwind face and whose head points AT the object (the flow travels
-  // toward the object). Sizes scale with the domain side, not speed — the old
-  // speed-scaled arrow was rooted at the object centre pointing outward, so its
-  // shaft sat hidden inside the object mesh and it read as "invisible".
+  // The freestream wind arrow: an arrow whose tail sits a short gap upstream of
+  // the OBJECT's upwind face and whose head points AT the object (the flow
+  // travels toward it). It scales with the OBJECT, not the domain — a
+  // domain-scaled arrow (4–8× the object via the preset clearances) towers over
+  // the building and its head dwarfs it, so the size follows the object's own
+  // max dim (and the speed is irrelevant to geometry). The tail is rooted
+  // OUTSIDE the object (upstream), never inside, so it reads as a direction not
+  // a hidden shaft — the earlier centre-rooted arrow sat inside the mesh.
   function rebuildWindArrow(): void {
     if (!st) return;
     if (windArrow) {
@@ -557,15 +560,14 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     }
     const placed = placedBox(st);
     const c = bboxCenter(placed);
-    const dom = domainBox(placed, st.config.domain, st.config.ground);
     const d = flowDirection(st.config.windAzimuth, st.config.windElevation);
     const maxDim = scaledMaxDim(st);
-    // the tail sits a little upstream of the domain's upwind face (the ray from
-    // the object centre along −dir exits there); the shaft spans that reach so
-    // the head lands on the object centre.
-    const reach = upwindReach(dom, c, d);
-    const { base, dir } = arrowSpec(d, c, reach + 0.2 * maxDim);
-    const len = reach;
+    // centre → the object's own upwind face (not the domain's); the shaft spans
+    // that reach plus a ~0.6·maxDim gap upstream, so the tail clears the object
+    // and the head lands on the centre — all sized off the object.
+    const reach = upwindReach(placed, c, d);
+    const len = reach + 0.6 * maxDim;
+    const { base, dir } = arrowSpec(d, c, len);
     windArrow = new THREE.ArrowHelper(
       new THREE.Vector3(...foamToThree(dir)).normalize(),
       new THREE.Vector3(...foamToThree(base)),
