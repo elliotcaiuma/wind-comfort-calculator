@@ -158,6 +158,19 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     metalness: 0.05,
   });
 
+  // Ctrl + left-drag pans (the CAD convention): OrbitControls maps left-drag to
+  // ROTATE and pan to right-drag, which a trackpad / one-button mouse can't reach.
+  // Holding Ctrl swaps left-drag to PAN for the duration of the key press, so the
+  // preview stays navigable on any pointer device.
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === "Control") handles.controls.mouseButtons.LEFT = THREE.MOUSE.PAN;
+  };
+  const onKeyUp = (e: KeyboardEvent): void => {
+    if (e.key === "Control") handles.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
+  };
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keyup", onKeyUp);
+
   // per-object preview objects, each recreated by the control that changes it.
   let objMesh: THREE.Mesh | null = null;
   let domBox: THREE.LineSegments | null = null;
@@ -205,6 +218,15 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // domain preset offsets and the domain/height slider ranges.
   const scaledMaxDim = (s: SetupState): number =>
     objectMaxDim(scaleBox(s.bbox, s.config.scale));
+
+  // the object's placed (baked) bbox for the current scale + flip + float — the
+  // basis for the domain box, the wind-arrow reach, and the camera framing.
+  const placedBox = (s: SetupState): BBox =>
+    placeFlipped(
+      scaleBox(s.bbox, s.config.scale),
+      s.config.flip,
+      seatHeight(s.config.ground, s.config.floatHeight)
+    );
 
   // object picker (themed select)
   const objectRow = makeLabelledRow("Object");
@@ -267,6 +289,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     if (oldPreset) st.config.domain = presetOffsets(scaledMaxDim(st), oldPreset);
     loadDomainControls(scaledMaxDim(st));
     rebuildAll();
+    fitView(); // scale changes the object's size — reframe so it stays in view
   });
 
   // ground + elevation: whether the solve includes a ground plane, and — only
@@ -433,6 +456,9 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   // mirroring the Viewer's object-mode Simulate).
   const actionsRow = document.createElement("div");
   actionsRow.className = "setup-actions";
+  const fitBtn = actionBtn("Fit view");
+  fitBtn.title = "zoom the preview to fit the object";
+  fitBtn.addEventListener("click", fitView);
   const saveBtn = actionBtn("Save");
   saveBtn.addEventListener("click", () => {
     if (!st) return;
@@ -446,7 +472,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   solveBtn.addEventListener("click", () =>
     setStatus("Solve is stubbed - the OpenFOAM solve ships in Phase 3B.")
   );
-  actionsRow.append(saveBtn, solveBtn);
+  actionsRow.append(fitBtn, saveBtn, solveBtn);
   panel.appendChild(actionsRow);
   panel.appendChild(statusEl);
 
@@ -497,12 +523,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       disposeLine(domBox);
       domBox = null;
     }
-    const placed = placeFlipped(
-      scaleBox(st.bbox, st.config.scale),
-      st.config.flip,
-      seatHeight(st.config.ground, st.config.floatHeight)
-    );
-    const dom = domainBox(placed, st.config.domain, st.config.ground);
+    const dom = domainBox(placedBox(st), st.config.domain, st.config.ground);
     const a = foamToThree(dom.min);
     const b = foamToThree(dom.max);
     const tmin = new THREE.Vector3(
@@ -534,11 +555,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       windArrow.dispose();
       windArrow = null;
     }
-    const placed = placeFlipped(
-      scaleBox(st.bbox, st.config.scale),
-      st.config.flip,
-      seatHeight(st.config.ground, st.config.floatHeight)
-    );
+    const placed = placedBox(st);
     const c = bboxCenter(placed);
     const dom = domainBox(placed, st.config.domain, st.config.ground);
     const d = flowDirection(st.config.windAzimuth, st.config.windElevation);
@@ -559,6 +576,17 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     );
     windArrow.visible = showWindArrow;
     handles.scene.add(windArrow);
+  }
+
+  // Fit the OBJECT to the view (not the domain box): the domain's preset
+  // clearances grow it to 4–8× the object, so framing on it zooms way out. Frame
+  // on the placed object bbox instead — the domain box + wind arrow extend past
+  // it, but the object is the thing to see. Called automatically when the scale
+  // changes (the one control that changes the object's size by orders of
+  // magnitude) and by the "Fit view" button for any other reframing.
+  function fitView(): void {
+    if (!st) return;
+    applyDefaultView(handles.camera, handles.controls, placedBox(st));
   }
 
   // A flip re-grounds + re-centres the object, so all three preview pieces move.
@@ -746,16 +774,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     loadSolverControls();
     syncFlipState();
     rebuildAll();
-    const placed = placeFlipped(
-      scaleBox(bbox, st.config.scale),
-      st.config.flip,
-      seatHeight(st.config.ground, st.config.floatHeight)
-    );
-    applyDefaultView(
-      handles.camera,
-      handles.controls,
-      domainBox(placed, st.config.domain, st.config.ground)
-    );
+    fitView();
     setStatus(`Configuring "${obj.name}"`);
   }
 

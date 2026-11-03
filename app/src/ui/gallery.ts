@@ -13,12 +13,7 @@ import * as THREE from "three";
 import { objectStore } from "../data/objectStore";
 import { cleanName, MAX_NAME_LEN } from "../data/objectModel";
 import { bakeConfigStore } from "../data/bakeConfigStore";
-import {
-  bakeTransform,
-  scaleBox,
-  scaleVertices,
-  transformThreeVertices,
-} from "../data/bakeConfig";
+import { bakeTransform, transformThreeVertices } from "../data/bakeConfig";
 import { thetaDeg, type CaseEntry } from "../data/cases";
 import {
   azimuthsOf,
@@ -86,14 +81,14 @@ async function thumbnailFor(card: GalleryCard): Promise<string> {
     } else {
       const bm = parseBuildingPly(src.ply);
       if (cfg) {
-        // scale the mesh uniformly (raw PLY units → metres) then re-orient by the
-        // saved flip, so the card shows the object as the solve will bake it. The
-        // float height is a pure z-translation — renderObjectThumb re-frames on the
-        // mesh bbox, so it needn't be applied.
-        const t = bakeTransform(scaleBox(bm.bbox, cfg.scale), cfg.flip);
+        // only the rotation (flip) matters for the card — not the scale. The
+        // thumbnail shows the object's orientation, and renderObjectThumb re-frames
+        // on the mesh bbox anyway, so scaling the raw PLY units would only shrink/
+        // grow the preview for no gain (and the float height is a pure z-translation
+        // that the same re-frame drops).
+        const t = bakeTransform(bm.bbox, cfg.flip);
         const pos = bm.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
-        const srcArr = pos.array as Float32Array;
-        pos.array.set(transformThreeVertices(scaleVertices(srcArr, cfg.scale), t));
+        pos.array.set(transformThreeVertices(pos.array as Float32Array, t));
         pos.needsUpdate = true;
       }
       url = renderObjectThumb(bm.mesh);
