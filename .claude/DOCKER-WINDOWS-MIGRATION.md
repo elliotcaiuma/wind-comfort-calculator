@@ -1,8 +1,18 @@
 # Docker-on-Windows Migration Plan
 
-**Date:** 2026-11-01 · **Status:** plan (not executed)
+**Date:** 2026-11-01 · **Status:** **done** (updated 2026-11-02 — the migration and
+the Phase 3B solve server both landed; see the note below)
 **Trigger:** dev machine moved from native Ubuntu (dual boot) to Windows 11; the
 OpenFOAM toolchain needs to run under Docker instead of natively.
+
+> **What actually happened (2026-11-02).** Work items A–E below are done: the
+> `Dockerfile` now builds OpenFOAM **2412** + a Node runtime (`c188c9d`); the `foam`
+> service runs `node server/server.js` (the Phase 3B solve server) with the OpenMPI
+> root env; cases live on the `foam_cases` named volume (ext4). The `scripts/foam.sh`
+> path-mangling was retired in favour of `docker compose exec foam …`. One extra
+> gotcha found at runtime (not in this plan): the host's **Windows `.venv` leaks into
+> the container** via the bind mount — `run_case.sh` now only uses it if it can
+> `import numpy`. See the `docker-foam-container` memory.
 
 ---
 
@@ -162,6 +172,7 @@ libs). So plain `python3` is sufficient.
 
 ## 6. Explicitly out of scope (for now)
 
-- `server/` (Phase-3 Node backend) — still a stub; not part of the launch.
 - GPU acceleration — bake is CPU (`simpleFoam`); no NVIDIA runtime needed.
 - Public deploy — this plan is **local dev only**.
+- The frontend hand-off (Vite proxy → `foam:3000`, drop the dev mock) — see
+  `.claude/PHASE-3B-LIVE-SOLVE.md`.

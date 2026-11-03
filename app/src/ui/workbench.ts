@@ -17,10 +17,13 @@
 // (data/workbenchModel.ts, data/batchConfig.ts, ui/workbenchQueue.ts,
 // ui/pages.ts); data/workbenchStore.ts is the IndexedDB adapter.
 import { cleanName, MAX_NAME_LEN, type UploadedObject } from "../data/objectModel";
-import { makeLabelledRow } from "./row";
+import { makeLabelledRow, makeSegGroup } from "./row";
 import { makeNumberBox } from "./editableValue";
 import {
   type BakeConfig,
+  type DomainPreset,
+  type MeshRefinement,
+  type TurbulenceModel,
   coalesceBakeConfig,
   defaultBakeConfig,
   bakeTransform,
@@ -46,13 +49,21 @@ import {
   removeObjectEverywhere,
   renameGroup,
   sanitizeProject,
+  setConditions,
 } from "../data/workbenchModel";
 import {
   projectOfRecord,
   workbenchStore,
   type WorkbenchRecord,
 } from "../data/workbenchStore";
-import { baseOf, groupNames, nextGroupStart } from "../data/batchConfig";
+import {
+  anglesFor,
+  baseOf,
+  groupNames,
+  nextGroupStart,
+  type BatchConditions,
+  type SweepConfig,
+} from "../data/batchConfig";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
 import { renderObjectThumb } from "../viewer/thumb";
 
@@ -176,6 +187,211 @@ export function makeWorkbench(
   const addGroupBtn = actionBtn("＋ group");
   addGroupBtn.addEventListener("click", addGroupFlow);
   p1.append(header, status, groupsHost, addGroupBtn);
+
+  // ---- Panel 2 skeleton: the ACTIVE group's conditions (§6) — built once,
+  //      re-pointed by syncConditions() on every render ----
+  const p2 = bodies[1]!;
+  const countLine = document.createElement("div");
+  countLine.className = "wb-count";
+  const condHint = document.createElement("p");
+  condHint.className = "wb-hint";
+  condHint.textContent = "Add a group to set conditions.";
+  const condHost = document.createElement("div");
+  condHost.className = "wb-conditions";
+  p2.append(countLine, condHint, condHost);
+
+  const speedRow = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
+  const thetaRow = sliderRow("θ", 0, 180, 1, "°", 0);
+  thetaRow.row.title = "polar angle from straight up — 90° is horizontal";
+  const phiRow = sliderRow("φ", 0, 359, 1, "°", 0);
+  const { row: sweepRow, slot: sweepSlot } = makeLabelledRow("Sweep");
+  const sweepTgl = document.createElement("button");
+  sweepTgl.type = "button";
+  sweepTgl.className = "tgl";
+  sweepTgl.textContent = "Sweep";
+  sweepSlot.appendChild(sweepTgl);
+  const startRow = sliderRow("Start", 0, 359, 1, "°", 0);
+  const endRow = sliderRow("End", 1, 360, 1, "°", 0);
+  endRow.row.title = "360 wraps to 0°";
+  const stepRow = sliderRow("Step", 1, 180, 1, "°", 0);
+  const { row: domainRow, slot: domainSlot } = makeLabelledRow("Domain");
+  const { seg: domainSeg, btns: domainBtns } = makeSegGroup<DomainPreset>(
+    [
+      ["small", "Small"],
+      ["medium", "Medium"],
+      ["large", "Large"],
+    ],
+    (v) => mutate({ domainPreset: v }, true)
+  );
+  domainSlot.appendChild(domainSeg);
+  const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
+  const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
+    [
+      ["coarse", "Coarse"],
+      ["medium", "Medium"],
+      ["fine", "Fine"],
+    ],
+    (v) => mutate({ meshRefinement: v }, true)
+  );
+  refineSlot.appendChild(refineSeg);
+  const { row: blRow, slot: blSlot } = makeLabelledRow("Boundary layer");
+  const blTgl = document.createElement("button");
+  blTgl.type = "button";
+  blTgl.className = "tgl";
+  blTgl.textContent = "Boundary layer";
+  blSlot.appendChild(blTgl);
+  const { row: modelRow, slot: modelSlot } = makeLabelledRow("Model");
+  const { seg: modelSeg, btns: modelBtns } = makeSegGroup<TurbulenceModel>(
+    [
+      ["kOmegaSST", "k-ω SST"],
+      ["kEpsilon", "k-ε"],
+    ],
+    (v) => mutate({ turbulenceModel: v }, true)
+  );
+  modelSlot.appendChild(modelSeg);
+  const iterRow = sliderRow("Iterations", 100, 3000, 100, "", 0);
+  condHost.append(
+    speedRow.row,
+    thetaRow.row,
+    phiRow.row,
+    sweepRow,
+    startRow.row,
+    endRow.row,
+    stepRow.row,
+    domainRow,
+    refineRow,
+    blRow,
+    modelRow,
+    iterRow.row
+  );
+
+  // ---- Panel 2 logic: edits land on the ACTIVE group (§6 — group switch
+  //      re-points, no cross-group bleed) ----
+  const currentGroup = (): Group | null =>
+    active?.project.groups.find((g) => g.id === activeGroupId) ?? null;
+
+  function persistThenRender(): void {
+    ensureRecord();
+    void persist().then(render);
+  }
+
+  /** Mutate the active group's conditions in memory; `persistNow` also saves
+   *  the working copy. Sliders mutate on `input` (no save per drag tick) and
+   *  persist on `change`; seg/tgl clicks persist immediately. */
+  function mutate(patch: Partial<BatchConditions>, persistNow: boolean): void {
+    const g = currentGroup();
+    if (!g) return;
+    active!.project = setConditions(active!.project, g.id, { ...g.conditions, ...patch });
+    syncCount();
+    if (persistNow) persistThenRender();
+  }
+
+  function mutateSweep(patch: Partial<SweepConfig>, persistNow: boolean): void {
+    const g = currentGroup();
+    if (!g) return;
+    active!.project = setConditions(active!.project, g.id, {
+      ...g.conditions,
+      sweep: { ...g.conditions.sweep, ...patch },
+    });
+    syncSweepRows();
+    syncCount();
+    if (persistNow) persistThenRender();
+  }
+
+  /** Bind a slider row to a condition field: `input` mutates (a drag AND a
+   *  typed-box commit — makeNumberBox dispatches the slider's `input`), and
+   *  `change` (drag end / box commit) is the one persist point. */
+  function wireSlider(
+    r: {
+      row: HTMLElement;
+      slider: HTMLInputElement;
+      box: { input: HTMLInputElement; set: (v: number) => void };
+    },
+    write: (v: number) => void
+  ): void {
+    r.slider.addEventListener("input", () => write(Number(r.slider.value)));
+    const onCommit = (): void => {
+      if (currentGroup()) persistThenRender();
+    };
+    r.slider.addEventListener("change", onCommit);
+    r.box.input.addEventListener("change", onCommit);
+  }
+  wireSlider(speedRow, (v) => mutate({ windSpeed: v }, false));
+  wireSlider(thetaRow, (v) => mutate({ windTheta: v }, false));
+  wireSlider(phiRow, (v) => mutate({ basePhi: v }, false));
+  wireSlider(startRow, (v) => mutateSweep({ startDeg: v }, false));
+  wireSlider(endRow, (v) => mutateSweep({ endDeg: v }, false));
+  wireSlider(stepRow, (v) => mutateSweep({ stepDeg: v }, false));
+  wireSlider(iterRow, (v) => mutate({ iterations: v }, false));
+  sweepTgl.addEventListener("click", () => {
+    const g = currentGroup();
+    if (!g) return;
+    mutateSweep({ enabled: !g.conditions.sweep.enabled }, true);
+  });
+  blTgl.addEventListener("click", () => {
+    const g = currentGroup();
+    if (!g) return;
+    mutate({ boundaryLayer: !g.conditions.boundaryLayer }, true);
+  });
+
+  /** The Start/End/Step rows follow the sweep toggle (hidden while off). */
+  function syncSweepRows(): void {
+    const on = currentGroup()?.conditions.sweep.enabled ?? false;
+    for (const r of [startRow.row, endRow.row, stepRow.row])
+      r.style.display = on ? "" : "none";
+  }
+
+  /** The live "n objects × m angles = J jobs" readout for the active group. */
+  function syncCount(): void {
+    const g = currentGroup();
+    if (!g) {
+      countLine.textContent = "";
+      return;
+    }
+    const n = g.objectIds.length;
+    const m = anglesFor(g.conditions.sweep, g.conditions.basePhi).length;
+    countLine.textContent =
+      `${n} object${n === 1 ? "" : "s"} × ${m} angle${m === 1 ? "" : "s"} = ` +
+      `${n * m} job${n * m === 1 ? "" : "s"}`;
+  }
+
+  /** Re-point every control at the active group (render() calls it) — a group
+   *  switch must not bleed the previous group's values into the controls, and
+   *  with no active group the block is a hint + inert controls. */
+  function syncConditions(): void {
+    const g = currentGroup();
+    condHint.textContent = g ? "" : "Add a group to set conditions.";
+    condHint.style.display = g ? "none" : "";
+    condHost
+      .querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")
+      .forEach((el) => {
+        el.disabled = g === null;
+      });
+    if (g) {
+      const c = g.conditions;
+      speedRow.slider.value = String(c.windSpeed);
+      speedRow.box.set(c.windSpeed);
+      thetaRow.slider.value = String(c.windTheta);
+      thetaRow.box.set(c.windTheta);
+      phiRow.slider.value = String(c.basePhi);
+      phiRow.box.set(c.basePhi);
+      startRow.slider.value = String(c.sweep.startDeg);
+      startRow.box.set(c.sweep.startDeg);
+      endRow.slider.value = String(c.sweep.endDeg);
+      endRow.box.set(c.sweep.endDeg);
+      stepRow.slider.value = String(c.sweep.stepDeg);
+      stepRow.box.set(c.sweep.stepDeg);
+      iterRow.slider.value = String(c.iterations);
+      iterRow.box.set(c.iterations);
+      domainBtns.forEach((b, v) => b.classList.toggle("active", v === c.domainPreset));
+      refineBtns.forEach((b, v) => b.classList.toggle("active", v === c.meshRefinement));
+      modelBtns.forEach((b, v) => b.classList.toggle("active", v === c.turbulenceModel));
+      sweepTgl.classList.toggle("active", c.sweep.enabled);
+      blTgl.classList.toggle("active", c.boundaryLayer);
+    }
+    syncSweepRows();
+    syncCount();
+  }
 
   // ---- the status line ----
   const setStatus = (msg: string): void => {
@@ -680,6 +896,7 @@ export function makeWorkbench(
   // ---- the render ----
   function render(): void {
     syncHeaderName();
+    syncConditions(); // Panel 2 re-points at the active group
     groupsHost.replaceChildren();
     const a = active;
     if (!a) {

@@ -4,15 +4,33 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this project is
 
-"Building wind comfort in your browser" — a standalone public demo: user uploads a velocity + mesh file, a Node.js backend runs it through OpenFOAM, output is converted to the RTWT NanoVDB cache format, and the web GUI shows streamlines colored by velocity with rotate/zoom, plus wind-comfort metrics.
+"Building wind comfort in your browser" — a standalone public demo. A three.js
+viewer renders OpenFOAM `simpleFoam` results (streamlines colored by velocity,
+forces, Lawson wind-comfort, Cp) from a pre-baked cache, fully client-side. Phase
+3B adds **live solve**: upload your own building (PLY), tune it on the Setup page,
+and a plain-Node server (`server/`) in the Dockerized `foam` container runs a real
+`solve` — `make_case.py` → `run_case.sh` (blockMesh → snappyHexMesh → `mpirun
+simpleFoam`) → `convert_building_cfd.py` — and streams residuals/Cd back over SSE.
 
-## Environment facts (updated 2026-09-28 — re-verify before relying on them)
+## Environment facts (updated 2026-11-02 — re-verify before relying on them)
 
-- **Primary dev environment: the machine's native Ubuntu install (dual boot).** The machine is Windows 11 Home (10.0.26200) + Ubuntu. All development — Node, Python, OpenFOAM — happens on the Ubuntu side; Windows is for IDE access. Runtime chain decided 2026-09-27/28: WSL → Docker → **native Ubuntu** (final).
-- **OpenFOAM v14 installs natively on Ubuntu** via `scripts/setup-native-ubuntu.sh` (official `dl.openfoam.org` apt repo; supports jammy/noble/plucky/questing/resolute; installs to `/opt/openfoam14`, sourced from `~/.bashrc`). OpenFOAM has no native Windows build — that's why dev lives on the Linux side. `Dockerfile` + `scripts/foam.sh` exist in-repo as a portable fallback (Windows/cloud) and are not on the critical path.
-- The repo sits on the shared **D: (NTFS)** drive — visible from both OSes; `.gitattributes` enforces LF. If Vite file-watching misbehaves on the NTFS mount on Ubuntu, work from a `~/wind-comfort-calculator` git copy and keep CFD cases in `~/wind-comfort/cases/` (ext4).
-- On the Windows side (if used): Node v24.18.0; `python3` 3.14.6 (broken `python` Store alias); `gh` CLI not installed; Docker Desktop present (its WSL data moved to `D:\docker` on 2026-09-28, C: freed from 1.8 GB → ~110 GB) but **not used by this project**.
-- Git repo: initialized on `main`, local only — **no remote yet**. First push happens on the Ubuntu side (needs `gh auth login` there). See `PHASE-0.md` → "Resume on Linux".
+- **Primary dev environment: Windows 11 + Docker Desktop (WSL2 backend).** The
+  machine was native Ubuntu (dual boot) until 2026-11-01, then moved to Windows
+  (IDE + Node native) with OpenFOAM in a Linux container — see
+  `.claude/DOCKER-WINDOWS-MIGRATION.md` and `.claude/DOCKER-COMPOSE-LAUNCH.md`.
+- **OpenFOAM runs only in the `foam` container** (image `wcc-foam:2412`, built from
+  the repo `Dockerfile` — OpenFOAM **2412**, not v14). OpenFOAM has no native
+  Windows build. The solve server + `run_case.sh` run inside it; cases live on the
+  `foam_cases` named volume (ext4), not the NTFS bind mount.
+- The repo sits on the shared **D: (NTFS)** drive; `.gitattributes` enforces LF.
+  Vite file-watching over the bind mount needs `CHOKIDAR_USEPOLLING=true` (set in
+  `docker-compose.yml`).
+- On the Windows side: Node v24.18.0; `py -3` (not `python3` — the bare `python`
+  alias is the broken Store stub); type-check with
+  `node ../node_modules/typescript/lib/tsc.js --noEmit` from `app/` (bare `npx tsc`
+  hits EPERM on the workspace symlink). See the `windows-toolchain` memory.
+- Git remote: `github.com/elliotcaiuma/wind-comfort-calculator` (branch `main`,
+  currently **private**). Every commit is pushed.
 
 ## Build sequence convention (from PLAN.md)
 
@@ -33,26 +51,34 @@ Everything physics-related is inherited from `D:\Project_Archive\digital-twins-f
   - Note: fields are stored as float32 bytes; the RTWT runtime reinterprets uint32→float32 (NanoVDB transport format). The offline/conversion path uses raw numpy float32 directly.
 - **Meshes** — `data/building_meshes/*.ply`, naming `{building}_{facade}_{setting}_{azimuth}.ply` where building ∈ `tower|lowrise|block`, facade ∈ `smooth|balconies|fins`, setting ∈ `isolated|street|plaza`, azimuth 000–315 in 45° steps (19 files currently exist; the full 81-combo grid is not generated yet).
 
-## Architecture (target, per PLAN.md)
+## Architecture (current)
 
 ```
-Web form (HTML/JS, streamline view)
-        │  velocity file + mesh file upload
-Node.js backend
-        │  drives case + post-processing
-OpenFOAM  →  sampled U/p on regular grid (CSV)
-        │
-convert (port of convert_building_cfd.py) → data/building_cache/<sha256>.npz + .json
+browser ── :5174 ──► viewer container (node:24 + Vite, three.js)   [app/]
+   │                    │  fetches staged app/public/cache/*.npz|json only (never OpenFOAM)
+   │  POST /api/jobs ──► │  (Stage 5: Vite proxies /api → foam:3000; today a dev mock speaks the same contract)
+   │                    │
+   ▼                    ▼
+foam container (wcc-foam:2412, OpenFOAM 2412 + Node)               [server/]
+   node server/server.js ── spawn run_case.sh: blockMesh → snappyHexMesh → mpirun simpleFoam
+        │  SSE: start/stage/iter/done/failed  (residuals U,p,k,ω + Cd every 50 iters)
+        ▼
+convert_building_cfd.py → data/building_cache/<sha256>.npz + .json   [scripts/]
         │
 view: streamlines colored by |U|, rotate/zoom + Lawson category / Cp readout
 ```
 
+One seam = the SSE contract (`app/src/solve/contract.ts`, byte-mirrored in
+`server/lib/contract.js`). The frontend consumes it identically from the dev mock
+or the real runner, so the solve UI never changes across the swap. `server/` is
+**plain-Node `http`** (no framework — no `npm install` in the image).
+
 ## Where is X? (code map)
 
 For "where does this module live / can I unit-test it, or must I fact-check it?"
-lookups, read **`.claude/CODEMAP.md`** — the per-file map of `app/src` split into
-**pure (node-testable seams)** vs **scene (fact-check on :5174)**, plus the change
-guide. It does not repeat the pipeline, cache-key recipe, or house loop above.
+lookups, read **`.claude/CODEMAP.md`** — the per-file map of `app/src` + `server/`
+split into **pure (node-testable seams)** vs **scene (fact-check on :5174)**, plus the
+change guide. It does not repeat the pipeline, cache-key recipe, or house loop above.
 
 ## Agent workflows (skills)
 

@@ -329,6 +329,7 @@ per-`jobId` SSE — the queue never changes.
 | `app/index.html` | changed — `#page-workbench`; `.wb-*` container styles (tokens: bg `#101418`, panel `#1a2027`, border-soft `#22303c`, accent `#2a9df4`, danger `#e66767`); W5 removes `#page-upload`/`#page-setup` |
 | `app/tests/batchConfig.test.ts` (done), `workbenchModel.test.ts`, `workbenchQueue.test.ts` | **new** (node) |
 | `app/src/ui/upload.ts`, `app/src/ui/setup.ts` | **removed** (W5) |
+| `app/vite.config.ts` (mock) | changed (W4) — job/event semantics now mirror the REAL server: the event buffer lives on the job (driver starts at POST, replay + multi-subscriber on GET /events), so the queue's stream and an expanded row's stream can share a job without killing it, and finished jobs stay replayable |
 | `server/*` | **unchanged** |
 | `.claude/CODEMAP.md`, `.claude/UI-GUIDE.md` | updated (W5) — new modules; register `.wb-*` shapes |
 

@@ -1,6 +1,7 @@
 # Docker Compose Launch Plan — viewer on :5174
 
-**Date:** 2026-11-01 · **Status:** plan (not executed)
+**Date:** 2026-11-01 · **Status:** **done** (updated 2026-11-02 — the `foam` service
+now runs the Phase 3B solve server, not `sleep infinity`)
 **Goal:** `docker compose up` → the Vite viewer launches on **http://localhost:5174**.
 
 ---
@@ -38,13 +39,17 @@ services:
       - viewer_node_modules:/work/node_modules        # Linux deps, isolated
       - viewer_app_node_modules:/work/app/node_modules
 
-  # Optional — only needed when re-baking CFD cases (see §5)
+  # Optional — only needed when re-baking CFD cases (see §5). Runs the Phase 3B
+  # solve server (POST /api/jobs + SSE); no host port — Vite proxies /api → foam:3000.
   foam:
     build: .
     image: wcc-foam:2412
     profiles: ["bake"]
     working_dir: /work
-    command: sleep infinity
+    command: node server/server.js
+    environment:
+      OMPI_ALLOW_RUN_AS_ROOT: "1"
+      OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
     volumes:
       - .:/work
       - foam_cases:/work/data/cases
@@ -124,16 +129,15 @@ docker compose exec foam bash -lc '. /usr/lib/openfoam/openfoam2412/etc/bashrc &
 docker compose exec foam python3 scripts/stage_public.py
 ```
 
-**Caveat (unresolved):** the existing `Dockerfile` installs OpenFOAM **v14**
-(`openfoam14` → `/opt/openfoam14`), but the pipeline is written for **v2412**
-(`/usr/lib/openfoam/openfoam2412` — `foam_env.sh`, `sample_grid.py` rely on
-v2412-specific behaviour). The `foam` image must be corrected to `openfoam2412`
-before baking works. This does **not** block the viewer launch.
+**Resolved (2026-11-02):** the `Dockerfile` now installs OpenFOAM **2412**
+(`/usr/lib/openfoam/openfoam2412` + a Node runtime), so `foam_env.sh` / `sample_grid.py`
+run verbatim in the image. The `foam` service now runs the solve server
+(`node server/server.js`) instead of `sleep infinity`.
 
 ---
 
 ## 6. Explicitly out of scope for this task
 
-- OpenFOAM image correction (§5) — separate, only needed for re-baking.
-- `server/` (Phase-3 backend) — still a stub.
 - Public deploy / GPU — local dev only.
+- The frontend hand-off (Vite proxy → `foam:3000`, drop the dev mock) — see
+  `.claude/PHASE-3B-LIVE-SOLVE.md`.

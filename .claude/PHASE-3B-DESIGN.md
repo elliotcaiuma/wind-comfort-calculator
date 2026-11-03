@@ -1,9 +1,22 @@
 # Phase 3B Design — upload geometry → preview → solve → serve
 
-**Status:** design (not implemented) · **Date:** 2026-11-02
+**Status:** core solve pipeline **implemented** (2026-11-02, `c188c9d`→`4a2eff7`);
+frontend hand-off **deferred** · **Date:** 2026-11-02
 Companion to `.claude/PHASE-3.md` §7. This is the full-detail reference; the phase
 doc holds the same plan in compact form. Frontend-first: P3.1–P3.5 (PHASE-3.md §5)
 ship upload + wind preview with a stubbed Simulate; this design makes Simulate real.
+
+**What shipped** (per the `PHASE-3B-SOLVE-PROGRESS.md` "next increment"): the 2412
+Docker image, the general PLY reader + FOAM transform port, the uploaded-geometry
+`make_case.py` mode, and the `server/` Node job server that runs a real `simpleFoam`
+and streams residuals/Cd over the SSE contract. **Deviations from this doc:** the
+server is **plain-Node `http`, not Express** (no framework → no `npm install` in the
+image); the `solve_iter` event here is the richer `iter` event (per-equation
+residuals `{U,p,k,ω}` + `cd` every 50 iters) from `PHASE-3B-SOLVE-PROGRESS.md` §4.
+**What's still open:** the frontend hand-off (Vite proxy → `foam:3000`, full
+`BakeConfig` POST, honest blocking of free-air / asymmetric-domain / k-ε /
+boundary-layer-off), loading the solved field back into the Viewer, and the §6b
+cache-key gaps (scale/ground/domain/flip/mesh/solver are still not in the key).
 
 ---
 

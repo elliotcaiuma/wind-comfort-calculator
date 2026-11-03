@@ -906,6 +906,29 @@
         min-width: 0;
         font-size: 0.78rem;
       }
+      /* ---- Workbench Panel 2 (Phase 5 W3) — the ACTIVE group's condition
+         set: a live job-count readout over the shared condition controls.
+         Reuses the UI-GUIDE skins (.display-row, .seg, .tgl) — no new control
+         shapes. No active group → the hint shows and the block is inert. ---- */
+      .wb-count {
+        min-height: 1.1em;
+        font-size: 0.8rem;
+        font-weight: 600;
+        opacity: 0.9;
+      }
+      .wb-conditions {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+      }
+      .wb-conditions .display-row {
+        min-width: 0;
+      }
+      .wb-conditions .seg-btn:disabled,
+      .wb-conditions input:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
       /* the pages: only the .active one is shown. The Viewer + Setup pages are
          flex rows (viewport/preview + a panel); the Gallery + Upload pages
          scroll their own content. */

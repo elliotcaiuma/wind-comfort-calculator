@@ -9,8 +9,9 @@ An interactive demo of the wind around a building. Pick a building, a wind
 speed, and a wind direction — the viewer shows the flow, the aerodynamic
 forces, a pressure-coefficient field, and a live
 [Lawson LDDC](https://en.wikipedia.org/wiki/Wind_comfort) pedestrian-comfort
-category. It runs fully client-side from a pre-baked cache: no server and no
-GPU in the browser.
+category. The pre-baked cases run fully client-side (no server, no GPU in the
+browser); upload your own building and a **real** OpenFOAM `simpleFoam` solve
+streams its residuals live — see [Live solve](#live-solve).
 
 ## What the viewer shows
 
@@ -44,6 +45,37 @@ detail (balconies, fins) are planned for a later phase.
 <!-- P2.6 (after the P2.5 1500-iter supersede): the per-case results table
      — Cd / Fd / Lawson category per key — lands here. -->
 
+## Live solve — bring your own building
+
+Beyond the pre-baked matrix, upload your own geometry (PLY) and run a **real**
+OpenFOAM `simpleFoam` solve on it. The Setup page tunes scale, orientation
+(flip), float height, domain size, mesh refinement and turbulence model; clicking
+**Solve** streams a progress bar, a per-equation convergence graph (U, p, k, ω)
+and a live drag coefficient through to the solved field.
+
+The solve runs in a Dockerized **`foam` container** (OpenFOAM 2412) behind a
+small plain-Node server:
+
+```
+browser ── :5174 ──► viewer (Vite) ── /api ──► node server/server.js   (foam container)
+                                                   │  spawn run_case.sh
+                                                   ▼
+                                      blockMesh → snappyHexMesh → mpirun simpleFoam
+                                                   │  SSE: stage / iter / done
+                                                   ▼
+                                      <key>.npz + .json  (same cache as the pre-bake)
+```
+
+The frontend consumes a single SSE contract (`app/src/solve/contract.ts`), so the
+progress UI is identical whether the events come from the dev mock or the real
+runner.
+
+**Status.** The solve pipeline — the 2412 Docker image, the general PLY reader, the
+uploaded-geometry `make_case.py` mode, and the Node job server — is built and
+smoke-tested end-to-end. The final frontend hand-off (proxying `/api` to the `foam`
+service, posting the full bake config, and honestly blocking the still-deferred
+cases — free-air, k-ε, boundary-layer-off) is the next step.
+
 ## How to use it
 
 1. Open the app. The top bar is a **cascading selector**: building → facade →
@@ -71,6 +103,10 @@ stage_public.py           →  app/public/cache/ + manifest.json   (what the bro
    ▼
 three.js + Vite viewer   (app/)
 ```
+
+The **live solve** (see above) runs the same OpenFOAM → `convert_building_cfd.py`
+steps on-demand, driven by `server/server.js` (a plain-Node job API + SSE) inside
+the `foam` container, and streams the solver's residuals back as typed events.
 
 - **Cache key** = SHA256 over the app-state attributes (building config, wind
   direction, speed, terrain, fixed spoiler/rims/mirrors, …) plus the requested
@@ -102,6 +138,16 @@ The bake pipeline needs OpenFOAM 2412 (sourced from
 
 Simulated cases run on local disk and are not committed beyond the staged
 cache.
+
+The live-solve stack runs under Docker (OpenFOAM only exists on Linux, so the
+solve server runs in a container even on a Windows host):
+
+```bash
+docker compose build foam                        # OpenFOAM 2412 image (first build is minutes)
+docker compose up                                # viewer on :5174
+docker compose --profile bake up -d foam         # solve server (node server/server.js)
+docker compose exec foam node --test server/test # server unit tests
+```
 
 ## License
 

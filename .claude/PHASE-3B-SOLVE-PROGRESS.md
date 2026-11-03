@@ -1,6 +1,7 @@
 # Phase 3B — Solve progress + convergence graph (mock-first)
 
-**Status:** plan (not implemented) · **Date:** 2026-11-02
+**Status:** mock-first **complete** (`e31298e`/`fafc3a3`/`3b34b9c`/`d96e49e`);
+the "next increment" (real solver) is **partly built** — see §8. · **Date:** 2026-11-02
 
 First increment of Phase 3B ("wire the OpenFOAM solver"; the full vision is
 `PHASE-3B-DESIGN.md`). This makes the Setup tab's **Solve** button start a (mock) solve and
@@ -146,11 +147,14 @@ The mock emits contract events directly — a linear script, not a state machine
 4. **Wire Solve + route Simulate** — `setup.ts` (Solve → POST/SSE/block) + `main.ts` (Simulate →
    Setup, object pre-selected). Fact-check: click Solve end-to-end; Viewer Simulate lands on Setup.
 
-**Next increment (real solver — separate, outline only, not staged here):** fix `Dockerfile`
-v14→**2412**, build the image, build `server/` Express (real runner) in the `foam` container —
-spawn `run_case.sh`, tail stdout `=== step ===` + `log.simpleFoam` via a new pure
-`parseFoamLog`, emit the same contract; Vite proxies `/api` → `foam:3000`. Frontend + contract
-unchanged.
+**Next increment (real solver) — now built, server-side.** The Dockerfile fix
+(v14→**2412**), the general PLY reader + FOAM transform port, the uploaded-geometry
+`make_case.py` mode, and the `server/` runner (plain-Node `http`, not Express) are done
+(`c188c9d`→`4a2eff7`): `server.js` spawns `run_case.sh`, tails `=== step ===` + the
+`parseFoamLog`/`parseCoeffs` seams, and emits the same contract. **Remaining** is the
+frontend hand-off — Vite proxy `/api` → `foam:3000`, drop the mock, full `BakeConfig`
+POST + honest blocking, `residualToY` clamp — plus loading the solved field back into
+the Viewer. See the detailed plan in `.claude/PHASE-3B-LIVE-SOLVE.md`.
 
 ## 9. Verification
 
