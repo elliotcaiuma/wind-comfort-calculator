@@ -11,7 +11,8 @@ case picker + the Display panel), **`app/src/ui/metricsPanel.ts`** (the metric
 sections), the page nav (**`ui/nav.ts`**), and the gallery/upload pages
 (**`ui/gallery.ts`**, **`ui/upload.ts`**); the always-on typeable number box is
 **`ui/editableValue.ts`** and the labelled row **`ui/row.ts`**. The object-mode
-top-bar block (object name + the stubbed Simulate button) is assembled inline in
+top-bar block (object name + the Simulate button, which routes to Setup) is
+assembled inline in
 **`main.ts`** (`setObjectModeBlock`) — it's a one-off, not a `ui/` module. Every
 one of these composes the primitives below.
 
@@ -30,7 +31,7 @@ nav drives which page is shown (`.active`), and `main.ts`'s `showPage` /
 │  ├─ #nav          (the .seg Gallery/Upload/Setup/Viewer page nav — ui/nav.ts)
 │  ├─ #controls     (the Viewer's case picker: building / facade / placement /
 │  │                 speed / φ / θ; shown ONLY in the Viewer's case mode)
-│  └─ #object-mode  (the object-mode block: object name + stubbed Simulate;
+│  └─ #object-mode  (the object-mode block: object name + Simulate → Setup;
 │                    shown ONLY in the Viewer's object mode — built in main.ts)
 ├─ #pages  (only the .active .page is shown)
 │  ├─ #page-gallery  (the gallery card grid — baked + uploaded)

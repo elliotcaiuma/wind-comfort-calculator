@@ -739,11 +739,12 @@ async function main(): Promise<void> {
     slBBox = placed;
     currentObjectId = id;
     setObjectModeBlock(obj.name);
-    setStatus(`previewing "${obj.name}" — CFD solve is Phase 3B`);
+    setStatus(`previewing "${obj.name}" — Simulate to run a solve`);
   }
 
-  // The object-mode top-bar block: the object's name + a stubbed "Simulate"
-  // button (the OpenFOAM solve ships in Phase 3B).
+  // The object-mode top-bar block: the object's name + a "Simulate" button that
+  // routes to Setup with this object pre-selected (the solve runs there — the
+  // Setup Solve block, streamed over the SSE contract).
   function setObjectModeBlock(name: string): void {
     objectMode.replaceChildren();
     const label = document.createElement("span");
@@ -756,9 +757,12 @@ async function main(): Promise<void> {
     sim.type = "button";
     sim.className = "reset-view";
     sim.textContent = "Simulate";
-    sim.addEventListener("click", () =>
-      setStatus("Simulate is stubbed — the OpenFOAM solve ships in Phase 3B.")
-    );
+    sim.addEventListener("click", () => {
+      const id = currentObjectId;
+      if (!id) return;
+      setup.select(id);
+      showPage(targetPage({ type: "simulate-object" }));
+    });
     objectMode.append(label, nameEl, sim);
   }
 

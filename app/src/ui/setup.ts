@@ -76,6 +76,9 @@ interface SetupState {
  *  at 60fps is wasted work - see scene.ts's resume/pause). */
 export interface SetupHandle {
   refresh: () => Promise<void>;
+  /** Pre-select an object for the next `refresh` (a Viewer "Simulate" route uses
+   *  it to land on Setup with that object configured, not the default first one). */
+  select: (objectId: string) => void;
   /** start the preview's render loop (idempotent) */
   resume: () => void;
   /** stop the preview's render loop (idempotent) */
@@ -904,9 +907,14 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     else clearPreview();
   });
 
-  // Reload the object list (newest-first). Keep the current selection + any
-  // unsaved edits when its object still exists; otherwise load the first object
-  // (or clear when there are none).
+  // An object the Viewer's "Simulate" route wants configured on the next refresh,
+  // so it lands on Setup with THAT object rather than the default first one.
+  // Consumed (and cleared) by refresh().
+  let pendingSelect: string | null = null;
+
+  // Reload the object list (newest-first). A pending Select wins; otherwise keep
+  // the current selection + unsaved edits when its object still exists; else load
+  // the first object (or clear when there are none).
   async function refresh(): Promise<void> {
     const myGen = ++gen;
     const objs = (await objectStore.list()).sort(
@@ -919,6 +927,13 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       opt.value = o.id;
       opt.textContent = o.name;
       objectSel.appendChild(opt);
+    }
+    const want = pendingSelect;
+    pendingSelect = null;
+    if (want && objs.some((o) => o.id === want)) {
+      objectSel.value = want;
+      await loadObjectIntoSetup(want);
+      return;
     }
     // capture in a const so the narrowed (non-null) type survives into the
     // `.some` callback (a `let`'s narrowing resets across a closure boundary).
@@ -939,6 +954,9 @@ export function makeSetup(container: HTMLElement): SetupHandle {
 
   return {
     refresh,
+    select: (objectId) => {
+      pendingSelect = objectId;
+    },
     resume: () => handles.resume(),
     pause: () => handles.pause(),
   };

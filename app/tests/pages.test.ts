@@ -21,6 +21,9 @@ describe("targetPage", () => {
   it("View on a gallery card opens the Viewer", () => {
     expect(targetPage({ type: "view-object" })).toBe("viewer");
   });
+  it("Simulate on a viewed object routes to Setup (to run its solve)", () => {
+    expect(targetPage({ type: "simulate-object" })).toBe("setup");
+  });
   it("finishing an upload returns to the Gallery", () => {
     expect(targetPage({ type: "after-upload" })).toBe("gallery");
   });
