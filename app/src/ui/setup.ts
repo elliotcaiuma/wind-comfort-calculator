@@ -21,10 +21,13 @@ import {
   domainBox,
   objectMaxDim,
   placeFlipped,
-  presetDomainSide,
-  presetForSide,
+  presetForOffsets,
+  presetOffsets,
+  scaleBox,
+  seatHeight,
   transformForBake,
   type BakeConfig,
+  type DomainOffsets,
   type DomainPreset,
   type MeshRefinement,
   type TurbulenceModel,
@@ -37,6 +40,7 @@ import {
   flowDirection,
   foamToThree,
   threeToFoam,
+  upwindReach,
   type BBox,
   type Vec3,
 } from "../viewer/geometry";
@@ -45,6 +49,7 @@ import {
   createScene,
   type SceneHandles,
 } from "../viewer/scene";
+import { arrowSpec } from "../viewer/windIndicator";
 import { makeNumberBox, type NumberBox } from "./editableValue";
 import { makeLabelledRow } from "./row";
 
@@ -176,6 +181,31 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   h2.textContent = "Pre-bake setup";
   panel.appendChild(h2);
 
+  // a labelled slider + typeable box row (UI-GUIDE §3d), appended to the panel
+  // immediately — used by the scale / height / wind / domain-offset / iteration
+  // controls so they all share the same shape.
+  const mkSliderRow = (
+    label: string,
+    min: string,
+    max: string,
+    step: string,
+    unit: string,
+    decimals: number
+  ): { slider: HTMLInputElement; box: NumberBox } => {
+    const slider = mkRange(min, max, step);
+    slider.title = `${label.toLowerCase()} (drag or type)`;
+    const { row, slot } = makeLabelledRow(label);
+    slot.appendChild(slider);
+    panel.appendChild(row);
+    const box = makeNumberBox(slot, slider, { unit, decimals });
+    return { slider, box };
+  };
+
+  // the object's largest dimension after its scale is applied — the basis for the
+  // domain preset offsets and the domain/height slider ranges.
+  const scaledMaxDim = (s: SetupState): number =>
+    objectMaxDim(scaleBox(s.bbox, s.config.scale));
+
   // object picker (themed select)
   const objectRow = makeLabelledRow("Object");
   const objectSel = document.createElement("select");
@@ -216,11 +246,59 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   flipState.title = "quarter-turns about each axis (x, y, z)";
   panel.appendChild(flipState);
 
-  // domain size: S/M/L presets (one-of-N seg) + a side-in-metres slider the
-  // visitor can override (a non-preset side -> no preset active). The slider's
-  // domain is rescaled to [1x, 12x] the object's largest dimension on load, so
-  // the 2x/4x/8x presets all sit exactly on its step grid.
-  panel.appendChild(section("Domain size"));
+  // scale: a uniform multiplier mapping the object's raw PLY units to metres (a
+  // millimetre PLY sets 0.001). Scales the object only — the domain offsets and
+  // the float height are already world metres. Rebuilding rescales the domain +
+  // height sliders' ranges (they track the scaled max dim).
+  panel.appendChild(section("Scale"));
+  const scale = mkSliderRow("Scale", "0.001", "1000", "0.001", " ×", 3);
+  scale.slider.title = "object scale (raw PLY units → metres)";
+  scale.slider.addEventListener("input", () => {
+    if (!st) return;
+    // detect the active preset from the OLD max dim (the offsets were sized off
+    // it), then re-derive the offsets at the new scaled size so the S/M/L domain
+    // follows the object's scale — a custom (non-preset) domain stays as-is (its
+    // clearances are explicit world metres).
+    const oldPreset = presetForOffsets(
+      objectMaxDim(scaleBox(st.bbox, st.config.scale)),
+      st.config.domain
+    );
+    st.config.scale = Number(scale.slider.value);
+    if (oldPreset) st.config.domain = presetOffsets(scaledMaxDim(st), oldPreset);
+    loadDomainControls(scaledMaxDim(st));
+    rebuildAll();
+  });
+
+  // ground + elevation: whether the solve includes a ground plane, and — only
+  // when grounded — how high the object's bottom sits above it. Ground off → the
+  // object floats in free air and the elevation is ignored ("no ground → no
+  // elevation").
+  panel.appendChild(section("Ground & elevation"));
+  const groundTgl = document.createElement("button");
+  groundTgl.type = "button";
+  groundTgl.className = "tgl active";
+  groundTgl.textContent = "Ground";
+  groundTgl.addEventListener("click", () => {
+    if (!st) return;
+    st.config.ground = !st.config.ground;
+    syncGroundControls();
+    rebuildAll();
+  });
+  panel.appendChild(groundTgl);
+  const height = mkSliderRow("Height", "0", "1000", "0.1", " m", 2);
+  height.slider.title = "object bottom elevation above the ground";
+  height.slider.addEventListener("input", () => {
+    if (!st) return;
+    st.config.floatHeight = Number(height.slider.value);
+    rebuildAll();
+  });
+
+  // domain: six clearances from the object's placed faces (+x/−x/+y/−y/+z/−z),
+  // so the domain need not be square. The S/M/L preset seg writes a symmetric
+  // set of offsets; editing any slider makes it custom (no preset active). The
+  // "−z (floor)" clearance only applies when the ground is off (a grounded
+  // solve's floor is the ground plane, z=0).
+  panel.appendChild(section("Domain"));
   const presetRow = makeLabelledRow("Preset");
   const { seg: presetGroup, btns: presetBtns } = segGroup<DomainPreset>(
     [
@@ -230,58 +308,39 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     ],
     (preset) => {
       if (!st) return;
-      const side = presetDomainSide(objectMaxDim(st.bbox), preset);
-      st.config.domainSide = side;
-      domainSlider.value = String(side);
-      domainVal.set(side);
+      st.config.domain = presetOffsets(scaledMaxDim(st), preset);
       syncDomainControls();
+      loadDomainSliderValues();
       rebuildDomainBox();
     }
   );
   presetRow.slot.appendChild(presetGroup);
   panel.appendChild(presetRow.row);
 
-  const domainSlider = mkRange("1", "12", "0.1");
-  domainSlider.title = "domain side length (metres)";
-  const domainRow = makeLabelledRow("Side");
-  domainRow.slot.appendChild(domainSlider);
-  panel.appendChild(domainRow.row);
-  const domainVal: NumberBox = makeNumberBox(domainRow.slot, domainSlider, {
-    unit: " m",
-    decimals: 1,
-  });
-  // the real domain (the object's [1x, 12x] max-dim) only arrives in
-  // loadDomainControls; until then blank the box so the first paint shows no
-  // stale "6.5 m" from the range's default midpoint (UI-GUIDE §3d - the same
-  // treatment as the flow-plane Position box in controls.ts).
-  domainVal.blank();
-  domainSlider.addEventListener("input", () => {
-    if (!st) return;
-    st.config.domainSide = Number(domainSlider.value);
-    syncDomainControls();
-    rebuildDomainBox();
+  const domainSliders: Record<
+    keyof DomainOffsets,
+    { slider: HTMLInputElement; box: NumberBox }
+  > = {
+    px: mkSliderRow("+x", "0", "1000", "1", " m", 2),
+    nx: mkSliderRow("−x", "0", "1000", "1", " m", 2),
+    py: mkSliderRow("+y", "0", "1000", "1", " m", 2),
+    ny: mkSliderRow("−y", "0", "1000", "1", " m", 2),
+    pz: mkSliderRow("+z (top)", "0", "1000", "1", " m", 2),
+    nz: mkSliderRow("−z (floor)", "0", "1000", "1", " m", 2),
+  };
+  (Object.keys(domainSliders) as (keyof DomainOffsets)[]).forEach((k) => {
+    domainSliders[k].slider.addEventListener("input", () => {
+      if (!st) return;
+      st.config.domain[k] = Number(domainSliders[k].slider.value);
+      syncDomainControls();
+      rebuildDomainBox();
+    });
   });
 
   // wind: speed + direction in spherical θ/φ (θ = polar from up, φ = azimuth).
   // The config stores windAzimuth (φ) / windElevation (el) — the θ slider is the
   // display frame and converts to elevation on write (el = 90 − θ).
   panel.appendChild(section("Wind"));
-  const mkSliderRow = (
-    label: string,
-    min: string,
-    max: string,
-    step: string,
-    unit: string,
-    decimals: number
-  ): { slider: HTMLInputElement; box: NumberBox } => {
-    const slider = mkRange(min, max, step);
-    slider.title = `${label.toLowerCase()} (drag or type)`;
-    const { row, slot } = makeLabelledRow(label);
-    slot.appendChild(slider);
-    panel.appendChild(row);
-    const box = makeNumberBox(slot, slider, { unit, decimals });
-    return { slider, box };
-  };
   const speed = mkSliderRow("Speed", "1", "30", "0.5", " m/s", 1);
   const az = mkSliderRow("φ", "0", "359", "1", " °", 0);
   const elev = mkSliderRow("θ", "0", "180", "1", " °", 0);
@@ -403,14 +462,17 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       objMesh.geometry.dispose();
       objMesh = null;
     }
-    const t = bakeTransform(st.bbox, st.config.flip);
+    const s = st.config.scale;
+    const t = bakeTransform(scaleBox(st.bbox, s), st.config.flip, seatHeight(st.config.ground, st.config.floatHeight));
     const n = st.foamSrc.length / 3;
     const pos = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
+      // scale each source vertex by `scale` (uniform, so it commutes with the
+      // flip) before the pure re-orient/re-seat, so the mesh tracks scale + float.
       const v: Vec3 = [
-        st.foamSrc[i * 3]!,
-        st.foamSrc[i * 3 + 1]!,
-        st.foamSrc[i * 3 + 2]!,
+        st.foamSrc[i * 3]! * s,
+        st.foamSrc[i * 3 + 1]! * s,
+        st.foamSrc[i * 3 + 2]! * s,
       ];
       const w = foamToThree(transformForBake(v, t));
       pos[i * 3] = w[0]!;
@@ -435,8 +497,12 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       disposeLine(domBox);
       domBox = null;
     }
-    const placed = placeFlipped(st.bbox, st.config.flip);
-    const dom = domainBox(placed, st.config.domainSide);
+    const placed = placeFlipped(
+      scaleBox(st.bbox, st.config.scale),
+      st.config.flip,
+      seatHeight(st.config.ground, st.config.floatHeight)
+    );
+    const dom = domainBox(placed, st.config.domain, st.config.ground);
     const a = foamToThree(dom.min);
     const b = foamToThree(dom.max);
     const tmin = new THREE.Vector3(
@@ -456,8 +522,11 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     handles.scene.add(domBox);
   }
 
-  // The freestream wind arrow: a unit direction from flowDirection (FOAM) remapped
-  // to three, rooted at the placed object's centre, length scaling with speed.
+  // The freestream wind arrow: a big arrow whose tail sits just outside the
+  // domain's upwind face and whose head points AT the object (the flow travels
+  // toward the object). Sizes scale with the domain side, not speed — the old
+  // speed-scaled arrow was rooted at the object centre pointing outward, so its
+  // shaft sat hidden inside the object mesh and it read as "invisible".
   function rebuildWindArrow(): void {
     if (!st) return;
     if (windArrow) {
@@ -465,22 +534,28 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       windArrow.dispose();
       windArrow = null;
     }
-    const placed = placeFlipped(st.bbox, st.config.flip);
-    const c = bboxCenter(placed);
-    const d = foamToThree(
-      flowDirection(st.config.windAzimuth, st.config.windElevation)
+    const placed = placeFlipped(
+      scaleBox(st.bbox, st.config.scale),
+      st.config.flip,
+      seatHeight(st.config.ground, st.config.floatHeight)
     );
-    const dir = new THREE.Vector3(d[0]!, d[1]!, d[2]!);
-    if (dir.lengthSq() < 1e-12) return;
-    dir.normalize();
-    const len = Math.min(80, 3 + 1.4 * st.config.windSpeed);
+    const c = bboxCenter(placed);
+    const dom = domainBox(placed, st.config.domain, st.config.ground);
+    const d = flowDirection(st.config.windAzimuth, st.config.windElevation);
+    const maxDim = scaledMaxDim(st);
+    // the tail sits a little upstream of the domain's upwind face (the ray from
+    // the object centre along −dir exits there); the shaft spans that reach so
+    // the head lands on the object centre.
+    const reach = upwindReach(dom, c, d);
+    const { base, dir } = arrowSpec(d, c, reach + 0.2 * maxDim);
+    const len = reach;
     windArrow = new THREE.ArrowHelper(
-      dir,
-      new THREE.Vector3(c[0]!, c[1]!, c[2]!),
+      new THREE.Vector3(...foamToThree(dir)).normalize(),
+      new THREE.Vector3(...foamToThree(base)),
       len,
       0x2a9df4,
-      len * 0.3,
-      len * 0.15
+      len * 0.25,
+      len * 0.12
     );
     windArrow.visible = showWindArrow;
     handles.scene.add(windArrow);
@@ -503,27 +578,66 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     flipState.textContent = `x:${f.x}  y:${f.y}  z:${f.z}`;
   }
 
-  // The S/M/L seg mirrors the active preset (presetForSide) - none when the side
-  // is a custom (non-preset) value.
+  // The S/M/L seg mirrors the active preset (presetForOffsets) — none when the
+  // six clearances don't match a preset (or nz ≠ 0).
   function syncDomainControls(): void {
     if (!st) return;
-    const active = presetForSide(objectMaxDim(st.bbox), st.config.domainSide);
+    const active = presetForOffsets(scaledMaxDim(st), st.config.domain);
     for (const [preset, b] of presetBtns)
       b.classList.toggle("active", preset === active);
   }
 
-  // Rescale the side slider to [1x, 12x] the object's largest dimension and show
-  // the config's current side. The step = maxDim/10 so the 2x/4x/8x presets land
-  // exactly on the grid.
-  function loadDomainControls(maxDim: number): void {
-    domainSlider.min = String(maxDim);
-    domainSlider.max = String(12 * maxDim);
-    domainSlider.step = String(maxDim / 10);
-    if (st) {
-      domainSlider.value = String(st.config.domainSide);
-      domainVal.set(st.config.domainSide);
+  // Write the six offset sliders + boxes from the config (no re-range).
+  function loadDomainSliderValues(): void {
+    if (!st) return;
+    for (const k of Object.keys(domainSliders) as (keyof DomainOffsets)[]) {
+      const v = st.config.domain[k];
+      domainSliders[k].slider.value = String(v);
+      domainSliders[k].box.set(v);
     }
+  }
+
+  // Rescale the six offset sliders to [0, 6×] and the height slider to [0, 10×]
+  // the scaled max dim, then show the config's current values. The step =
+  // maxDim/10 so the 2×/4×/8× presets land exactly on the grid.
+  function loadDomainControls(maxDim: number): void {
+    const hi6 = 6 * maxDim;
+    const step = maxDim / 10;
+    for (const k of Object.keys(domainSliders) as (keyof DomainOffsets)[]) {
+      domainSliders[k].slider.min = "0";
+      domainSliders[k].slider.max = String(hi6);
+      domainSliders[k].slider.step = String(step);
+    }
+    height.slider.min = "0";
+    height.slider.max = String(10 * maxDim);
+    height.slider.step = String(step);
+    loadDomainSliderValues();
     syncDomainControls();
+  }
+
+  // Scale / ground / height controls mirror the config. The Height slider (and
+  // the "−z (floor)" clearance) are disabled when the ground is off — no ground →
+  // no elevation, and a grounded solve's floor is the ground plane (z=0).
+  function loadScaleControls(): void {
+    if (!st) return;
+    scale.slider.value = String(st.config.scale);
+    scale.box.set(st.config.scale);
+  }
+
+  function syncGroundControls(): void {
+    if (!st) return;
+    groundTgl.classList.toggle("active", st.config.ground);
+    height.slider.disabled = !st.config.ground;
+    height.box.input.disabled = !st.config.ground;
+    domainSliders.nz.slider.disabled = st.config.ground;
+    domainSliders.nz.box.input.disabled = st.config.ground;
+  }
+
+  function loadGroundControls(): void {
+    if (!st) return;
+    height.slider.value = String(st.config.floatHeight);
+    height.box.set(st.config.floatHeight);
+    syncGroundControls();
   }
 
   function loadWindControls(): void {
@@ -576,7 +690,10 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       windArrow.dispose();
       windArrow = null;
     }
-    domainVal.blank();
+    scale.box.blank();
+    height.box.blank();
+    for (const k of Object.keys(domainSliders) as (keyof DomainOffsets)[])
+      domainSliders[k].box.blank();
     syncFlipState();
     setStatus("Upload a PLY (Upload tab) to configure a bake.");
   }
@@ -621,16 +738,23 @@ export function makeSetup(container: HTMLElement): SetupHandle {
       // controls (see coalesceBakeConfig).
       config: coalesceBakeConfig(saved, defaultBakeConfig(id, maxDim, Date.now())),
     };
-    loadDomainControls(maxDim);
+    loadDomainControls(scaledMaxDim(st));
+    loadScaleControls();
+    loadGroundControls();
     loadWindControls();
     syncMeshControls();
     loadSolverControls();
     syncFlipState();
     rebuildAll();
+    const placed = placeFlipped(
+      scaleBox(bbox, st.config.scale),
+      st.config.flip,
+      seatHeight(st.config.ground, st.config.floatHeight)
+    );
     applyDefaultView(
       handles.camera,
       handles.controls,
-      placeFlipped(bbox, st.config.flip)
+      domainBox(placed, st.config.domain, st.config.ground)
     );
     setStatus(`Configuring "${obj.name}"`);
   }

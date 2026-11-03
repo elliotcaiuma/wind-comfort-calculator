@@ -195,6 +195,24 @@ export function bboxCenter(bbox: BBox): Vec3 {
   ];
 }
 
+/** The distance from `center` to the `domain` face the wind enters through: the
+ *  ray from `center` along −`dir` exits the axis-aligned box at the nearest
+ *  face — min over axes with `dir[a] ≠ 0` of (center[a] − face[a]) / |dir[a]|,
+ *  where the face is the min face when the wind blows toward +a (upwind is −a)
+ *  and the max face otherwise. The Setup preview uses this to place the wind
+ *  arrow's tail just outside the upwind face of a (possibly non-square) domain. */
+export function upwindReach(domain: BBox, center: Vec3, dir: Vec3): number {
+  let reach = Infinity;
+  for (let a = 0; a < 3; a++) {
+    const da = dir[a]!;
+    if (Math.abs(da) < 1e-12) continue; // no motion on this axis → no face here
+    const face = da > 0 ? domain.min[a]! : domain.max[a]!;
+    const dist = da > 0 ? center[a]! - face : face - center[a]!;
+    reach = Math.min(reach, dist / Math.abs(da));
+  }
+  return reach;
+}
+
 /** Inclusive box-membership test: true when `p` is within `box` on every axis
  *  (a point on the boundary counts as inside). The single ROI membership rule,
  *  used by the streamline seed filter AND as the integrator's region stop

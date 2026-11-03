@@ -43,6 +43,9 @@ import { bakeConfigStore } from "./data/bakeConfigStore";
 import {
   bakeTransform,
   placeFlipped,
+  scaleBox,
+  scaleVertices,
+  seatHeight,
   transformThreeVertices,
 } from "./data/bakeConfig";
 import { objectStore } from "./data/objectStore";
@@ -710,11 +713,17 @@ async function main(): Promise<void> {
     if (!current()) return; // superseded
     let placed: BBox = bbox;
     if (cfg) {
-      const t = bakeTransform(bbox, cfg.flip);
+      // scale the mesh uniformly (raw PLY units → metres), then re-orient + seat
+      // it at the configured float height — the same pure path the Setup preview
+      // uses, so the Viewer shows the object as the solve will bake it.
+      const scaled = scaleBox(bbox, cfg.scale);
+      const seat = seatHeight(cfg.ground, cfg.floatHeight); // no ground → no elevation
+      const t = bakeTransform(scaled, cfg.flip, seat);
       const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
-      pos.array.set(transformThreeVertices(pos.array as Float32Array, t));
+      const src = pos.array as Float32Array;
+      pos.array.set(transformThreeVertices(scaleVertices(src, cfg.scale), t));
       pos.needsUpdate = true;
-      placed = placeFlipped(bbox, cfg.flip);
+      placed = placeFlipped(scaled, cfg.flip, seat);
       rebuildWindIndicator(cfg.windAzimuth, cfg.windElevation, bboxCenter(placed));
     } else {
       rebuildWindIndicator(0, 0, bboxCenter(bbox));

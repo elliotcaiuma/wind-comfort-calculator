@@ -9,7 +9,7 @@
 // mirroring the objectModel/objectStore split.
 import { foamToThree, threeToFoam, type BBox, type Vec3 } from "../viewer/geometry";
 
-/** Domain-size preset → the domain side as a multiple of the object's largest
+/** Domain-size preset → the domain span as a multiple of the object's largest
  *  dimension, so the obstacle fills 1/f of the domain: small 1/2, medium 1/4,
  *  large 1/8 — standard CFD domain sizing. */
 export type DomainPreset = "small" | "medium" | "large";
@@ -18,6 +18,26 @@ export const DOMAIN_FACTOR: Record<DomainPreset, number> = {
   medium: 4,
   large: 8,
 };
+
+/** The domain box as six clearances from the placed object's bounding-box faces
+ *  (world metres — independent of the object's own `scale`). `nz` (the floor
+ *  clearance below the object) is only meaningful when the solve has no ground
+ *  plane; when grounded the domain floor is the ground (z=0) and `nz` is ignored
+ *  (see {@link domainBox}). */
+export interface DomainOffsets {
+  /** +x: object +x face → domain +x face. */
+  px: number;
+  /** −x: domain −x face ← object −x face. */
+  nx: number;
+  /** +y: object +y face → domain +y face. */
+  py: number;
+  /** −y: domain −y face ← object −y face. */
+  ny: number;
+  /** +z: object top → domain top. */
+  pz: number;
+  /** −z: object bottom → domain floor (ground off only). */
+  nz: number;
+}
 
 /** A discrete 90° flip: how many quarter-turns to apply about each FOAM axis
  *  (each 0..3; 1 = one 90° right-hand turn). Composed x→y→z. Identity = zero.
@@ -48,9 +68,18 @@ export interface BakeConfig {
   objectId: string;
   /** the object orientation (which face is the ground). */
   flip: Flip;
-  /** the domain box side length, metres — a preset sets this via
-   *  presetDomainSide; the Setup tab can override it freely (custom). */
-  domainSide: number;
+  /** uniform scale applied to the object's own geometry (raw PLY units → metres;
+   *  a millimetre PLY sets this to 0.001). Does NOT scale the domain offsets or
+   *  float height — those are already world metres. */
+  scale: number;
+  /** whether the solve includes a ground plane. When false the object floats in
+   *  free air and `floatHeight` is ignored ("no ground → no elevation"). */
+  ground: boolean;
+  /** elevation of the object's bottom above the ground (metres), only when
+   *  `ground`; 0 = seated on the ground. */
+  floatHeight: number;
+  /** the domain box as six clearances from the placed object's faces. */
+  domain: DomainOffsets;
   /** freestream speed, m/s. */
   windSpeed: number;
   windAzimuth: number;
@@ -68,8 +97,9 @@ export interface BakeConfig {
   updatedAt: number;
 }
 
-/** The default config for an object with no saved one yet: no flip, a medium
- *  domain sized off the object, 10 m/s, wind toward +x at the horizon. */
+/** The default config for an object with no saved one yet: no flip, scale 1,
+ *  grounded, a medium domain sized off the object, 10 m/s, wind toward +x at
+ *  the horizon. */
 export function defaultBakeConfig(
   objectId: string,
   maxDimM: number,
@@ -78,7 +108,10 @@ export function defaultBakeConfig(
   return {
     objectId,
     flip: { ...IDENTITY_FLIP },
-    domainSide: presetDomainSide(maxDimM, "medium"),
+    scale: 1,
+    ground: true,
+    floatHeight: 0,
+    domain: presetOffsets(maxDimM, "medium"),
     windSpeed: 10,
     windAzimuth: 0,
     windElevation: 0,
@@ -111,18 +144,59 @@ export function objectMaxDim(bbox: BBox): number {
   );
 }
 
-/** The domain side length (metres) a preset implies: factor × the object's
- *  largest dimension. */
-export function presetDomainSide(objectMaxDim: number, preset: DomainPreset): number {
-  return DOMAIN_FACTOR[preset] * objectMaxDim;
+/** Scale a bbox uniformly by `s` (the object's own scale, applied before the
+ *  flip / place / domain so everything downstream measures the real size). */
+export function scaleBox(bbox: BBox, s: number): BBox {
+  return {
+    min: [bbox.min[0]! * s, bbox.min[1]! * s, bbox.min[2]! * s],
+    max: [bbox.max[0]! * s, bbox.max[1]! * s, bbox.max[2]! * s],
+  };
 }
 
-/** Which preset a given side length matches for this object (null when it is a
- *  custom value that is not a whole preset multiple) — lets the Setup tab's
- *  preset seg reflect the current side without a separate "custom" mode. */
-export function presetForSide(objectMaxDim: number, domainSide: number): DomainPreset | null {
+/** Scale a flat N*3 vertex-position array uniformly by `s` (a new array — the
+ *  input is not mutated). Shared by the Viewer (main.ts) and the gallery
+ *  thumbnail so the two scale an object's raw PLY units identically. */
+export function scaleVertices(positions: Float32Array, s: number): Float32Array {
+  const out = new Float32Array(positions.length);
+  for (let i = 0; i < positions.length; i++) out[i] = positions[i]! * s;
+  return out;
+}
+
+/** The elevation an object seats at for a bake: `floatHeight` when the solve has
+ *  a ground plane, 0 when it doesn't ("no ground → no elevation"). Centralises
+ *  the rule so the Setup preview and the Viewer's load agree. */
+export function seatHeight(ground: boolean, floatHeight: number): number {
+  return ground ? floatHeight : 0;
+}
+
+/** The six clearances a preset implies: the offset `(factor − 1)/2 × maxDim`
+ *  applied to the four horizontal + the top clearances (so the domain spans
+ *  `factor × maxDim` across the object, matching the old `presetDomainSide`
+ *  sizing), and `nz = 0` (a grounded solve's floor is the ground). */
+export function presetOffsets(objectMaxDim: number, preset: DomainPreset): DomainOffsets {
+  const offset = ((DOMAIN_FACTOR[preset] - 1) / 2) * objectMaxDim;
+  return { px: offset, nx: offset, py: offset, ny: offset, pz: offset, nz: 0 };
+}
+
+/** Which preset a set of clearances matches for this object (null when custom):
+ *  the five upper clearances must equal one preset offset and `nz` must be 0 —
+ *  lets the Setup tab's preset seg reflect the current clearances without a
+ *  separate "custom" mode. */
+export function presetForOffsets(
+  objectMaxDim: number,
+  offsets: DomainOffsets
+): DomainPreset | null {
   for (const p of Object.keys(DOMAIN_FACTOR) as DomainPreset[]) {
-    if (Math.abs(presetDomainSide(objectMaxDim, p) - domainSide) < 1e-6) return p;
+    const o = presetOffsets(objectMaxDim, p);
+    if (
+      offsets.nz === 0 &&
+      Math.abs(o.px - offsets.px) < 1e-6 &&
+      Math.abs(o.nx - offsets.nx) < 1e-6 &&
+      Math.abs(o.py - offsets.py) < 1e-6 &&
+      Math.abs(o.ny - offsets.ny) < 1e-6 &&
+      Math.abs(o.pz - offsets.pz) < 1e-6
+    )
+      return p;
   }
   return null;
 }
@@ -187,11 +261,12 @@ function orientedCorners(bbox: BBox, flip: Flip): { min: Vec3; max: Vec3 } {
   return { min, max };
 }
 
-export function placeFlipped(bbox: BBox, flip: Flip): BBox {
+export function placeFlipped(bbox: BBox, flip: Flip, floatHeight = 0): BBox {
   const { min, max } = orientedCorners(bbox, flip);
-  // re-seat: centred in x/y on the origin, grounded (min z -> 0)
+  // re-seat: centred in x/y on the origin, min z seated at `floatHeight`
+  // (0 = grounded, >0 = floating above the ground).
   const rc = center({ min, max });
-  const dz = -min[2]!;
+  const dz = floatHeight - min[2]!;
   return {
     min: [min[0]! - rc[0]!, min[1]! - rc[1]!, min[2]! + dz],
     max: [max[0]! - rc[0]!, max[1]! - rc[1]!, max[2]! + dz],
@@ -211,10 +286,10 @@ export interface FlipTransform {
   offset: Vec3;
 }
 
-export function bakeTransform(bbox: BBox, flip: Flip): FlipTransform {
+export function bakeTransform(bbox: BBox, flip: Flip, floatHeight = 0): FlipTransform {
   const { min, max } = orientedCorners(bbox, flip);
   const rc = center({ min, max });
-  const offset: Vec3 = [-rc[0]!, -rc[1]!, -min[2]!];
+  const offset: Vec3 = [-rc[0]!, -rc[1]!, floatHeight - min[2]!];
   return { center: center(bbox), flip, offset };
 }
 
@@ -249,14 +324,21 @@ export function transformThreeVertices(
   return out;
 }
 
-/** The domain box for a placed (grounded, centred) object: a box of side
- *  `sideM`, centred on the object in x/y, sitting on the ground (min z = 0, top
- *  at `sideM`). For the standard presets the object's largest dimension ≤
- *  sideM, so it always fits under the top. */
-export function domainBox(placed: BBox, sideM: number): BBox {
-  const c = center(placed);
+/** The domain box for a placed object: the object's placed bbox expanded by
+ *  `offsets`. When `ground` the floor is the ground plane (z=0) — `nz` is
+ *  ignored; with the ground off the floor is a clearance `nz` below the object's
+ *  bottom (a full box around a free-floating object). */
+export function domainBox(placed: BBox, offsets: DomainOffsets, ground: boolean): BBox {
   return {
-    min: [c[0]! - sideM / 2, c[1]! - sideM / 2, 0],
-    max: [c[0]! + sideM / 2, c[1]! + sideM / 2, sideM],
+    min: [
+      placed.min[0]! - offsets.nx,
+      placed.min[1]! - offsets.ny,
+      ground ? 0 : placed.min[2]! - offsets.nz,
+    ],
+    max: [
+      placed.max[0]! + offsets.px,
+      placed.max[1]! + offsets.py,
+      placed.max[2]! + offsets.pz,
+    ],
   };
 }

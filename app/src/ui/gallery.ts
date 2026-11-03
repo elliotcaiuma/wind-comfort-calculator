@@ -9,8 +9,16 @@
 // cases are loaded once by main.ts (P3.8) and handed in; only the (mutable)
 // upload list is re-read on refresh, so `refresh()` reflects a fresh upload
 // (P3.7) or a completed rename/delete.
+import * as THREE from "three";
 import { objectStore } from "../data/objectStore";
 import { cleanName, MAX_NAME_LEN } from "../data/objectModel";
+import { bakeConfigStore } from "../data/bakeConfigStore";
+import {
+  bakeTransform,
+  scaleBox,
+  scaleVertices,
+  transformThreeVertices,
+} from "../data/bakeConfig";
 import { thetaDeg, type CaseEntry } from "../data/cases";
 import {
   azimuthsOf,
@@ -58,9 +66,14 @@ function disposeMesh(mesh: {
 }
 
 /** Render a card's thumbnail to a PNG data URL ("" when the card has no mesh
- *  source). Baked objects fetch their PLY; uploads parse the bytes in hand. */
+ *  source). Baked objects fetch their PLY; uploads parse the bytes in hand. An
+ *  uploaded card reflects its saved Setup config (flip + scale), so its cache key
+ *  includes the config's `updatedAt` — editing the config re-renders the thumbnail. */
 async function thumbnailFor(card: GalleryCard): Promise<string> {
-  const cached = thumbCache.get(card.id);
+  const cfg =
+    card.kind === "uploaded" ? await bakeConfigStore.get(card.id) : undefined;
+  const cacheKey = cfg ? `${card.id}@${cfg.updatedAt}` : card.id;
+  const cached = thumbCache.get(cacheKey);
   if (cached) return cached;
   const src = card.thumb;
   if (!src) return "";
@@ -72,13 +85,24 @@ async function thumbnailFor(card: GalleryCard): Promise<string> {
       disposeMesh(bm.mesh);
     } else {
       const bm = parseBuildingPly(src.ply);
+      if (cfg) {
+        // scale the mesh uniformly (raw PLY units → metres) then re-orient by the
+        // saved flip, so the card shows the object as the solve will bake it. The
+        // float height is a pure z-translation — renderObjectThumb re-frames on the
+        // mesh bbox, so it needn't be applied.
+        const t = bakeTransform(scaleBox(bm.bbox, cfg.scale), cfg.flip);
+        const pos = bm.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+        const srcArr = pos.array as Float32Array;
+        pos.array.set(transformThreeVertices(scaleVertices(srcArr, cfg.scale), t));
+        pos.needsUpdate = true;
+      }
       url = renderObjectThumb(bm.mesh);
       disposeMesh(bm.mesh);
     }
   } catch {
     url = ""; // a missing/broken PLY just leaves the placeholder
   }
-  thumbCache.set(card.id, url);
+  thumbCache.set(cacheKey, url);
   return url;
 }
 

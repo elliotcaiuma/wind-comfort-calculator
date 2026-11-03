@@ -37,7 +37,7 @@ three.js or DOM anywhere else here.
 | `npz.ts` | `.npz` (float32) loader via `fflate` | P |
 | `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName`/`uploadName` (pure; the P3.3 IndexedDB store persists it) | P |
 | `objectStore.ts` | IndexedDB persistence for uploads — `add · list · get · rename · remove` (browser API, fact-checked) | S |
-| `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`domainBox`/`presetDomainSide`) + `bakeTransform`/`transformForBake` (the closed form that keeps the Setup preview mesh aligned to the domain box); wind reuses `flowDirection` | P |
+| `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip`/`DomainOffsets` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`scaleBox`/`scaleVertices`/`domainBox`/`presetOffsets`/`presetForOffsets`) + `seatHeight` (the "no ground → no elevation" rule) + `bakeTransform`/`transformForBake`/`transformThreeVertices` (the closed form that keeps the Setup preview mesh aligned to the domain box); wind reuses `flowDirection` | P |
 | `bakeConfigStore.ts` | IndexedDB persistence for per-object pre-bake configs (Phase 3C) — `get · save · remove` keyed by `objectId` (browser API, fact-checked); a gallery delete cascades here via main.ts | S |
 
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.

@@ -11,6 +11,7 @@ import {
   inRegion,
   integrateStreamline,
   planeSeedGrid,
+  upwindReach,
   type BBox,
   type GridBox,
   type UniformField,
@@ -251,6 +252,33 @@ describe("bboxCenter: the midpoint of a box's min/max", () => {
   it("handles a non-origin-centred, non-symmetric box", () => {
     const bbox: BBox = { min: [1, 2, 3], max: [9, 10, 11] };
     eq(bboxCenter(bbox), [5, 6, 7]);
+  });
+});
+
+describe("upwindReach: distance from a point to the face the wind enters through", () => {
+  it("axis-aligned +x wind reaches the −x face", () => {
+    const domain: BBox = { min: [-20, -10, 0], max: [20, 10, 40] };
+    const center: Vec3 = [0, 0, 20];
+    expect(upwindReach(domain, center, [1, 0, 0])).toBeCloseTo(20, 12); // 0 − (−20)
+  });
+  it("axis-aligned −x wind reaches the +x face", () => {
+    const domain: BBox = { min: [-20, -10, 0], max: [20, 10, 40] };
+    const center: Vec3 = [0, 0, 20];
+    expect(upwindReach(domain, center, [-1, 0, 0])).toBeCloseTo(20, 12); // 20 − 0
+  });
+  it("an elevated wind picks the closest face along the ray", () => {
+    // dir 45° up in x/z — the −x face (30 away) is closer than the floor (40
+    // below the centre along the ray), so the reach is the x-axis distance.
+    const domain: BBox = { min: [-30, -10, 0], max: [30, 10, 60] };
+    const center: Vec3 = [0, 0, 40]; // 30 to −x face, 40 down to the floor
+    const dir: Vec3 = [Math.SQRT1_2, 0, Math.SQRT1_2];
+    expect(upwindReach(domain, center, dir)).toBeCloseTo(30 / Math.SQRT1_2, 12);
+  });
+  it("reaches a non-zero floor/top via the z axis", () => {
+    const domain: BBox = { min: [-10, -10, 5], max: [10, 10, 50] };
+    const center: Vec3 = [0, 0, 10];
+    expect(upwindReach(domain, center, [0, 0, 1])).toBeCloseTo(5, 12); // 10 − 5
+    expect(upwindReach(domain, center, [0, 0, -1])).toBeCloseTo(40, 12); // 50 − 10
   });
 });
 

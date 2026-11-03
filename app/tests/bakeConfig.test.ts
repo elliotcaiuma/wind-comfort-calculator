@@ -15,11 +15,13 @@ import {
   domainBox,
   objectMaxDim,
   placeFlipped,
-  presetDomainSide,
-  presetForSide,
+  presetOffsets,
+  presetForOffsets,
+  scaleBox,
   transformForBake,
   transformThreeVertices,
   type BakeConfig,
+  type DomainOffsets,
   type Flip,
 } from "../src/data/bakeConfig";
 import { foamToThree, type BBox, type Vec3 } from "../src/viewer/geometry";
@@ -59,30 +61,38 @@ describe("applyFlip (90° quarter-turns, composed x→y→z)", () => {
   });
 });
 
-describe("objectMaxDim / preset sizing", () => {
+describe("objectMaxDim / scaleBox / preset offsets", () => {
   it("returns the largest bbox dimension", () => {
     expect(objectMaxDim(box([0, 0, 0], [2, 3, 4]))).toBe(4);
     expect(objectMaxDim(box([0, 0, 0], [4, 3, 2]))).toBe(4);
   });
-  it("scales the preset side off the object's largest dimension (2x/4x/8x)", () => {
-    expect(presetDomainSide(2, "small")).toBe(4);
-    expect(presetDomainSide(2, "medium")).toBe(8);
-    expect(presetDomainSide(2, "large")).toBe(16);
+  it("scaleBox scales the bbox uniformly", () => {
+    expect(scaleBox(box([1, 2, 3], [4, 5, 6]), 2)).toEqual(box([2, 4, 6], [8, 10, 12]));
+    expect(scaleBox(box([-1, 0, 5], [1, 2, 7]), 0.5)).toEqual(box([-0.5, 0, 2.5], [0.5, 1, 3.5]));
   });
-  it("maps a side back to its preset, or null when custom", () => {
-    expect(presetForSide(2, 4)).toBe("small");
-    expect(presetForSide(2, 8)).toBe("medium");
-    expect(presetForSide(2, 16)).toBe("large");
-    expect(presetForSide(2, 12)).toBeNull();
+  it("presetOffsets applies (factor−1)/2 × maxDim to the five upper clearances, nz 0", () => {
+    expect(presetOffsets(2, "small")).toEqual({ px: 1, nx: 1, py: 1, ny: 1, pz: 1, nz: 0 });
+    expect(presetOffsets(2, "medium")).toEqual({ px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 0 });
+    expect(presetOffsets(2, "large")).toEqual({ px: 7, nx: 7, py: 7, ny: 7, pz: 7, nz: 0 });
+  });
+  it("presetForOffsets maps clearances back to a preset, or null when custom", () => {
+    expect(presetForOffsets(2, presetOffsets(2, "small"))).toBe("small");
+    expect(presetForOffsets(2, presetOffsets(2, "medium"))).toBe("medium");
+    expect(presetForOffsets(2, presetOffsets(2, "large"))).toBe("large");
+    expect(presetForOffsets(2, { px: 3, nx: 4, py: 3, ny: 3, pz: 3, nz: 0 })).toBeNull();
+    expect(presetForOffsets(2, { px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 1 })).toBeNull();
   });
 });
 
 describe("defaultBakeConfig", () => {
-  it("starts un-flipped, medium domain, 10 m/s toward +x on the horizon", () => {
+  it("starts un-flipped, scale 1, grounded, medium domain, 10 m/s toward +x", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
     expect(c.objectId).toBe("obj-9");
     expect(c.flip).toEqual({ x: 0, y: 0, z: 0 });
-    expect(c.domainSide).toBe(16); // 4 x medium(4)
+    expect(c.scale).toBe(1);
+    expect(c.ground).toBe(true);
+    expect(c.floatHeight).toBe(0);
+    expect(c.domain).toEqual(presetOffsets(4, "medium")); // offset 3 = (4−1)/2·4
     expect(c.windSpeed).toBe(10);
     expect(c.windAzimuth).toBe(0);
     expect(c.windElevation).toBe(0);
@@ -105,12 +115,12 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
   });
 
   it("saved fields override the defaults, new fields fall back", () => {
-    // a record written before meshRefinement/boundaryLayer/turbulenceModel/
-    // iterations existed (Phase 3C S2) — those keys are simply absent.
+    // a record written before scale/ground/floatHeight/domain (and the earlier
+    // meshRefinement/boundaryLayer/turbulenceModel/iterations) existed — those
+    // keys are simply absent.
     const stale: Partial<BakeConfig> = {
       objectId: "obj-9",
       flip: { x: 1, y: 0, z: 0 },
-      domainSide: 20,
       windSpeed: 15,
       windAzimuth: 90,
       windElevation: 30,
@@ -118,12 +128,15 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     };
     const c = coalesceBakeConfig(stale, defaults);
     expect(c.flip).toEqual({ x: 1, y: 0, z: 0 });
-    expect(c.domainSide).toBe(20);
     expect(c.windSpeed).toBe(15);
     expect(c.windAzimuth).toBe(90);
     expect(c.windElevation).toBe(30);
     expect(c.updatedAt).toBe(50);
-    // the four fields a stale record lacks are back-filled from the defaults
+    // the fields a stale record lacks are back-filled from the defaults
+    expect(c.scale).toBe(1);
+    expect(c.ground).toBe(true);
+    expect(c.floatHeight).toBe(0);
+    expect(c.domain).toEqual(defaults.domain);
     expect(c.meshRefinement).toBe("medium");
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
@@ -197,17 +210,56 @@ describe("placeFlipped (re-orient + re-seat grounded/centred)", () => {
   });
 });
 
-describe("domainBox (grounded box of the preset side)", () => {
-  it("is centred on the object in x/y, sits on the ground, top = side", () => {
-    const d = domainBox(box([-1, -1, 0], [1, 1, 3]), 8);
-    expect(d.min).toEqual([-4, -4, 0]);
-    expect(d.max).toEqual([4, 4, 8]);
+describe("placeFlipped / bakeTransform with a float height", () => {
+  it("seats the object's bottom at floatHeight instead of 0", () => {
+    const placed = placeFlipped(box([-1, -1, 0], [1, 1, 3]), IDENTITY_FLIP, 7);
+    expect(placed.min).toEqual([-1, -1, 7]);
+    expect(placed.max).toEqual([1, 1, 10]);
   });
-  it("tracks a non-origin object centre", () => {
-    // centre (11, 0); side 6 -> x [8,14], y [-3,3], grounded, top at 6
-    const d = domainBox(box([10, -1, 0], [12, 1, 3]), 6);
-    expect(d.min).toEqual([8, -3, 0]);
-    expect(d.max).toEqual([14, 3, 6]);
+  it("bakeTransform's z offset seats the mesh at floatHeight (corners still map)", () => {
+    const bbox = box([3, -1, 2], [9, 4, 11]);
+    const t = bakeTransform(bbox, { x: 1, y: 2, z: 1 }, 5);
+    const placed = placeFlipped(bbox, { x: 1, y: 2, z: 1 }, 5);
+    const min: Vec3 = [Infinity, Infinity, Infinity];
+    const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+    for (const x of [bbox.min[0]!, bbox.max[0]!])
+      for (const y of [bbox.min[1]!, bbox.max[1]!])
+        for (const z of [bbox.min[2]!, bbox.max[2]!]) {
+          const p = transformForBake([x, y, z], t);
+          for (let a = 0; a < 3; a++) {
+            if (p[a]! < min[a]!) min[a] = p[a]!;
+            if (p[a]! > max[a]!) max[a] = p[a]!;
+          }
+        }
+    expect(min).toEqual(placed.min);
+    expect(max).toEqual(placed.max);
+    expect(placed.min[2]).toBe(5);
+  });
+});
+
+describe("domainBox (clearances around a placed object)", () => {
+  const off: DomainOffsets = { px: 3, nx: 2, py: 4, ny: 1, pz: 5, nz: 2 };
+  it("symmetric offsets expand every upper face by the same clearance", () => {
+    const sym = presetOffsets(2, "medium"); // px=nx=py=ny=pz=3, nz=0
+    const d = domainBox(box([-1, -1, 0], [1, 1, 3]), sym, true);
+    expect(d.min).toEqual([-4, -4, 0]); // −1−3, −1−3, floor 0
+    expect(d.max).toEqual([4, 4, 6]); // 1+3, 1+3, 3+3
+  });
+  it("expands the placed bbox by the clearances; ground on floors at z=0", () => {
+    const d = domainBox(box([-1, -1, 0], [1, 1, 3]), off, true);
+    expect(d.min).toEqual([-3, -2, 0]); // −1−2, −1−1, floor 0 (nz ignored)
+    expect(d.max).toEqual([4, 5, 8]); // 1+3, 1+4, 3+5
+  });
+  it("ground off floors at the object bottom − nz", () => {
+    const d = domainBox(box([-1, -1, 0], [1, 1, 3]), off, false);
+    expect(d.min).toEqual([-3, -2, -2]); // 0 − nz(2)
+    expect(d.max).toEqual([4, 5, 8]);
+  });
+  it("a floated object keeps its floor at the ground when grounded", () => {
+    // object seated at floatHeight 2, grounded → floor stays 0 (not 2 − nz)
+    const d = domainBox(box([-1, -1, 2], [1, 1, 5]), off, true);
+    expect(d.min[2]).toBe(0);
+    expect(d.max[2]).toBe(10); // 5 + pz(5)
   });
 });
 
