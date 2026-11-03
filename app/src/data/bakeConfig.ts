@@ -172,29 +172,37 @@ export function seatHeight(ground: boolean, floatHeight: number): number {
 /** The six clearances a preset implies: the offset `(factor − 1)/2 × maxDim`
  *  applied to the four horizontal + the top clearances (so the domain spans
  *  `factor × maxDim` across the object, matching the old `presetDomainSide`
- *  sizing), and `nz = 0` (a grounded solve's floor is the ground). */
-export function presetOffsets(objectMaxDim: number, preset: DomainPreset): DomainOffsets {
+ *  sizing), and `nz = 0` when grounded (the floor is the ground) or the same
+ *  offset when free (a full box around a floating object — the domain then
+ *  extends below z=0 by the −z clearance). */
+export function presetOffsets(
+  objectMaxDim: number,
+  preset: DomainPreset,
+  ground = true
+): DomainOffsets {
   const offset = ((DOMAIN_FACTOR[preset] - 1) / 2) * objectMaxDim;
-  return { px: offset, nx: offset, py: offset, ny: offset, pz: offset, nz: 0 };
+  return { px: offset, nx: offset, py: offset, ny: offset, pz: offset, nz: ground ? 0 : offset };
 }
 
 /** Which preset a set of clearances matches for this object (null when custom):
- *  the five upper clearances must equal one preset offset and `nz` must be 0 —
- *  lets the Setup tab's preset seg reflect the current clearances without a
- *  separate "custom" mode. */
+ *  the five upper clearances + the floor clearance must equal one preset offset —
+ *  `nz` is the same offset when `ground` is false, 0 when true — lets the Setup
+ *  tab's preset seg reflect the current clearances without a separate "custom"
+ *  mode. */
 export function presetForOffsets(
   objectMaxDim: number,
-  offsets: DomainOffsets
+  offsets: DomainOffsets,
+  ground = true
 ): DomainPreset | null {
   for (const p of Object.keys(DOMAIN_FACTOR) as DomainPreset[]) {
-    const o = presetOffsets(objectMaxDim, p);
+    const o = presetOffsets(objectMaxDim, p, ground);
     if (
-      offsets.nz === 0 &&
       Math.abs(o.px - offsets.px) < 1e-6 &&
       Math.abs(o.nx - offsets.nx) < 1e-6 &&
       Math.abs(o.py - offsets.py) < 1e-6 &&
       Math.abs(o.ny - offsets.ny) < 1e-6 &&
-      Math.abs(o.pz - offsets.pz) < 1e-6
+      Math.abs(o.pz - offsets.pz) < 1e-6 &&
+      Math.abs(o.nz - offsets.nz) < 1e-6
     )
       return p;
   }

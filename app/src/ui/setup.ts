@@ -302,10 +302,12 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     // clearances are explicit world metres).
     const oldPreset = presetForOffsets(
       objectMaxDim(scaleBox(st.bbox, st.config.scale)),
-      st.config.domain
+      st.config.domain,
+      st.config.ground
     );
     st.config.scale = Number(scale.slider.value);
-    if (oldPreset) st.config.domain = presetOffsets(scaledMaxDim(st), oldPreset);
+    if (oldPreset)
+      st.config.domain = presetOffsets(scaledMaxDim(st), oldPreset, st.config.ground);
     loadDomainControls(scaledMaxDim(st));
     rebuildAll();
     fitView(); // scale changes the object's size — reframe so it stays in view
@@ -349,8 +351,23 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   groundTgl.textContent = "Ground";
   groundTgl.addEventListener("click", () => {
     if (!st) return;
-    st.config.ground = !st.config.ground;
+    const wasGround = st.config.ground;
+    st.config.ground = !wasGround;
+    // The floor clearance flips with the ground state so the domain visibly
+    // changes: a grounded solve floors at z=0 (nz ignored) while a free-air solve
+    // needs clearance below the object — the domain then extends through z=0.
+    // Re-derive it from the OLD ground's preset (so a preset domain follows), or
+    // for a custom domain mirror the top clearance when going free / zero it when
+    // grounding.
+    const preset = presetForOffsets(scaledMaxDim(st), st.config.domain, wasGround);
+    if (preset) {
+      st.config.domain = presetOffsets(scaledMaxDim(st), preset, st.config.ground);
+    } else {
+      st.config.domain.nz = st.config.ground ? 0 : st.config.domain.pz;
+    }
     syncGroundControls();
+    syncDomainControls();
+    loadDomainSliderValues();
     rebuildAll();
   });
   panel.appendChild(groundTgl);
@@ -377,7 +394,7 @@ export function makeSetup(container: HTMLElement): SetupHandle {
     ],
     (preset) => {
       if (!st) return;
-      st.config.domain = presetOffsets(scaledMaxDim(st), preset);
+      st.config.domain = presetOffsets(scaledMaxDim(st), preset, st.config.ground);
       syncDomainControls();
       loadDomainSliderValues();
       rebuildDomainBox();
@@ -665,10 +682,11 @@ export function makeSetup(container: HTMLElement): SetupHandle {
   }
 
   // The S/M/L seg mirrors the active preset (presetForOffsets) — none when the
-  // six clearances don't match a preset (or nz ≠ 0).
+  // six clearances don't match a preset (the floor clearance nz must equal the
+  // preset's own value, 0 grounded / offset free).
   function syncDomainControls(): void {
     if (!st) return;
-    const active = presetForOffsets(scaledMaxDim(st), st.config.domain);
+    const active = presetForOffsets(scaledMaxDim(st), st.config.domain, st.config.ground);
     for (const [preset, b] of presetBtns)
       b.classList.toggle("active", preset === active);
   }

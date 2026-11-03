@@ -82,6 +82,16 @@ describe("objectMaxDim / scaleBox / preset offsets", () => {
     expect(presetForOffsets(2, { px: 3, nx: 4, py: 3, ny: 3, pz: 3, nz: 0 })).toBeNull();
     expect(presetForOffsets(2, { px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 1 })).toBeNull();
   });
+  it("free air (ground=false) gives the floor the same clearance as the top", () => {
+    // a free-air solve has no ground plane, so the domain is a full box around the
+    // object: nz = the preset offset (not 0), and it round-trips through the preset.
+    expect(presetOffsets(2, "medium", false)).toEqual({
+      px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 3,
+    });
+    expect(presetForOffsets(2, presetOffsets(2, "medium", false), false)).toBe("medium");
+    // a grounded nz (0) does not match the free-air preset, and vice-versa
+    expect(presetForOffsets(2, presetOffsets(2, "medium"), false)).toBeNull();
+  });
 });
 
 describe("defaultBakeConfig", () => {
