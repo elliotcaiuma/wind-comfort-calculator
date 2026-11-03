@@ -17,11 +17,10 @@ export const DEFAULT_PAGE: Page = "gallery";
 export type PageAction =
   | { type: "nav"; page: Page } // a top-bar tab was chosen
   | { type: "view-object" } // "View" on a gallery card -> open it in the Viewer
-  | { type: "simulate-object" } // Viewer object-mode "Simulate" -> Workbench (pre-select it)
-  | { type: "after-upload" }; // a PLY drop finished -> stays on the Workbench (Panel 1)
+  | { type: "simulate-object" }; // Viewer object-mode "Simulate" -> Workbench (pre-select it)
 
 /** Which page an action lands on. Centralizes the "action -> page" mapping so
- *  nav.ts, gallery.ts and upload.ts all agree (and it stays node-testable). */
+ *  nav.ts and gallery.ts agree (and it stays node-testable). */
 export function targetPage(action: PageAction): Page {
   switch (action.type) {
     case "nav":
@@ -29,8 +28,6 @@ export function targetPage(action: PageAction): Page {
     case "view-object":
       return "viewer";
     case "simulate-object":
-      return "workbench";
-    case "after-upload":
       return "workbench";
   }
 }

@@ -1,33 +1,23 @@
-// Phase 5 W2: the workbench project model (data/workbenchModel.ts) — the
-// ANSYS-style .wcc schema: a named workbench of named groups, each group a
-// batch (objectIds refs + one shared BatchConditions). Spec:
-// .claude/PHASE-5-WORKBENCH.md §4 (files/archive) + §9 (seam signatures) +
-// §2 (the workbench-name-follows-the-first-group rule).
+// Phase 5 W2 (re-scoped): the workbench project model (data/workbenchModel.ts)
+// — the ANSYS-style .wcc schema, v2 FLAT batch (a named workbench of objectIds +
+// one shared BatchConditions; the v1 named-groups schema is rejected). Spec:
+// .claude/PHASE-5-WORKBENCH.md §4 (files/archive) + §9 (seam signatures).
 import { describe, expect, it } from "vitest";
 import {
-  addGroup,
-  addObjectsToGroup,
+  addObjects,
   defaultConditions,
   newWorkbench,
   projectFromJSON,
   projectToJSON,
-  removeGroup,
-  removeObjectEverywhere,
-  renameGroup,
+  removeObject,
+  renameWorkbench,
   sanitizeProject,
   setConditions,
   validateProject,
-  workbenchName,
-  type Group,
   type WorkbenchProject,
 } from "../src/data/workbenchModel";
 
-const g = (name: string, objectIds: string[] = [], id = "g" + name): Group => ({
-  id,
-  name,
-  objectIds,
-  conditions: defaultConditions(),
-});
+const p = (): WorkbenchProject => newWorkbench();
 
 describe("defaultConditions", () => {
   it("is the doc §6 default set", () => {
@@ -45,109 +35,71 @@ describe("defaultConditions", () => {
   });
 });
 
-describe("workbenchName — the name follows the FIRST group", () => {
-  it("no groups → empty (the header shows the fallback)", () => {
-    expect(workbenchName([])).toBe("");
-  });
-  it("the first group's name, not the second's", () => {
-    expect(workbenchName([g("tower"), g("block")])).toBe("tower");
+describe("newWorkbench", () => {
+  it("is empty, unnamed, v2, with default conditions", () => {
+    expect(newWorkbench()).toEqual({
+      version: 2,
+      name: "",
+      objectIds: [],
+      conditions: defaultConditions(),
+    });
   });
 });
 
-describe("renameGroup", () => {
-  const p = (): WorkbenchProject => ({ version: 1, name: "tower", groups: [g("tower"), g("block")] });
-
-  it("renaming group 1 renames the workbench", () => {
-    const next = renameGroup(p(), "gtower", "mast");
-    expect(next.name).toBe("mast");
-    expect(next.groups[0]!.name).toBe("mast");
-  });
-  it("renaming another group does NOT rename the workbench", () => {
-    const next = renameGroup(p(), "gblock", "slab");
-    expect(next.name).toBe("tower");
-    expect(next.groups[1]!.name).toBe("slab");
-  });
-  it("unknown group id → unchanged", () => {
-    expect(renameGroup(p(), "nope", "x")).toEqual(p());
+describe("renameWorkbench", () => {
+  it("sets the name directly (no first-group rule in v2)", () => {
+    expect(renameWorkbench(p(), "tower").name).toBe("tower");
   });
   it("does not mutate the input", () => {
     const before = p();
-    renameGroup(before, "gtower", "mast");
-    expect(before.name).toBe("tower");
-    expect(before.groups[0]!.name).toBe("tower");
+    renameWorkbench(before, "tower");
+    expect(before.name).toBe("");
   });
 });
 
-describe("group list ops", () => {
-  it("addGroup appends; removeGroup drops by id", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower", ["o1"]));
-    expect(p.groups).toHaveLength(1);
-    p = removeGroup(p, "gtower");
-    expect(p.groups).toHaveLength(0);
+describe("object refs (flat batch)", () => {
+  it("addObjects appends, de-duplicating ids already present", () => {
+    let w = newWorkbench();
+    w = addObjects(w, ["o1"]);
+    w = addObjects(w, ["o2", "o1", "o3"]);
+    expect(w.objectIds).toEqual(["o1", "o2", "o3"]);
   });
-  it("newWorkbench is empty + unnamed, version 1", () => {
-    expect(newWorkbench()).toEqual({ version: 1, name: "", groups: [] });
+  it("addObjects with an empty list → unchanged", () => {
+    const before = p();
+    expect(addObjects(before, [])).toEqual(before);
   });
-});
-
-describe("object refs inside groups", () => {
-  it("addObjectsToGroup appends, de-duplicating ids already present", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower", ["o1"]));
-    p = addObjectsToGroup(p, "gtower", ["o2", "o1", "o3"]);
-    expect(p.groups[0]!.objectIds).toEqual(["o1", "o2", "o3"]);
-  });
-  it("addObjectsToGroup on an unknown group → unchanged", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower"));
-    expect(addObjectsToGroup(p, "nope", ["o1"])).toEqual(p);
-  });
-  it("removeObjectEverywhere drops the id from ALL groups (objects are global)", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower", ["o1", "o2"]));
-    p = addGroup(p, g("block", ["o2", "o3"]));
-    p = removeObjectEverywhere(p, "o2");
-    expect(p.groups[0]!.objectIds).toEqual(["o1"]);
-    expect(p.groups[1]!.objectIds).toEqual(["o3"]);
+  it("removeObject drops the id; unknown id → unchanged", () => {
+    let w = addObjects(p(), ["o1", "o2"]);
+    w = removeObject(w, "o2");
+    expect(w.objectIds).toEqual(["o1"]);
+    expect(removeObject(w, "nope")).toEqual(w);
   });
 });
 
 describe("sanitizeProject — stale-id cleanup on load / object delete", () => {
   it("drops objectIds that no longer exist in the library", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower", ["o1", "gone"]));
-    p = addGroup(p, g("block", ["gone", "o3"]));
-    const next = sanitizeProject(p, ["o1", "o3"]);
-    expect(next.groups[0]!.objectIds).toEqual(["o1"]);
-    expect(next.groups[1]!.objectIds).toEqual(["o3"]);
+    const w = addObjects(p(), ["o1", "gone"]);
+    expect(sanitizeProject(w, ["o1", "o3"]).objectIds).toEqual(["o1"]);
   });
   it("does not mutate the input", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower", ["o1", "gone"]));
-    sanitizeProject(p, ["o1"]);
-    expect(p.groups[0]!.objectIds).toEqual(["o1", "gone"]);
+    const w = addObjects(p(), ["o1", "gone"]);
+    sanitizeProject(w, ["o1"]);
+    expect(w.objectIds).toEqual(["o1", "gone"]);
   });
 });
 
 describe("setConditions", () => {
-  it("replaces one group's conditions; the others are untouched", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("a"));
-    p = addGroup(p, g("b"));
+  it("replaces the shared conditions", () => {
     const faster = { ...defaultConditions(), windSpeed: 20 };
-    const next = setConditions(p, "ga", faster);
-    expect(next.groups[0]!.conditions).toEqual(faster);
-    expect(next.groups[1]!.conditions).toEqual(defaultConditions());
+    expect(setConditions(p(), faster).conditions).toEqual(faster);
   });
 });
 
 describe("JSON round-trip (.wcc file body)", () => {
   it("projectToJSON → projectFromJSON is identity", () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower", ["o1", "o2"]));
-    p = renameGroup(p, "gtower", "tower");
-    expect(projectFromJSON(projectToJSON(p))).toEqual(p);
+    let w = addObjects(p(), ["o1", "o2"]);
+    w = renameWorkbench(w, "tower");
+    expect(projectFromJSON(projectToJSON(w))).toEqual(w);
   });
   it("malformed JSON → null", () => {
     expect(projectFromJSON("{nope")).toBeNull();
@@ -155,61 +107,58 @@ describe("JSON round-trip (.wcc file body)", () => {
 });
 
 describe("validateProject — the honest load guard", () => {
-  const good = () => {
-    let p = newWorkbench();
-    p = addGroup(p, g("tower", ["o1"]));
-    return projectToJSON(p);
-  };
+  const good = (): string => projectToJSON(addObjects(renameWorkbench(p(), "tower"), ["o1"]));
 
   it("accepts a well-formed project (unknown extra fields are tolerated)", () => {
     const j = JSON.parse(good());
     j.futureField = 42;
-    expect(validateProject(j)?.groups).toHaveLength(1);
+    expect(validateProject(j)?.objectIds).toEqual(["o1"]);
   });
-  it("rejects: wrong/missing version, non-object, missing groups", () => {
+  it("rejects: wrong/missing version, non-object, missing objectIds/conditions", () => {
     expect(validateProject(null)).toBeNull();
     expect(validateProject(42)).toBeNull();
-    let j = JSON.parse(good());
-    j.version = 2;
+    // v1 (named-groups) is rejected outright — no migration.
+    const v1 = JSON.parse(good());
+    v1.version = 1;
+    v1.groups = [];
+    expect(validateProject(v1)).toBeNull();
+    const j = JSON.parse(good());
+    j.version = 3;
     expect(validateProject(j)).toBeNull();
-    j = JSON.parse(good());
-    j.version = 1;
-    delete j.groups;
-    expect(validateProject(j)).toBeNull();
+    const j2 = JSON.parse(good());
+    delete j2.objectIds;
+    expect(validateProject(j2)).toBeNull();
   });
-  it("rejects: malformed group entries", () => {
-    let j = JSON.parse(good());
-    j.groups[0].objectIds = ["o1", 7];
-    expect(validateProject(j)).toBeNull();
-    j = JSON.parse(good());
-    j.groups[0].name = 3;
+  it("rejects: a non-string object id", () => {
+    const j = JSON.parse(good());
+    j.objectIds = ["o1", 7];
     expect(validateProject(j)).toBeNull();
   });
   it("rejects: conditions with a bad enum or out-of-range value", () => {
-    let j = JSON.parse(good());
-    j.groups[0].conditions.turbulenceModel = "kOmegaSSS";
+    const j = JSON.parse(good());
+    j.conditions.turbulenceModel = "kOmegaSSS";
     expect(validateProject(j)).toBeNull();
-    j = JSON.parse(good());
-    j.groups[0].conditions.windSpeed = 99;
-    expect(validateProject(j)).toBeNull();
-    j = JSON.parse(good());
-    j.groups[0].conditions.iterations = 5;
-    expect(validateProject(j)).toBeNull();
+    const j2 = JSON.parse(good());
+    j2.conditions.windSpeed = 99;
+    expect(validateProject(j2)).toBeNull();
+    const j3 = JSON.parse(good());
+    j3.conditions.iterations = 5;
+    expect(validateProject(j3)).toBeNull();
   });
   it("rejects: sweep flag not a boolean", () => {
     const j = JSON.parse(good());
-    j.groups[0].conditions.sweep.enabled = "on";
+    j.conditions.sweep.enabled = "on";
     expect(validateProject(j)).toBeNull();
   });
   it("rejects: sweep angles outside the §6 control ranges (0–359 / 1–360 / 1–180)", () => {
-    let j = JSON.parse(good());
-    j.groups[0].conditions.sweep.startDeg = 360;
+    const j = JSON.parse(good());
+    j.conditions.sweep.startDeg = 360;
     expect(validateProject(j)).toBeNull();
-    j = JSON.parse(good());
-    j.groups[0].conditions.sweep.endDeg = 0;
-    expect(validateProject(j)).toBeNull();
-    j = JSON.parse(good());
-    j.groups[0].conditions.sweep.stepDeg = 360;
-    expect(validateProject(j)).toBeNull();
+    const j2 = JSON.parse(good());
+    j2.conditions.sweep.endDeg = 0;
+    expect(validateProject(j2)).toBeNull();
+    const j3 = JSON.parse(good());
+    j3.conditions.sweep.stepDeg = 360;
+    expect(validateProject(j3)).toBeNull();
   });
 });

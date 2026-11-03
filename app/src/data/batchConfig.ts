@@ -6,6 +6,8 @@
 // the queue reducer is ui/workbenchQueue.ts (W4), the DOM is ui/workbench.ts.
 // No DOM, no IndexedDB, no three.js.
 import {
+  presetOffsets,
+  type BakeConfig,
   type DomainPreset,
   type Flip,
   type MeshRefinement,
@@ -132,47 +134,35 @@ export interface ObjectBakeFields {
   floatHeight: number;
 }
 
-/** The POST /api/jobs body for one job: the shared conditions + the object's
- *  own bake fields + the job's swept φ. `iters` is what the mock runner
- *  consumes today; the rest document the real runner's per-job fields
- *  (PHASE-3B-DESIGN §8) — the queue never changes across that swap. */
-export interface JobPayload {
-  iters: number;
-  object: string;
-  speed: number;
-  /** elevation (data frame) — the θ display value converted via `thetaDeg`. */
-  el: number;
-  /** the JOB's swept azimuth, not the base φ. */
-  az: number;
-  flip: Flip;
-  scale: number;
-  ground: boolean;
-  /** 0 when the ground is off ("no ground → no elevation"). */
-  floatHeight: number;
-  domainPreset: DomainPreset;
-  mesh: MeshRefinement;
-  boundaryLayer: boolean;
-  turbulence: TurbulenceModel;
-}
-
-export function jobPayload(
+/** Build the full `BakeConfig` the solve POST sends for one job — the server's
+ *  `POST /api/jobs` takes `{ ply, config }` where `config` is a complete
+ *  `BakeConfig` (the same shape the single-object Setup flow sends). It folds
+ *  the object's own bake fields (flip / scale / ground / floatHeight) together
+ *  with the batch's shared conditions (speed / θ→elevation / mesh / solver) and
+ *  the JOB's swept azimuth, deriving the six domain offsets from the shared
+ *  preset against the object's raw max dimension (`rawMaxDim` — the un-scaled
+ *  PLY bbox max dim, multiplied by `scale` inside so the preset sizes off the
+ *  real metre size). `updatedAt` is 0 — the server ignores it. */
+export function bakeConfigForJob(
   spec: JobSpec,
   bake: ObjectBakeFields,
-  c: BatchConditions
-): JobPayload {
+  c: BatchConditions,
+  rawMaxDim: number
+): BakeConfig {
   return {
-    iters: c.iterations,
-    object: spec.objectId,
-    speed: c.windSpeed,
-    el: thetaDeg(c.windTheta),
-    az: spec.phiDeg,
-    flip: bake.flip,
+    objectId: spec.objectId,
+    flip: { ...bake.flip },
     scale: bake.scale,
     ground: bake.ground,
     floatHeight: bake.ground ? bake.floatHeight : 0,
-    domainPreset: c.domainPreset,
-    mesh: c.meshRefinement,
+    domain: presetOffsets(rawMaxDim * bake.scale, c.domainPreset, bake.ground),
+    windSpeed: c.windSpeed,
+    windAzimuth: spec.phiDeg,
+    windElevation: thetaDeg(c.windTheta),
+    meshRefinement: c.meshRefinement,
     boundaryLayer: c.boundaryLayer,
-    turbulence: c.turbulenceModel,
+    turbulenceModel: c.turbulenceModel,
+    iterations: c.iterations,
+    updatedAt: 0,
   };
 }

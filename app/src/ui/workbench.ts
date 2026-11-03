@@ -1,21 +1,23 @@
-// The Workbench page (Phase 5 — see .claude/PHASE-5-WORKBENCH.md): three
-// pipeline panels — 1 · WORKBENCH → 2 · CONDITIONS → 3 · SOLVE — that replace
-// the old Upload + Setup tabs. A workbench is an ANSYS-style project (a .wcc
-// file of named groups; §4); a group is a batch — N objects + one shared
-// condition set + a wind-angle sweep — queued on the client over the
-// one-active-job server (§10).
+// The Workbench page (Phase 5 redesign — see .claude/PHASE-5-WORKBENCH.md and
+// the redesign plan .claude/plans/before-moving-on-i-stateless-nygaard.md): a
+// card-based overview (Object / Conditions / Solve) that expands to full-screen
+// details with a ← Back button. A workbench is ONE flat batch — a named .wcc
+// project of `objectIds` (refs into the global object library) + one shared
+// `BatchConditions` (wind / sweep / mesh / solver) — queued over the one-active-job
+// server (§10). Named groups were dropped (the user asked for a flat batch).
 //
-// W2 (this file now): Panel 1 — the workbench header (name + archive + New),
-// the group tree (titled blocks: object rows + per-object ⚙ + add-objects),
-// the archive slide-out (list / Load / Save / Delete), and the .wcc
-// save/open file flows (File System Access API with download/upload fallback,
-// §4.3). W3 fills Panel 2 (the active group's conditions), W4 Panel 3 (the
-// run). The old pages stay mounted-but-unroutable until W5.
+// The page is an internal view router over `#page-workbench`:
+//   overview → header (name + archive + New) + three clickable brief cards
+//   object → full-screen object grid (multi-file .ply upload, rename/delete,
+//            per-object flip/scale/ground)
+//   conditions → 3D preview (ui/preview.ts) + the shared condition controls
+//   solve → Run batch + per-job rows with live convergence (SSE)
+// The header (back / name / archive / New) stays mounted across views.
 //
-// Scene (DOM + IndexedDB + File System Access API): fact-checked on :5174, not
-// node-tested — the page logic is carved into pure seams
+// Scene (DOM + IndexedDB + File System Access API + EventSource): fact-checked
+// on :5174, not node-tested — the page logic is carved into pure seams
 // (data/workbenchModel.ts, data/batchConfig.ts, ui/workbenchQueue.ts,
-// ui/pages.ts); data/workbenchStore.ts is the IndexedDB adapter.
+// ui/pages.ts, solve/*); data/workbenchStore.ts is the IndexedDB adapter.
 import { cleanName, MAX_NAME_LEN, type UploadedObject } from "../data/objectModel";
 import { makeLabelledRow, makeSegGroup } from "./row";
 import { makeNumberBox } from "./editableValue";
@@ -33,21 +35,20 @@ import {
   objectMaxDim,
   IDENTITY_FLIP,
   transformThreeVertices,
+  unsupportedSolveReason,
 } from "../data/bakeConfig";
+import { thetaDeg } from "../data/cases";
 import { objectStore } from "../data/objectStore";
 import { bakeConfigStore } from "../data/bakeConfigStore";
+import { plyBytesToBase64 } from "../data/plyBase64";
 import {
-  type Group,
   type WorkbenchProject,
-  addGroup,
-  addObjectsToGroup,
-  newGroup,
+  addObjects,
   newWorkbench,
   projectFromJSON,
   projectToJSON,
-  removeGroup,
-  removeObjectEverywhere,
-  renameGroup,
+  removeObject,
+  renameWorkbench,
   sanitizeProject,
   setConditions,
 } from "../data/workbenchModel";
@@ -58,14 +59,30 @@ import {
 } from "../data/workbenchStore";
 import {
   anglesFor,
-  baseOf,
+  batchJobs,
+  bakeConfigForJob,
   groupNames,
   nextGroupStart,
   type BatchConditions,
+  type JobSpec,
+  type ObjectBakeFields,
   type SweepConfig,
 } from "../data/batchConfig";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
 import { renderObjectThumb } from "../viewer/thumb";
+import { makePreview, type PreviewConditions } from "./preview";
+import {
+  initialQueue,
+  enqueue,
+  advance,
+  bindJob,
+  applyEvent,
+  isActiveTerminal,
+  batchSummary,
+} from "./workbenchQueue";
+import { initialSolveState, isTerminalPhase, type SolveUiState } from "../solve/uiState";
+import { type SolveEvent } from "../solve/contract";
+import { renderConvergence } from "./solveProgress";
 
 /** The File System Access API pickers are Chromium-only and not in the TS
  *  lib.dom — declare the two used here (createWritable IS in lib.dom; the
@@ -88,13 +105,10 @@ interface FSPermissionHandle extends FileSystemFileHandle {
 }
 
 /** One workbench in the in-memory working copy: the validated project + its
- *  registry identity (null until the first persist registers it).
- *  `pendingName` is the header name held while this workbench has no groups —
- *  per-workbench, so switching can't leak one project's name into another's. */
+ *  registry identity (null until the first persist registers it). */
 interface Active {
   project: WorkbenchProject;
   record: Omit<WorkbenchRecord, "name" | "savedAt" | "projectJSON"> | null;
-  pendingName: string;
 }
 
 export interface WorkbenchCallbacks {
@@ -105,12 +119,21 @@ export interface WorkbenchCallbacks {
 
 export interface WorkbenchHandle {
   refresh: () => Promise<void>;
-  /** The Viewer's object-mode Simulate: land on the group containing the
-   *  object (§12) with its row open. */
+  /** The Viewer's object-mode Simulate: land on the object in the Object detail. */
   select: (objectId: string) => void;
 }
 
-/** The W2 Panel-1 state + DOM, assembled once. */
+/** The four views the page routes between. `overview` is the card home; the
+ *  rest are full-screen details reached by clicking a card (← Back returns). */
+type View = "overview" | "object" | "conditions" | "solve";
+
+/** One batch job's display row: its spec (label + POST source) + its solve
+ *  state, kept in batch order and updated live from the queue reducer. */
+interface Row {
+  spec: JobSpec;
+  state: SolveUiState;
+}
+
 export function makeWorkbench(
   container: HTMLElement,
   cbs: WorkbenchCallbacks = {}
@@ -118,53 +141,22 @@ export function makeWorkbench(
   const wb = document.createElement("div");
   wb.className = "wb";
 
-  const PANELS = [
-    ["1", "Workbench"],
-    ["2", "Conditions"],
-    ["3", "Solve"],
-  ] as const;
-  const bodies: Record<number, HTMLElement> = {};
-  PANELS.forEach(([num, title], i) => {
-    if (i > 0) {
-      const arrow = document.createElement("div");
-      arrow.className = "wb-arrow";
-      arrow.setAttribute("aria-hidden", "true");
-      arrow.textContent = "→";
-      wb.appendChild(arrow);
-    }
-    const panel = document.createElement("section");
-    panel.className = "wb-panel";
-    const head = document.createElement("h2");
-    head.className = "wb-panelhead";
-    head.textContent = `${num} · ${title}`;
-    const body = document.createElement("div");
-    body.className = "wb-panelbody";
-    bodies[i] = body;
-    panel.append(head, body);
-    wb.appendChild(panel);
-  });
-  container.appendChild(wb);
-
-  // ---- state ----
-  let objects: UploadedObject[] = [];
-  let active: Active | null = null; // null until refresh() resolves one
-  let activeGroupId: string | null = null;
-  const cfgOpen = new Set<string>(); // object ids with the ⚙ block open
-  const savedMsg = new Map<string, string>(); // "Saved." per object (survives re-render)
-  let selectedId: string | null = null; // the pre-selected row's highlight (select)
-  let wantScroll: string | null = null; // one-shot: scroll that row into view
-  let pendingSelect: string | null = null; // select() before the first refresh
-  let archiveOpen = false;
-
-  // ---- Panel 1 skeleton (header + groups + ＋group) ----
-  const p1 = bodies[0]!;
+  // ---- header (persistent across views): ← Back | name input | archive | New ----
   const header = document.createElement("div");
   header.className = "wb-header";
+
+  const backBtn = document.createElement("button");
+  backBtn.type = "button";
+  backBtn.className = "reset-view wb-back";
+  backBtn.textContent = "← Back to workbench";
+  backBtn.addEventListener("click", () => setView("overview"));
+
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.maxLength = MAX_NAME_LEN;
   nameInput.className = "gallery-rename-input wb-nameinput";
-  nameInput.title = "workbench name — follows the first group's name";
+  nameInput.title = "workbench name";
+
   const archiveWrap = document.createElement("div");
   archiveWrap.className = "wb-archivewrap";
   const archiveBtn = actionBtn("⊞ Workbench archive");
@@ -178,27 +170,65 @@ export function makeWorkbench(
   const archivePanelHost = document.createElement("div");
   archivePanelHost.className = "wb-archive";
   archiveWrap.append(archiveBtn, archivePanelHost);
-  header.append(nameInput, archiveWrap, newBtn);
+
+  header.append(backBtn, nameInput, archiveWrap, newBtn);
 
   const status = document.createElement("p");
   status.className = "wb-status";
-  const groupsHost = document.createElement("div");
-  groupsHost.className = "wb-groups";
-  const addGroupBtn = actionBtn("＋ group");
-  addGroupBtn.addEventListener("click", addGroupFlow);
-  p1.append(header, status, groupsHost, addGroupBtn);
 
-  // ---- Panel 2 skeleton: the ACTIVE group's conditions (§6) — built once,
-  //      re-pointed by syncConditions() on every render ----
-  const p2 = bodies[1]!;
-  const countLine = document.createElement("div");
-  countLine.className = "wb-count";
-  const condHint = document.createElement("p");
-  condHint.className = "wb-hint";
-  condHint.textContent = "Add a group to set conditions.";
-  const condHost = document.createElement("div");
-  condHost.className = "wb-conditions";
-  p2.append(countLine, condHint, condHost);
+  wb.append(header, status);
+
+  // ---- the four view bodies (persistent; only the active one is shown) ----
+  const overviewBody = document.createElement("div");
+  overviewBody.className = "wb-view";
+  const objectBody = document.createElement("div");
+  objectBody.className = "wb-view wb-objdetail";
+  const condBody = document.createElement("div");
+  condBody.className = "wb-view wb-conditions";
+  const solveBody = document.createElement("div");
+  solveBody.className = "wb-view wb-solve";
+  const viewBodies: Record<View, HTMLElement> = {
+    overview: overviewBody,
+    object: objectBody,
+    conditions: condBody,
+    solve: solveBody,
+  };
+  wb.append(overviewBody, objectBody, condBody, solveBody);
+  container.appendChild(wb);
+
+  // ---- state ----
+  let objects: UploadedObject[] = [];
+  let active: Active | null = null;
+  let view: View = "overview";
+  const cfgOpen = new Set<string>(); // object ids with the ⚙ block open
+  const savedMsg = new Map<string, string>(); // "Saved." per object (survives re-render)
+  let selectedId: string | null = null; // the highlighted / previewed object
+  let wantScroll: string | null = null; // one-shot: scroll that object into view
+  let pendingSelect: string | null = null; // select() before the first refresh
+  let archiveOpen = false;
+  // solve state (the queue reducer is the pure seam; `rows` + `running` mirror it
+  // for display, in batch order)
+  let queue = initialQueue();
+  let rows: Row[] = [];
+  let running = false;
+  let rejectN = 0;
+
+  // ---- Conditions detail: the 3D preview + the shared condition controls ----
+  const previewWrap = document.createElement("div");
+  previewWrap.className = "wb-previewwrap";
+  const panel = document.createElement("div");
+  panel.className = "wb-configpanel";
+  condBody.append(previewWrap, panel);
+  const preview = makePreview(previewWrap);
+
+  const objectRow = makeLabelledRow("Object");
+  const objectSel = document.createElement("select");
+  objectRow.slot.appendChild(objectSel);
+  objectSel.addEventListener("change", () => {
+    selectedId = objectSel.value || null;
+    void refreshPreview();
+  });
+  panel.appendChild(objectRow.row);
 
   const speedRow = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
   const thetaRow = sliderRow("θ", 0, 180, 1, "°", 0);
@@ -221,7 +251,10 @@ export function makeWorkbench(
       ["medium", "Medium"],
       ["large", "Large"],
     ],
-    (v) => mutate({ domainPreset: v }, true)
+    (v) => {
+      mutateCond({ domainPreset: v }, true);
+      previewConditionsLive();
+    }
   );
   domainSlot.appendChild(domainSeg);
   const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
@@ -231,7 +264,7 @@ export function makeWorkbench(
       ["medium", "Medium"],
       ["fine", "Fine"],
     ],
-    (v) => mutate({ meshRefinement: v }, true)
+    (v) => mutateCond({ meshRefinement: v }, true)
   );
   refineSlot.appendChild(refineSeg);
   const { row: blRow, slot: blSlot } = makeLabelledRow("Boundary layer");
@@ -246,11 +279,11 @@ export function makeWorkbench(
       ["kOmegaSST", "k-ω SST"],
       ["kEpsilon", "k-ε"],
     ],
-    (v) => mutate({ turbulenceModel: v }, true)
+    (v) => mutateCond({ turbulenceModel: v }, true)
   );
   modelSlot.appendChild(modelSeg);
   const iterRow = sliderRow("Iterations", 100, 3000, 100, "", 0);
-  condHost.append(
+  panel.append(
     speedRow.row,
     thetaRow.row,
     phiRow.row,
@@ -265,157 +298,179 @@ export function makeWorkbench(
     iterRow.row
   );
 
-  // ---- Panel 2 logic: edits land on the ACTIVE group (§6 — group switch
-  //      re-points, no cross-group bleed) ----
-  const currentGroup = (): Group | null =>
-    active?.project.groups.find((g) => g.id === activeGroupId) ?? null;
-
-  function persistThenRender(): void {
-    ensureRecord();
-    void persist().then(render);
-  }
-
-  /** Mutate the active group's conditions in memory; `persistNow` also saves
-   *  the working copy. Sliders mutate on `input` (no save per drag tick) and
-   *  persist on `change`; seg/tgl clicks persist immediately. */
-  function mutate(patch: Partial<BatchConditions>, persistNow: boolean): void {
-    const g = currentGroup();
-    if (!g) return;
-    active!.project = setConditions(active!.project, g.id, { ...g.conditions, ...patch });
-    syncCount();
+  // ---- the shared-condition mutators (flat — no group) ----
+  function mutateCond(patch: Partial<BatchConditions>, persistNow: boolean): void {
+    const a = active;
+    if (!a) return;
+    a.project = setConditions(a.project, { ...a.project.conditions, ...patch });
     if (persistNow) persistThenRender();
   }
-
   function mutateSweep(patch: Partial<SweepConfig>, persistNow: boolean): void {
-    const g = currentGroup();
-    if (!g) return;
-    active!.project = setConditions(active!.project, g.id, {
-      ...g.conditions,
-      sweep: { ...g.conditions.sweep, ...patch },
+    const a = active;
+    if (!a) return;
+    a.project = setConditions(a.project, {
+      ...a.project.conditions,
+      sweep: { ...a.project.conditions.sweep, ...patch },
     });
     syncSweepRows();
-    syncCount();
     if (persistNow) persistThenRender();
   }
 
-  /** Bind a slider row to a condition field: `input` mutates (a drag AND a
-   *  typed-box commit — makeNumberBox dispatches the slider's `input`), and
-   *  `change` (drag end / box commit) is the one persist point. */
+  /** Push the current shared conditions into the preview (lightweight — the
+   *  mesh isn't re-parsed; only the domain box + wind arrow rebuild). */
+  function previewConditionsLive(): void {
+    const a = active;
+    if (!a) return;
+    preview.setConditions(previewConditions(a.project.conditions));
+  }
+
   function wireSlider(
-    r: {
-      row: HTMLElement;
-      slider: HTMLInputElement;
-      box: { input: HTMLInputElement; set: (v: number) => void };
-    },
-    write: (v: number) => void
+    r: { row: HTMLElement; slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } },
+    write: (v: number) => void,
+    livePreview: boolean
   ): void {
-    r.slider.addEventListener("input", () => write(Number(r.slider.value)));
+    r.slider.addEventListener("input", () => {
+      write(Number(r.slider.value));
+      if (livePreview) previewConditionsLive();
+    });
     const onCommit = (): void => {
-      if (currentGroup()) persistThenRender();
+      if (active) persistThenRender();
     };
     r.slider.addEventListener("change", onCommit);
     r.box.input.addEventListener("change", onCommit);
   }
-  wireSlider(speedRow, (v) => mutate({ windSpeed: v }, false));
-  wireSlider(thetaRow, (v) => mutate({ windTheta: v }, false));
-  wireSlider(phiRow, (v) => mutate({ basePhi: v }, false));
-  wireSlider(startRow, (v) => mutateSweep({ startDeg: v }, false));
-  wireSlider(endRow, (v) => mutateSweep({ endDeg: v }, false));
-  wireSlider(stepRow, (v) => mutateSweep({ stepDeg: v }, false));
-  wireSlider(iterRow, (v) => mutate({ iterations: v }, false));
+  wireSlider(speedRow, (v) => mutateCond({ windSpeed: v }, false), false);
+  wireSlider(thetaRow, (v) => mutateCond({ windTheta: v }, false), true);
+  wireSlider(phiRow, (v) => mutateCond({ basePhi: v }, false), true);
+  wireSlider(startRow, (v) => mutateSweep({ startDeg: v }, false), true);
+  wireSlider(endRow, (v) => mutateSweep({ endDeg: v }, false), true);
+  wireSlider(stepRow, (v) => mutateSweep({ stepDeg: v }, false), true);
+  wireSlider(iterRow, (v) => mutateCond({ iterations: v }, false), false);
   sweepTgl.addEventListener("click", () => {
-    const g = currentGroup();
-    if (!g) return;
-    mutateSweep({ enabled: !g.conditions.sweep.enabled }, true);
+    const a = active;
+    if (!a) return;
+    mutateSweep({ enabled: !a.project.conditions.sweep.enabled }, true);
+    previewConditionsLive();
   });
   blTgl.addEventListener("click", () => {
-    const g = currentGroup();
-    if (!g) return;
-    mutate({ boundaryLayer: !g.conditions.boundaryLayer }, true);
+    const a = active;
+    if (!a) return;
+    mutateCond({ boundaryLayer: !a.project.conditions.boundaryLayer }, true);
   });
 
-  /** The Start/End/Step rows follow the sweep toggle (hidden while off). */
   function syncSweepRows(): void {
-    const on = currentGroup()?.conditions.sweep.enabled ?? false;
+    const on = active?.project.conditions.sweep.enabled ?? false;
     for (const r of [startRow.row, endRow.row, stepRow.row])
       r.style.display = on ? "" : "none";
   }
 
-  /** The live "n objects × m angles = J jobs" readout for the active group. */
-  function syncCount(): void {
-    const g = currentGroup();
-    if (!g) {
-      countLine.textContent = "";
-      return;
-    }
-    const n = g.objectIds.length;
-    const m = anglesFor(g.conditions.sweep, g.conditions.basePhi).length;
-    countLine.textContent =
-      `${n} object${n === 1 ? "" : "s"} × ${m} angle${m === 1 ? "" : "s"} = ` +
-      `${n * m} job${n * m === 1 ? "" : "s"}`;
+  /** The preview's wind/direction/domain, folded from the shared conditions (the
+   *  preview shows the batch's FIRST angle — the base φ or the sweep's start). */
+  function previewConditions(c: BatchConditions): PreviewConditions {
+    return {
+      windSpeed: c.windSpeed,
+      windAzimuth: anglesFor(c.sweep, c.basePhi)[0]!,
+      windElevation: thetaDeg(c.windTheta),
+      domainPreset: c.domainPreset,
+    };
   }
 
-  /** Re-point every control at the active group (render() calls it) — a group
-   *  switch must not bleed the previous group's values into the controls, and
-   *  with no active group the block is a hint + inert controls. */
-  function syncConditions(): void {
-    const g = currentGroup();
-    condHint.textContent = g ? "" : "Add a group to set conditions.";
-    condHint.style.display = g ? "none" : "";
-    condHost
-      .querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")
-      .forEach((el) => {
-        el.disabled = g === null;
-      });
-    if (g) {
-      const c = g.conditions;
-      speedRow.slider.value = String(c.windSpeed);
-      speedRow.box.set(c.windSpeed);
-      thetaRow.slider.value = String(c.windTheta);
-      thetaRow.box.set(c.windTheta);
-      phiRow.slider.value = String(c.basePhi);
-      phiRow.box.set(c.basePhi);
-      startRow.slider.value = String(c.sweep.startDeg);
-      startRow.box.set(c.sweep.startDeg);
-      endRow.slider.value = String(c.sweep.endDeg);
-      endRow.box.set(c.sweep.endDeg);
-      stepRow.slider.value = String(c.sweep.stepDeg);
-      stepRow.box.set(c.sweep.stepDeg);
-      iterRow.slider.value = String(c.iterations);
-      iterRow.box.set(c.iterations);
-      domainBtns.forEach((b, v) => b.classList.toggle("active", v === c.domainPreset));
-      refineBtns.forEach((b, v) => b.classList.toggle("active", v === c.meshRefinement));
-      modelBtns.forEach((b, v) => b.classList.toggle("active", v === c.turbulenceModel));
-      sweepTgl.classList.toggle("active", c.sweep.enabled);
-      blTgl.classList.toggle("active", c.boundaryLayer);
-    }
-    syncSweepRows();
-    syncCount();
-  }
-
-  // ---- the status line ----
-  const setStatus = (msg: string): void => {
-    status.textContent = msg;
+  const previewSelectedId = (): string | null => {
+    const a = active;
+    if (!a) return null;
+    if (selectedId && a.project.objectIds.includes(selectedId)) return selectedId;
+    return a.project.objectIds[0] ?? null;
   };
 
+  async function refreshPreview(): Promise<void> {
+    const id = previewSelectedId();
+    if (!id) {
+      preview.clear();
+      return;
+    }
+    const obj = objects.find((o) => o.id === id);
+    if (!obj) {
+      preview.clear();
+      return;
+    }
+    const { config } = await resolvedObjectConfig(obj);
+    await preview.load(id, config, previewConditions(requireActive().project.conditions));
+  }
+
+  function syncConditions(): void {
+    const a = active;
+    const c = a?.project.conditions;
+    if (!a || !c) {
+      objectSel.replaceChildren();
+      panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
+        el.disabled = true;
+      });
+      syncSweepRows();
+      return;
+    }
+    panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
+      el.disabled = false;
+    });
+    speedRow.slider.value = String(c.windSpeed);
+    speedRow.box.set(c.windSpeed);
+    thetaRow.slider.value = String(c.windTheta);
+    thetaRow.box.set(c.windTheta);
+    phiRow.slider.value = String(c.basePhi);
+    phiRow.box.set(c.basePhi);
+    startRow.slider.value = String(c.sweep.startDeg);
+    startRow.box.set(c.sweep.startDeg);
+    endRow.slider.value = String(c.sweep.endDeg);
+    endRow.box.set(c.sweep.endDeg);
+    stepRow.slider.value = String(c.sweep.stepDeg);
+    stepRow.box.set(c.sweep.stepDeg);
+    iterRow.slider.value = String(c.iterations);
+    iterRow.box.set(c.iterations);
+    domainBtns.forEach((b, v) => b.classList.toggle("active", v === c.domainPreset));
+    refineBtns.forEach((b, v) => b.classList.toggle("active", v === c.meshRefinement));
+    modelBtns.forEach((b, v) => b.classList.toggle("active", v === c.turbulenceModel));
+    sweepTgl.classList.toggle("active", c.sweep.enabled);
+    blTgl.classList.toggle("active", c.boundaryLayer);
+    syncSweepRows();
+
+    objectSel.replaceChildren();
+    for (const id of a.project.objectIds) {
+      const o = objects.find((x) => x.id === id);
+      if (!o) continue;
+      const opt = document.createElement("option");
+      opt.value = o.id;
+      opt.textContent = o.name;
+      objectSel.appendChild(opt);
+    }
+    const sel = previewSelectedId();
+    objectSel.value = sel ?? "";
+    void refreshPreview();
+  }
+
   // ---- persistence (the §4.2 layer-3 rule: every edit rewrites the record) ----
-  function ensureRecord(): void {
-    if (!active) active = { project: newWorkbench(), record: null, pendingName: "" };
+  function ensureRecord(): NonNullable<Active["record"]> {
+    if (!active) active = { project: newWorkbench(), record: null };
     if (!active.record)
       active.record = { id: crypto.randomUUID(), source: "internal" };
+    return active.record;
   }
 
   async function persist(): Promise<void> {
-    if (!active || !active.record) return;
+    if (!active) return;
+    const rec = ensureRecord(); // a freshly-created workbench has no record until its first edit
     const r: WorkbenchRecord = {
-      id: active.record.id,
+      id: rec.id,
       name: active.project.name,
       savedAt: Date.now(),
-      source: active.record.source,
-      fileHandle: active.record.fileHandle,
+      source: rec.source,
+      fileHandle: rec.fileHandle,
       projectJSON: projectToJSON(active.project),
     };
     await workbenchStore.save(r);
+  }
+
+  function persistThenRender(): void {
+    ensureRecord();
+    void persist().then(render);
   }
 
   const requireActive = (): Active => {
@@ -425,27 +480,22 @@ export function makeWorkbench(
 
   const ids = (): string[] => objects.map((o) => o.id);
 
-  /** The registry identity of a record (everything except the derived
-   *  name/savedAt/projectJSON). */
   const recordOf = (r: WorkbenchRecord): Active["record"] => ({
     id: r.id,
     source: r.source,
     fileHandle: r.fileHandle,
   });
 
-  /** Adopt a project as the active working copy: sanitize stale ids, land on
-   *  the FIRST group, clear the open/selected state, close the archive. For
-   *  explicit loads (archive Load, file open, the first refresh) — a plain
-   *  refresh() keeps the current group instead. */
+  /** Adopt a project as the active working copy: sanitize stale ids, reset the
+   *  view + open/selected state, close the archive. */
   function adopt(p: WorkbenchProject, record: Active["record"]): void {
-    active = { project: sanitizeProject(p, ids()), record, pendingName: "" };
-    activeGroupId = active.project.groups[0]?.id ?? null;
+    active = { project: sanitizeProject(p, ids()), record };
     cfgOpen.clear();
     selectedId = null;
     archiveOpen = false;
+    view = "overview";
   }
 
-  // ---- refresh: the source of truth is the registry (§4.2) ----
   async function refresh(): Promise<void> {
     objects = await objectStore.list();
     const records = await workbenchStore.list();
@@ -453,36 +503,18 @@ export function makeWorkbench(
     if (active && rec) {
       const kept = records.find((r) => r.id === rec.id);
       if (kept) {
-        // a plain refresh KEEPS the current group + open state (it runs on
-        // every page show and after object renames/deletes)
         const p = projectOfRecord(kept) ?? newWorkbench();
-        active = {
-          project: sanitizeProject(p, ids()),
-          record: recordOf(kept),
-          pendingName: active.pendingName,
-        };
+        active = { project: sanitizeProject(p, ids()), record: recordOf(kept) };
       } else {
-        // dropped from the registry (archive Delete) → keep the in-memory
-        // project but unregistered; the next edit re-registers it (lossless).
         active = { ...active, record: null };
       }
     }
     if (!active) {
       const latest = [...records].sort((a, b) => b.savedAt - a.savedAt)[0];
       if (latest) adopt(projectOfRecord(latest) ?? newWorkbench(), recordOf(latest));
-      else active = { project: newWorkbench(), record: null, pendingName: "" };
+      else active = { project: newWorkbench(), record: null };
     }
-    // non-null: the block above materialized a working copy (adopt() assigns
-    // through the closure, so the proof is requireActive's check)
-    const a = requireActive();
-    if (activeGroupId && !a.project.groups.some((g) => g.id === activeGroupId))
-      activeGroupId = null;
-    // a reload drops the in-memory active group — fall back to the first one
-    // (loadFlow does the same on an explicit Load).
-    if (!activeGroupId) activeGroupId = a.project.groups[0]?.id ?? null;
     if (pendingSelect) {
-      // a select() arrived before the first refresh — resolve it now
-      // (it may live in an archived workbench — see resolveSelect).
       const want = pendingSelect;
       pendingSelect = null;
       void resolveSelect(want);
@@ -490,24 +522,14 @@ export function makeWorkbench(
     render();
   }
 
-  // ---- header name: the §2 rule, in one direction ----
+  // ---- header name ----
   function syncHeaderName(): void {
-    const a = active;
-    nameInput.value =
-      a && a.project.groups.length > 0 ? a.project.groups[0]!.name : a?.pendingName ?? "";
+    nameInput.value = active?.project.name ?? "";
   }
-
   function commitHeaderName(): void {
-    if (!active) return; // the first refresh is still in flight — it re-renders
-    const a = active;
-    const name = cleanName(nameInput.value) ?? (a.project.groups[0]?.name ?? a.pendingName);
-    if (a.project.groups.length > 0) {
-      // the name follows the first group — editing the header renames GROUP 1
-      // (never the other groups).
-      a.project = renameGroup(a.project, a.project.groups[0]!.id, name);
-    } else {
-      a.pendingName = name; // no groups yet: held for the save file name
-    }
+    if (!active) return;
+    const name = cleanName(nameInput.value) ?? active.project.name;
+    active.project = renameWorkbench(active.project, name);
     void persist().then(render);
   }
   nameInput.addEventListener("change", commitHeaderName);
@@ -515,76 +537,24 @@ export function makeWorkbench(
     if (e.key === "Enter") (e.target as HTMLInputElement).blur();
   });
 
-  // ---- group flows (each awaits the first refresh if it's still in flight,
-  //      so a fast click on a fresh page can't throw on a null active) ----
   async function newWorkbenchFlow(): Promise<void> {
     if (!active) await refresh();
-    // the current one is always registered (persist on every edit), so
-    // switching is lossless (§4.3).
-    active = { project: newWorkbench(), record: null, pendingName: "" };
-    activeGroupId = null;
+    active = { project: newWorkbench(), record: null };
     cfgOpen.clear();
     selectedId = null;
+    view = "overview";
     render();
   }
 
-  async function addGroupFlow(): Promise<void> {
-    if (!active) await refresh();
-    const a = requireActive();
-    ensureRecord();
-    const n = a.project.groups.length + 1;
-    const group = newGroup(`Group ${n}`, crypto.randomUUID());
-    a.project = addGroup(a.project, group);
-    activeGroupId = group.id; // immediately active (§5)
-    cfgOpen.clear();
-    selectedId = null;
-    await persist();
-    render();
-  }
-
-  function activateGroup(id: string): void {
-    if (activeGroupId === id) return;
-    activeGroupId = id;
-    cfgOpen.clear();
-    selectedId = null; // the pre-selection belongs to the group it landed in
-    render();
-  }
-
-  async function deleteGroupFlow(g: Group): Promise<void> {
-    if (!window.confirm(`Delete group "${g.name}"? Its objects stay in the library.`))
-      return;
-    if (!active) await refresh();
-    const a = requireActive();
-    a.project = removeGroup(a.project, g.id);
-    if (activeGroupId === g.id) {
-      activeGroupId = a.project.groups[0]?.id ?? null;
-      cfgOpen.clear();
-      selectedId = null; // the active group changed — its open state is stale
-    }
-    await persist();
-    render();
-  }
-
-  function renameGroupFlow(g: Group, host: HTMLElement): void {
-    inlineRename(host, g.name, (name) => {
-      if (name && active) {
-        active.project = renameGroup(active.project, g.id, name);
-        void persist().then(render);
-      } else {
-        render();
-      }
-    });
-  }
-
-  // ---- object rows (the W1 rows, now inside a group block) ----
+  // ---- object flows ----
   async function deleteObjectFlow(o: UploadedObject): Promise<void> {
-    if (!window.confirm(`Delete object "${o.name}"? It is removed from every group.`))
+    if (!window.confirm(`Delete object "${o.name}"? It is removed from this workbench.`))
       return;
     await objectStore.remove(o.id);
     await bakeConfigStore.remove(o.id);
-    if (!active) await refresh(); // the awaits above widened the refresh race
+    if (!active) await refresh();
     const a = requireActive();
-    a.project = removeObjectEverywhere(a.project, o.id);
+    a.project = removeObject(a.project, o.id);
     cfgOpen.delete(o.id);
     await persist();
     await refresh();
@@ -604,10 +574,6 @@ export function makeWorkbench(
     });
   }
 
-  /** Double-click inline rename (group titles + object rows): swap the host's
-   *  contents for a `.gallery-rename-input`, commit on change/Enter via
-   *  `cleanName`, Escape reverts. `onCommit` gets the new name, or `null` for
-   *  revert / no change. */
   function inlineRename(
     host: HTMLElement,
     value: string,
@@ -639,8 +605,6 @@ export function makeWorkbench(
     input.addEventListener("click", (e) => e.stopPropagation());
   }
 
-  // ---- thumbnails (flip-only, the gallery pattern; scale is excluded — the
-  //      renderer re-frames on the bbox, so scale would show nothing) ----
   const thumbCache = new Map<string, string>();
   async function thumbFor(o: UploadedObject): Promise<string> {
     let cfg: BakeConfig | undefined;
@@ -649,7 +613,6 @@ export function makeWorkbench(
     } catch {
       return "";
     }
-    // no saved config yet (a fresh upload) → the raw mesh, no flip transform.
     const key = cfg ? `${o.id}@${cfg.updatedAt}` : o.id;
     const cached = thumbCache.get(key);
     if (cached) return cached;
@@ -660,8 +623,6 @@ export function makeWorkbench(
         | { array: Float32Array }
         | undefined;
       if (pos && cfg) {
-        // flip only (the gallery rule): scale would show nothing, the
-        // renderer re-frames on the mesh bbox.
         const t = bakeTransform(bm.bbox, cfg.flip);
         pos.array.set(transformThreeVertices(pos.array, t));
       }
@@ -674,7 +635,7 @@ export function makeWorkbench(
     return url;
   }
 
-  // ---- the per-object ⚙ block (lazy-built on first open) ----
+  // ---- the per-object ⚙ block (flip / scale / ground) ----
   async function buildCfgBlock(o: UploadedObject, block: HTMLElement): Promise<void> {
     let bm: BuildingMesh;
     try {
@@ -689,7 +650,6 @@ export function makeWorkbench(
       config: coalesceBakeConfig(saved, defaultBakeConfig(o.id, maxDim, Date.now())),
     };
 
-    // Ground face (flip) — Flip X/Y/Z + Reset + the flip-state readout.
     block.appendChild(section("Ground face (flip)"));
     const flipRow = document.createElement("div");
     flipRow.className = "wb-fliprow";
@@ -718,19 +678,15 @@ export function makeWorkbench(
     flipRow.appendChild(flipState);
     block.appendChild(flipRow);
 
-    // Scale — object only (the domain is the group's preset, Panel 2).
     block.appendChild(section("Scale"));
     const scale = sliderRow("Scale", 0.001, 1000, 0.001, " ×", 3);
     block.appendChild(scale.row);
-    // unit-less — the readout template adds the single trailing " m" (setup.ts
-    // pattern: `size W × D × H m`).
     const fmtM = (v: number): string =>
       v >= 100 ? `${Math.round(v)}` : v >= 10 ? `${v.toFixed(1)}` : `${v.toFixed(2)}`;
     const dimReadout = document.createElement("div");
     dimReadout.className = "wb-flipstate";
     block.appendChild(dimReadout);
 
-    // Ground & elevation — "no ground → no elevation".
     block.appendChild(section("Ground & elevation"));
     const { row: groundRow, slot: groundSlot } = makeLabelledRow("Ground");
     const groundTgl = document.createElement("button");
@@ -742,7 +698,6 @@ export function makeWorkbench(
     const height = sliderRow("Height", 0, maxDim * 10, maxDim / 10 || 1, " m", 2);
     block.appendChild(height.row);
 
-    // Save — through the global per-object store (shared across workbenches).
     const saveBtn = actionBtn("Save");
     const savedLine = document.createElement("span");
     savedLine.className = "wb-flipstate";
@@ -751,8 +706,8 @@ export function makeWorkbench(
       void bakeConfigStore
         .save(st.config)
         .then(() => {
-          savedMsg.set(o.id, "Saved."); // the re-render rebuilds this block
-          return refresh(); // the thumb cache key (updatedAt) changed
+          savedMsg.set(o.id, "Saved.");
+          return refresh();
         });
     });
     const saveRow = document.createElement("div");
@@ -782,7 +737,7 @@ export function makeWorkbench(
       const off = !st.config.ground;
       height.slider.disabled = off;
       height.box.input.disabled = off;
-      if (off) st.config.floatHeight = 0; // "no ground → no elevation"
+      if (off) st.config.floatHeight = 0;
       height.box.set(st.config.floatHeight);
       syncDims();
     }
@@ -811,10 +766,10 @@ export function makeWorkbench(
     syncGround();
   }
 
-  // ---- add objects to one group (multi-file drop, §5 naming rule) ----
-  async function submitUpload(g: Group, baseField: HTMLInputElement, files: File[]): Promise<void> {
+  // ---- add objects (multi-file drop; the flat batch, base-1…base-N naming) ----
+  async function submitUpload(baseField: HTMLInputElement, files: File[]): Promise<void> {
     if (files.length === 0) return;
-    const base = cleanName(baseField.value) ?? (g.name || "Object");
+    const base = cleanName(baseField.value) ?? "Object";
     const names = groupNames(
       base,
       files.length,
@@ -825,7 +780,7 @@ export function makeWorkbench(
     for (let i = 0; i < files.length; i++) {
       const file = files[i]!;
       try {
-        parseBuildingPly(await file.arrayBuffer()); // validate before storing
+        parseBuildingPly(await file.arrayBuffer());
       } catch {
         rejected.push(file.name);
         continue;
@@ -839,43 +794,30 @@ export function makeWorkbench(
       });
       newIds.push(id);
     }
-    if (!active) await refresh(); // the per-file awaits widened the refresh race
+    if (!active) await refresh();
     const a = requireActive();
-    a.project = addObjectsToGroup(a.project, g.id, newIds);
-    // §5: dropping objects into a still-default group (`Group N`) names it.
-    // A group the user already renamed keeps its name.
-    if (newIds.length && base !== g.name && /^Group \d+$/.test(g.name)) {
-      a.project = renameGroup(a.project, g.id, base);
-    }
-    // read the (possibly just-changed) name before refresh() swaps `active`
-    const groupName = a.project.groups.find((x) => x.id === g.id)?.name ?? g.name;
+    a.project = addObjects(a.project, newIds);
     await persist();
-    if (newIds.length) activeGroupId = g.id; // the drop lands you in the group
     await refresh();
     cbs.onObjectsChanged?.();
     setStatus(
       rejected.length
         ? `rejected ${rejected.join(", ")} (not a valid PLY)`
-        : `added ${newIds.length} object${newIds.length > 1 ? "s" : ""} to "${groupName}"`
+        : `added ${newIds.length} object${newIds.length > 1 ? "s" : ""}`
     );
   }
 
   // ---- select (the Viewer's object-mode Simulate, §12) ----
   function applySelect(objectId: string): void {
-    const g = requireActive().project.groups.find((gr) => gr.objectIds.includes(objectId));
-    if (!g) return;
-    activeGroupId = g.id;
-    cfgOpen.add(objectId);
-    selectedId = objectId; // the highlight survives the showPage refresh() that
-    wantScroll = objectId; // follows select() — only the scroll is one-shot
+    if (!requireActive().project.objectIds.includes(objectId)) return;
+    selectedId = objectId;
+    wantScroll = objectId;
+    view = "object";
     render();
   }
 
-  /** Land on the group containing `objectId` (first wins). §12: when the
-   *  object lives in an ARCHIVED (non-active) workbench, that workbench is
-   *  loaded first; when it is in no group, say so instead of no-oping. */
   async function resolveSelect(objectId: string): Promise<void> {
-    if (requireActive().project.groups.some((g) => g.objectIds.includes(objectId))) {
+    if (requireActive().project.objectIds.includes(objectId)) {
       applySelect(objectId);
       return;
     }
@@ -883,101 +825,85 @@ export function makeWorkbench(
     for (const r of records) {
       if (active?.record?.id === r.id) continue;
       const p = projectOfRecord(r);
-      if (p?.groups.some((g) => g.objectIds.includes(objectId))) {
-        await loadFlow(r); // activates the workbench on its first group
-        applySelect(objectId); // re-points at the containing group
+      if (p?.objectIds.includes(objectId)) {
+        await loadFlow(r);
+        applySelect(objectId);
         return;
       }
     }
     const o = objects.find((x) => x.id === objectId);
-    setStatus(o ? `"${o.name}" is not in any workbench group` : "object not found");
+    setStatus(o ? `"${o.name}" is not in this workbench` : "object not found");
   }
 
-  // ---- the render ----
+  // ---- view routing ----
+  function setView(v: View): void {
+    view = v;
+    for (const k of Object.keys(viewBodies) as View[])
+      viewBodies[k].style.display = k === v ? "" : "none";
+    backBtn.style.display = v === "overview" ? "none" : "";
+    if (v === "conditions") {
+      preview.resume();
+      syncConditions();
+    } else {
+      preview.pause();
+      if (v === "object") renderObjectDetail();
+      else if (v === "solve") renderSolve();
+      else renderOverview();
+    }
+  }
+
   function render(): void {
     syncHeaderName();
-    syncConditions(); // Panel 2 re-points at the active group
-    groupsHost.replaceChildren();
-    const a = active;
-    if (!a) {
-      groupsHost.appendChild(hint("loading…"));
-      newBtn.classList.remove("wb-newpulse");
-      return;
-    }
-    if (a.project.groups.length === 0) {
-      // §5 empty states: no workbench yet (unregistered, no groups) pulses
-      // New; a registered workbench that simply has no groups doesn't.
-      const fresh = a.record === null;
-      newBtn.classList.toggle("wb-newpulse", fresh);
-      groupsHost.appendChild(
-        hint(
-          fresh
-            ? "No workbench open — add a group or load one from the archive."
-            : "Add a group to start."
-        )
-      );
-    } else {
-      newBtn.classList.remove("wb-newpulse");
-    }
-    for (const g of a.project.groups) {
-      groupsHost.appendChild(groupBlock(g));
-    }
-    wantScroll = null; // one-shot — the next render is a plain re-render
+    setView(view);
     renderArchive();
   }
 
-  function groupBlock(g: Group): HTMLElement {
-    const block = document.createElement("div");
-    block.className = "wb-group" + (g.id === activeGroupId ? " active" : "");
-
-    // title bar: Group: <name> · count · ✕
-    const title = document.createElement("div");
-    title.className = "wb-grouptitle";
-    const nameHost = document.createElement("button");
-    nameHost.type = "button";
-    nameHost.className = "wb-groupname";
-    const label = document.createElement("span");
-    label.textContent = `Group: ${g.name}`;
-    nameHost.appendChild(label);
-    title.appendChild(nameHost);
-    const count = document.createElement("span");
-    count.className = "wb-groupcount";
-    const liveIds = g.objectIds.filter((id) => objects.some((o) => o.id === id));
-    count.textContent = `${liveIds.length} object${liveIds.length === 1 ? "" : "s"}`;
-    title.appendChild(count);
-    const delBtn = iconBtn("✕", `delete group ${g.name}`);
-    delBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void deleteGroupFlow(g);
-    });
-    title.appendChild(delBtn);
-    title.addEventListener("click", () => activateGroup(g.id));
-    nameHost.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      renameGroupFlow(g, nameHost);
-    });
-    block.appendChild(title);
-
-    // object rows
-    const list = document.createElement("div");
-    list.className = "wb-objlist";
-    for (const id of g.objectIds) {
-      const o = objects.find((x) => x.id === id);
-      if (o) list.appendChild(objectRow(g, o));
+  // ---- overview cards ----
+  function renderOverview(): void {
+    overviewBody.replaceChildren();
+    const a = active;
+    if (!a) {
+      overviewBody.appendChild(hint("loading…"));
+      newBtn.classList.remove("wb-newpulse");
+      return;
     }
-    if (liveIds.length === 0)
-      list.appendChild(hint("drop .ply files below to add objects to this group"));
-    block.appendChild(list);
+    const c = a.project.conditions;
+    const n = a.project.objectIds.length;
+    const m = anglesFor(c.sweep, c.basePhi).length;
+    newBtn.classList.toggle("wb-newpulse", a.record === null && n === 0);
+    const cards = document.createElement("div");
+    cards.className = "wb-cards";
+    cards.appendChild(
+      cardBlock("1", "Object", `${n} object${n === 1 ? "" : "s"}`, "＋ upload & manage objects", () =>
+        setView("object")
+      )
+    );
+    const sweepLine = c.sweep.enabled
+      ? `sweep ${c.sweep.startDeg}–${c.sweep.endDeg}° step ${c.sweep.stepDeg}°`
+      : "sweep off";
+    cards.appendChild(
+      cardBlock("2", "Conditions", `wind ${c.windSpeed} m/s · θ ${c.windTheta}°`, sweepLine, () =>
+        setView("conditions")
+      )
+    );
+    cards.appendChild(
+      cardBlock("3", "Solve", `${n} × ${m} = ${n * m} job${n * m === 1 ? "" : "s"}`, "run the batch", () =>
+        setView("solve")
+      )
+    );
+    overviewBody.appendChild(cards);
+  }
 
-    // add-objects: the group's base name + a multi-file picker
+  // ---- object detail ----
+  function renderObjectDetail(): void {
+    objectBody.replaceChildren();
     const addRow = document.createElement("div");
-    addRow.className = "wb-addrow";
+    addRow.className = "wb-addrow wb-objadd";
     const baseField = document.createElement("input");
     baseField.type = "text";
     baseField.maxLength = MAX_NAME_LEN;
     baseField.className = "upload-name wb-basefield";
-    baseField.placeholder = "group base name";
-    baseField.value = baseOf(g.name);
+    baseField.placeholder = "object base name";
     const picker = document.createElement("input");
     picker.type = "file";
     picker.accept = ".ply";
@@ -986,31 +912,49 @@ export function makeWorkbench(
     picker.addEventListener("change", () => {
       const files = Array.from(picker.files ?? []);
       picker.value = "";
-      void submitUpload(g, baseField, files).then(syncHeaderName);
+      void submitUpload(baseField, files);
     });
     addRow.append(baseField, picker);
-    block.appendChild(addRow);
+    objectBody.appendChild(addRow);
 
-    return block;
+    const a = active;
+    if (!a) {
+      objectBody.appendChild(hint("loading…"));
+      return;
+    }
+    const liveIds = a.project.objectIds.filter((id) => objects.some((o) => o.id === id));
+    if (liveIds.length === 0) {
+      objectBody.appendChild(hint("drop .ply files above to add objects"));
+      return;
+    }
+    const grid = document.createElement("div");
+    grid.className = "wb-objgrid";
+    for (const id of a.project.objectIds) {
+      const o = objects.find((x) => x.id === id);
+      if (o) grid.appendChild(objectCard(o));
+    }
+    objectBody.appendChild(grid);
+    wantScroll = null;
   }
 
-  function objectRow(g: Group, o: UploadedObject): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "wb-objrow" + (selectedId === o.id ? " selected" : "");
-    row.dataset.objectId = o.id;
+  function objectCard(o: UploadedObject): HTMLElement {
+    const card = document.createElement("div");
+    card.className = "wb-objcard" + (selectedId === o.id ? " selected" : "");
+    card.dataset.objectId = o.id;
+
+    const thumb = document.createElement("img");
+    thumb.className = "wb-thumb wb-thumb-lg";
+    thumb.alt = o.name;
+    thumb.style.visibility = "hidden";
+    void thumbFor(o).then((url) => {
+      if (url) {
+        thumb.src = url;
+        thumb.style.visibility = "visible";
+      }
+    });
 
     const line = document.createElement("div");
     line.className = "wb-objline";
-    const img = document.createElement("img");
-    img.className = "wb-thumb";
-    img.alt = o.name;
-    img.style.visibility = "hidden"; // until the thumbnail resolves
-    void thumbFor(o).then((url) => {
-      if (url) {
-        img.src = url;
-        img.style.visibility = "visible";
-      }
-    });
     const nameHost = document.createElement("span");
     nameHost.className = "wb-objname";
     nameHost.textContent = o.name;
@@ -1021,31 +965,277 @@ export function makeWorkbench(
     const gear = iconBtn("⚙", `config for ${o.name}`);
     gear.addEventListener("click", () => {
       if (cfgOpen.has(o.id)) cfgOpen.delete(o.id);
-      else {
-        cfgOpen.add(o.id);
-        activeGroupId = g.id; // the ⚙ you open is the group you're working in
-      }
-      render();
+      else cfgOpen.add(o.id);
+      renderObjectDetail();
     });
     const del = iconBtn("✕", `delete ${o.name}`);
     del.addEventListener("click", () => void deleteObjectFlow(o));
     acts.append(gear, del);
-    line.append(img, nameHost, acts);
-    row.appendChild(line);
+    line.append(nameHost, acts);
 
-    // the ⚙ config block (lazy-built on first open)
     const cfgBlock = document.createElement("div");
     cfgBlock.className = "wb-objcfg";
     const open = cfgOpen.has(o.id);
     cfgBlock.style.display = open ? "flex" : "none";
     if (open) void buildCfgBlock(o, cfgBlock);
-    row.appendChild(cfgBlock);
 
+    card.append(thumb, line, cfgBlock);
     if (wantScroll === o.id) {
-      // one-shot: scroll after render() re-appends the block.
-      setTimeout(() => row.scrollIntoView({ block: "center" }), 0);
+      setTimeout(() => card.scrollIntoView({ block: "center" }), 0);
     }
-    return row;
+    return card;
+  }
+
+  // ---- solve detail ----
+  function solveSummaryLine(): string {
+    const a = active;
+    const n = a?.project.objectIds.length ?? 0;
+    const m = a ? anglesFor(a.project.conditions.sweep, a.project.conditions.basePhi).length : 0;
+    if (rows.length === 0) return `${n} × ${m} = ${n * m} job${n * m === 1 ? "" : "s"}`;
+    const s = batchSummary(queue);
+    const parts = [
+      `${s.done} done`,
+      s.failed ? `${s.failed} failed` : null,
+      s.running ? `${s.running} running` : null,
+    ].filter(Boolean);
+    return `${n} × ${m} = ${n * m} jobs — ${parts.join(", ")}`;
+  }
+
+  function renderSolve(): void {
+    solveBody.replaceChildren();
+    const a = active;
+    if (!a) {
+      solveBody.appendChild(hint("loading…"));
+      return;
+    }
+    const runRow = document.createElement("div");
+    runRow.className = "wb-runrow";
+    const runBtn = actionBtn(running ? "Running…" : "Run batch");
+    runBtn.disabled = running;
+    runBtn.addEventListener("click", () => void runBatch());
+    runRow.appendChild(runBtn);
+    solveBody.appendChild(runRow);
+
+    const summary = document.createElement("div");
+    summary.className = "wb-summary";
+    summary.textContent = solveSummaryLine();
+    solveBody.appendChild(summary);
+
+    if (rows.length === 0) {
+      solveBody.appendChild(hint("no jobs yet — add objects and run the batch"));
+      return;
+    }
+    for (const row of rows) {
+      solveBody.appendChild(renderJobRow(row, queue.activeSpec === row.spec));
+    }
+  }
+
+  function renderJobRow(row: Row, isActive: boolean): HTMLElement {
+    const el = document.createElement("div");
+    el.className = "wb-solverow" + (isActive ? " active" : "");
+    const head = document.createElement("div");
+    head.className = "wb-jobhead";
+    const name = document.createElement("span");
+    name.className = "wb-jobname";
+    name.textContent = `${row.spec.objectName} @ ${row.spec.phiDeg}°`;
+    const badge = document.createElement("span");
+    badge.className = `wb-jobbadge ${row.state.phase}`;
+    badge.textContent = row.state.phase === "idle" ? "queued" : row.state.phase;
+    head.append(name, badge);
+    el.appendChild(head);
+
+    const st = row.state;
+    if (st.phase === "failed") {
+      const msg = document.createElement("div");
+      msg.className = "wb-jobstatus fail";
+      msg.textContent = `Failed: ${st.error ?? st.stage ?? "unknown"}`;
+      el.appendChild(msg);
+    } else if (st.phase === "done") {
+      const line = document.createElement("div");
+      line.className = "wb-jobstatus";
+      line.textContent = `done${st.cd !== null ? ` — Cd ${st.cd.toFixed(3)}` : ""}`;
+      el.appendChild(line);
+      if (st.points.length > 0) {
+        const canvas = document.createElement("canvas");
+        canvas.className = "wb-jobcanvas";
+        el.appendChild(canvas);
+        requestAnimationFrame(() => renderConvergence(canvas, st));
+      }
+    } else if (st.phase === "running") {
+      const frac = st.iters > 0 ? st.iter / st.iters : 0;
+      const track = document.createElement("div");
+      track.className = "solve-progress";
+      const fill = document.createElement("div");
+      fill.className = "solve-progress-fill";
+      fill.style.width = `${(Math.min(1, frac) * 100).toFixed(1)}%`;
+      track.appendChild(fill);
+      el.appendChild(track);
+      const meta = document.createElement("div");
+      meta.className = "solve-progmeta";
+      meta.textContent = st.iters > 0 ? `${st.iter} / ${st.iters} iters` : (st.stage ?? "starting…");
+      el.appendChild(meta);
+      const canvas = document.createElement("canvas");
+      canvas.className = "wb-jobcanvas";
+      el.appendChild(canvas);
+      requestAnimationFrame(() => renderConvergence(canvas, st));
+      if (st.cd !== null) {
+        const cd = document.createElement("div");
+        cd.className = "wb-jobstatus";
+        cd.textContent = `Cd ${st.cd.toFixed(3)}`;
+        el.appendChild(cd);
+      }
+    } else {
+      const msg = document.createElement("div");
+      msg.className = "wb-jobstatus";
+      msg.textContent = "queued";
+      el.appendChild(msg);
+    }
+    return el;
+  }
+
+  /** Resolve one job's full BakeConfig (its own flip/scale/ground + the shared
+   *  conditions + the job's swept φ), or an honest unsupported reason. */
+  async function resolveJobConfig(
+    spec: JobSpec,
+    obj: UploadedObject
+  ): Promise<{ config: BakeConfig | null; reason: string | null }> {
+    let resolved: { config: BakeConfig; maxDim: number };
+    try {
+      resolved = await resolvedObjectConfig(obj);
+    } catch {
+      return { config: null, reason: "unreadable mesh" };
+    }
+    const { config: cfg, maxDim } = resolved;
+    const bake: ObjectBakeFields = {
+      flip: cfg.flip,
+      scale: cfg.scale,
+      ground: cfg.ground,
+      floatHeight: cfg.floatHeight,
+    };
+    const config = bakeConfigForJob(spec, bake, requireActive().project.conditions, maxDim);
+    const reason = unsupportedSolveReason(config);
+    return reason ? { config: null, reason } : { config, reason: null };
+  }
+
+  function markRejected(reason: string): void {
+    const fakeId = `rejected-${rejectN++}`;
+    queue = bindJob(queue, fakeId);
+    queue = applyEvent(queue, fakeId, {
+      name: "failed",
+      payload: { jobId: fakeId, stage: "config", error: reason },
+    });
+  }
+
+  function streamJob(jobId: string, row: Row): Promise<void> {
+    return new Promise((resolve) => {
+      const es = new EventSource(`/api/jobs/${jobId}/events`);
+      const finish = (): void => {
+        es.close();
+        resolve();
+      };
+      const names = ["start", "stage", "iter", "done", "failed"] as const;
+      for (const name of names) {
+        es.addEventListener(name, (e: Event) => {
+          const me = e as MessageEvent;
+          if (typeof me.data !== "string") return;
+          let payload: unknown;
+          try {
+            payload = JSON.parse(me.data);
+          } catch {
+            return;
+          }
+          const ev = { name, payload } as SolveEvent;
+          queue = applyEvent(queue, jobId, ev);
+          const st = queue.results.get(jobId);
+          if (st) row.state = st;
+          renderSolve();
+          if (name === "done" || name === "failed") finish();
+        });
+      }
+      es.onerror = () => {
+        const st = queue.results.get(jobId);
+        if (!st || !isTerminalPhase(st.phase)) {
+          const err = "event stream closed before completion";
+          row.state = { ...(st ?? initialSolveState()), phase: "failed", stage: "stream", error: err };
+          queue = applyEvent(queue, jobId, {
+            name: "failed",
+            payload: { jobId, stage: "stream", error: err },
+          });
+          renderSolve();
+          finish();
+        }
+      };
+    });
+  }
+
+  async function processSpec(spec: JobSpec, row: Row): Promise<void> {
+    const obj = objects.find((o) => o.id === spec.objectId);
+    if (!obj) {
+      row.state = { ...initialSolveState(), phase: "failed", stage: "config", error: "object not found" };
+      markRejected("object not found");
+      return;
+    }
+    const { config, reason } = await resolveJobConfig(spec, obj);
+    if (config === null) {
+      row.state = { ...initialSolveState(), phase: "failed", stage: "config", error: reason ?? "unsupported config" };
+      markRejected(reason ?? "unsupported config");
+      return;
+    }
+    let jobId: string;
+    try {
+      const ply = plyBytesToBase64(obj.ply);
+      const res = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ply, config }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `job rejected (HTTP ${res.status})`);
+      }
+      jobId = ((await res.json()) as { jobId: string }).jobId;
+    } catch (e) {
+      const err = (e as Error).message;
+      row.state = { ...initialSolveState(), phase: "failed", stage: "post", error: err };
+      markRejected(err);
+      return;
+    }
+    queue = bindJob(queue, jobId);
+    renderSolve();
+    await streamJob(jobId, row);
+  }
+
+  async function runBatch(): Promise<void> {
+    const a = requireActive();
+    const specs = batchJobs(
+      a.project.objectIds.map((id) => ({ id, name: objects.find((o) => o.id === id)?.name ?? id })),
+      anglesFor(a.project.conditions.sweep, a.project.conditions.basePhi)
+    );
+    if (specs.length === 0) {
+      setStatus("add objects to run a batch");
+      return;
+    }
+    queue = enqueue(initialQueue(), specs);
+    rows = specs.map((spec) => ({ spec, state: initialSolveState() }));
+    running = true;
+    rejectN = 0;
+    renderSolve();
+
+    let nextRow = 0;
+    while (queue.pending.length > 0 || (queue.activeSpec !== null && !isActiveTerminal(queue))) {
+      if (queue.activeSpec === null || isActiveTerminal(queue)) {
+        queue = advance(queue);
+        if (queue.activeSpec === null) break;
+      }
+      const spec = queue.activeSpec;
+      const row = rows[nextRow]!;
+      nextRow++;
+      await processSpec(spec, row);
+    }
+    running = false;
+    renderSolve();
+    const s = batchSummary(queue);
+    setStatus(`batch finished — ${s.done} done, ${s.failed} failed`);
   }
 
   // ---- the archive slide-out (§4.3) ----
@@ -1080,13 +1270,12 @@ export function makeWorkbench(
           nm.textContent = r.name || "(untitled)";
           const meta = document.createElement("div");
           meta.className = "wb-archmeta";
-          const groups = p?.groups.length ?? 0;
-          const objs = p ? p.groups.reduce((n, g) => n + g.objectIds.length, 0) : 0;
-          meta.textContent = `${groups} group${groups === 1 ? "" : "s"} · ${objs} object${
-            objs === 1 ? "" : "s"
-          } · ${new Date(r.savedAt).toLocaleDateString()} · ${
-            r.source === "file" ? "file" : "internal"
-          }${r.id === active?.record?.id ? " · open" : ""}`;
+          const objs = p?.objectIds.length ?? 0;
+          meta.textContent = `${objs} object${objs === 1 ? "" : "s"} · ${new Date(
+            r.savedAt
+          ).toLocaleDateString()} · ${r.source === "file" ? "file" : "internal"}${
+            r.id === active?.record?.id ? " · open" : ""
+          }`;
           const acts = document.createElement("div");
           acts.className = "wb-archacts";
           const load = actionBtn("Load");
@@ -1121,18 +1310,13 @@ export function makeWorkbench(
     setStatus(`loaded "${r.name || "(untitled)"}"`);
   }
 
-  /** Archive-row Save: write THAT record's project to a `.wcc` (its own
-   *  handle when file-sourced) without leaving the current workbench behind
-   *  a half-swapped state — swap, save, restore. */
   async function saveRecord(r: WorkbenchRecord): Promise<void> {
     const prev = active;
-    const prevGroup = activeGroupId;
     adopt(projectOfRecord(r) ?? newWorkbench(), recordOf(r));
     try {
       await saveFlow();
     } finally {
       active = prev;
-      activeGroupId = prevGroup;
     }
     archiveOpen = false;
     render();
@@ -1152,7 +1336,7 @@ export function makeWorkbench(
           text = await (await h.getFile()).text();
         }
       } catch {
-        return; // the user dismissed the picker
+        return;
       }
     } else {
       const input = document.createElement("input");
@@ -1175,9 +1359,6 @@ export function makeWorkbench(
       setStatus("not a workbench file (.wcc)");
       return;
     }
-    // Re-opening a file whose (sanitized) content already matches an existing
-    // file-sourced record refreshes THAT record — no duplicate archive row.
-    // The file's own group ids are kept as-is (they're identity, not labels).
     const json = projectToJSON(sanitizeProject(p, ids()));
     const dup = (await workbenchStore.list()).find(
       (r) => r.source === "file" && r.projectJSON === json
@@ -1202,7 +1383,7 @@ export function makeWorkbench(
     if (!active) await refresh();
     const a = requireActive();
     ensureRecord();
-    const name = (a.project.name || a.pendingName || fallbackName()).slice(0, MAX_NAME_LEN);
+    const name = (a.project.name || fallbackName()).slice(0, MAX_NAME_LEN);
     const body = projectToJSON(a.project);
     const blob = () => new Blob([body], { type: "application/json" });
 
@@ -1213,8 +1394,6 @@ export function makeWorkbench(
     };
 
     if (a.record?.fileHandle) {
-      // re-open the SAME file: the grant lapses on reload, so re-ask inside
-      // this click gesture (MDN: requestPermission needs transient activation).
       const h = a.record.fileHandle as FSPermissionHandle;
       let perm: PermissionState;
       try {
@@ -1232,16 +1411,14 @@ export function makeWorkbench(
     } else if (pickers.showSaveFilePicker) {
       try {
         const h = await pickers.showSaveFilePicker({ suggestedName: `${name}.wcc` });
-        // remember the handle so the next save re-opens the SAME file
         a.record = { id: a.record!.id, source: a.record!.source, fileHandle: h };
         await writeHandle(h);
       } catch {
-        return; // dismissed
+        return;
       }
     } else {
       downloadBlob(`${name}.wcc`, blob);
     }
-    if (a.project.groups.length === 0) a.pendingName = name; // keep the fallback visible
     await persist();
     syncHeaderName();
     renderArchive();
@@ -1256,7 +1433,10 @@ export function makeWorkbench(
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
   }
 
-  // ---- small builders (the UI-GUIDE skins, no new shapes) ----
+  // ---- small builders ----
+  const setStatus = (msg: string): void => {
+    status.textContent = msg;
+  };
   function hint(msg: string): HTMLElement {
     const p = document.createElement("p");
     p.className = "wb-hint";
@@ -1302,14 +1482,40 @@ export function makeWorkbench(
     const box = makeNumberBox(slot, slider, { unit, decimals });
     return { row, slider, box };
   }
+  function cardBlock(
+    num: string,
+    title: string,
+    meta: string,
+    sub: string,
+    onClick: () => void
+  ): HTMLElement {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "wb-card";
+    el.addEventListener("click", onClick);
+    const head = document.createElement("div");
+    head.className = "wb-cardhead";
+    const numEl = document.createElement("span");
+    numEl.className = "wb-cardnum";
+    numEl.textContent = num;
+    const titleEl = document.createElement("span");
+    titleEl.className = "wb-cardtitle";
+    titleEl.textContent = title;
+    head.append(numEl, titleEl);
+    const metaEl = document.createElement("div");
+    metaEl.className = "wb-cardmeta";
+    metaEl.textContent = meta;
+    const subEl = document.createElement("div");
+    subEl.className = "wb-cardsub";
+    subEl.textContent = sub;
+    el.append(head, metaEl, subEl);
+    return el;
+  }
 
   // ---- handle ----
   return {
     refresh,
     select(objectId: string): void {
-      // §12: land on the group containing the object (first one wins), open
-      // its row — loading an archived workbench first when needed. If the
-      // first refresh hasn't run yet, hold it for refresh().
       if (!active) {
         pendingSelect = objectId;
         return;
@@ -1319,12 +1525,29 @@ export function makeWorkbench(
   };
 }
 
-/** Dispose a parsed building mesh (geometry + material) after its thumbnail
- *  is rendered. Structural types so this module needn't import three.js just
- *  to dispose. */
+/** Dispose a parsed building mesh (geometry + material) after its thumbnail is
+ *  rendered. Structural types so this module needn't import three.js just to
+ *  dispose. */
 function disposeMesh(bm: BuildingMesh): void {
   bm.mesh.geometry.dispose();
   const mats = Array.isArray(bm.mesh.material) ? bm.mesh.material : [bm.mesh.material];
   mats.forEach((m) => m.dispose());
 }
 
+/** Resolve an object's effective pre-bake config: parse its PLY for the bbox
+ *  max dim, then coalesce its saved `BakeConfig` (if any) over the default. The
+ *  preview (refreshPreview) and the solve path (resolveJobConfig) both need
+ *  exactly this — one helper so the default/coalesce rules can't drift between
+ *  them. Throws on an unreadable PLY (callers that tolerate that wrap the call). */
+async function resolvedObjectConfig(
+  obj: UploadedObject
+): Promise<{ config: BakeConfig; maxDim: number }> {
+  const bm = parseBuildingPly(obj.ply);
+  const maxDim = objectMaxDim(bm.bbox);
+  disposeMesh(bm);
+  const saved = await bakeConfigStore.get(obj.id);
+  return {
+    config: coalesceBakeConfig(saved, defaultBakeConfig(obj.id, maxDim, Date.now())),
+    maxDim,
+  };
+}

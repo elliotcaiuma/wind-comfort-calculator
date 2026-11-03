@@ -8,35 +8,40 @@ and reconsider — the panel should stay one visual family.
 All CSS lives in the inline `<style>` in **`app/index.html`** (there is no
 `.css` file). Control DOM is built in **`app/src/ui/controls.ts`** (the Viewer's
 case picker + the Display panel), **`app/src/ui/metricsPanel.ts`** (the metric
-sections), the page nav (**`ui/nav.ts`**), and the gallery/upload pages
-(**`ui/gallery.ts`**, **`ui/upload.ts`**); the always-on typeable number box is
-**`ui/editableValue.ts`** and the labelled row **`ui/row.ts`**. The object-mode
-top-bar block (object name + the Simulate button, which routes to Setup) is
-assembled inline in
+sections), the page nav (**`ui/nav.ts`**), the gallery page (**`ui/gallery.ts`**),
+and the Workbench page (**`ui/workbench.ts`** — its Conditions/Solve details + the
+`ui/preview.ts` 3D preview); the always-on typeable number box is
+**`ui/editableValue.ts`** and the labelled row + segmented group are
+**`ui/row.ts`**. The object-mode
+top-bar block (object name + the Simulate button, which routes to the Workbench)
+is assembled inline in
 **`main.ts`** (`setObjectModeBlock`) — it's a one-off, not a `ui/` module. Every
 one of these composes the primitives below.
 
 ## 1. Layout
 
-The app is **four pages** (Gallery / Upload / Setup / Viewer) under one top bar; the
+The app is **three pages** (Gallery / Workbench / Viewer) under one top bar; the
 nav drives which page is shown (`.active`), and `main.ts`'s `showPage` /
 `syncTopbar` wire the pages + the top-bar blocks to the current
 `(page, viewerMode)` pair — that mapping is the pure, node-tested
-`topbarVisibility` in **`ui/pages.ts`**.
+`topbarVisibility` in **`ui/pages.ts`**. The Workbench page itself is an internal
+card-based view router (`overview` / `object` / `conditions` / `solve`) — see
+`ui/workbench.ts`.
 
 ```
 #app (flex column)
 ├─ h1  (title)
 ├─ #topbar
-│  ├─ #nav          (the .seg Gallery/Upload/Setup/Viewer page nav — ui/nav.ts)
+│  ├─ #nav          (the .seg Gallery/Workbench/Viewer page nav — ui/nav.ts)
 │  ├─ #controls     (the Viewer's case picker: building / facade / placement /
 │  │                 speed / φ / θ; shown ONLY in the Viewer's case mode)
-│  └─ #object-mode  (the object-mode block: object name + Simulate → Setup;
+│  └─ #object-mode  (the object-mode block: object name + Simulate → Workbench;
 │                    shown ONLY in the Viewer's object mode — built in main.ts)
 ├─ #pages  (only the .active .page is shown)
-│  ├─ #page-gallery  (the gallery card grid — baked + uploaded)
-│  ├─ #page-upload   (the upload form: PLY picker + name + Upload)
-│  ├─ #page-setup    (the pre-bake setup: own preview + flip / domain / wind)
+│  ├─ #page-gallery    (the gallery card grid — baked + uploaded)
+│  ├─ #page-workbench  (the Workbench: a header + a view — overview cards /
+│  │                    Object detail / Conditions detail (3D preview + config) /
+│  │                    Solve detail (run the batch))
 │  └─ #page-viewer   (the viewer body)
 │     └─ #main (flex row)
 │        ├─ #viewport (the three.js canvas; flex:1)
@@ -46,7 +51,7 @@ nav drives which page is shown (`.active`), and `main.ts`'s `showPage` /
 │        └─ #metrics  (right aside, fixed 244px, scrolls; the metric + control
 │                      stack — shown only while a case's field is loaded)
 └─ #status  (bottom status bar: case label + voxel count + Cd — shown only on
-             the Viewer page; hidden on Gallery / Upload / Setup)
+             the Viewer page; hidden on Gallery / Workbench)
 ```
 
 **Top-bar block visibility** (from `topbarVisibility(page, viewerMode)`): the
@@ -170,7 +175,8 @@ typeable number box:
 - **Use the shared helpers, don't hand-build the row.** The `.display-row`
   itself comes from **`ui/row.ts`**: `makeLabelledRow(label)` → `{ row, slot }`
   (a row + an empty control slot; the caller appends the row and fills the slot)
-  — used by both the Display panel and the upload form. `controls.ts` wraps it
+  — used by the Display panel, the Workbench's conditions panel, and its
+  per-object ⚙ block. `controls.ts` wraps it
   for sliders: `labelledRow(label, parent)` (builds the row and appends it to
   `parent`), `mkRange(min,max,step,value,title)`;
   `liveSliderRow(label, slider, opts, parent)` (row + slider + box, returns the
@@ -197,23 +203,36 @@ Reuse this class for future action buttons.
 
 ### 3f. Text field — `.gallery-rename-input` / `.upload-name`
 
-For free **text entry** (distinct from the §3d number readout). Two uses today:
+For free **text entry** (distinct from the §3d number readout). Three uses today:
 the gallery's inline Rename (a card's title swapped for a text box that commits
-on Enter/blur and reverts on Escape / empty), and the upload form's name field
-(prefilled from the file name, editable before Upload). Both are plain
-`type="text"` inputs that carry the **shared input skin** (they join the same
-`<style>` skin selector list as the `type="number"` boxes) and are capped at
-`MAX_NAME_LEN` via `maxlength`; committing routes through `cleanName` (trimmed,
-capped).
+on Enter/blur and reverts on Escape / empty), the Workbench's header name field
+(`.wb-nameinput`), and the Workbench Object detail's object base-name field
+(`.wb-basefield`, prefilled from the file name, editable before the drop). All
+are plain `type="text"` inputs that carry the **shared input skin** (they join
+the same `<style>` skin selector list as the `type="number"` boxes) and are
+capped at `MAX_NAME_LEN` via `maxlength`; committing routes through `cleanName`
+(trimmed, capped).
 
 ### 3g. File picker — `.upload-file`
 
-For choosing a file (the upload page's PLY picker). A plain `type="file"` input
-with `accept=".ply"` (the app's only file input today), restyled to the shared
+For choosing a file (the Workbench Object detail's multi-file PLY picker). A plain
+`type="file"` input with `accept=".ply"` (the app's only file input today),
+restyled to the shared
 skin: the native button gets a `.upload-file::file-selector-button` rule and the
 whole input sits in a `.display-row` via `makeLabelledRow` (§3d) so it reads as
 a sibling of the name field above it. Picking a file enables the Upload
 (`.reset-view` action button) and prefills the name field (§3f).
+
+### 3h. Workbench overview card — `.wb-card`
+
+The Workbench page's brief-info navigation cards (Object / Conditions / Solve).
+A `button` (not a `div`) styled as a titled card — `.wb-cardhead` (a `.wb-cardnum`
+chip + `.wb-cardtitle`), then a `.wb-cardmeta` summary line and a `.wb-cardsub`
+hint — inside a `.wb-cards` row. Clicking a card routes to its full-screen detail.
+This is the one sanctioned **card** shape in the app, and it is **page-level only**
+(§7.3's "no bespoke cards" rule applies to the Viewer's `#metrics` aside, not to
+the Workbench's own overview). Its title/heading is small-caps + accent, matching
+the `metrics-section` summary, so the card reads as a sibling of the other panels.
 
 ## 4. The Display panel, row by row
 
@@ -256,10 +275,11 @@ the old "azimuth".
 - Convert with **`windThetaPhi(az, el)`** in `data/cases.ts` → `{ thetaDeg:
   90 − el, phiDeg: az }`. Use it (don't hand-roll `90 − el`) wherever a case's
   direction is shown: the status-bar `caseLabel`, the FLOW-CONDITIONS rows, the
-  case picker, the gallery panel, and the Setup wind controls. Where only an `el`
-  is being turned into a θ label (the picker's θ options, the gallery panel's θ
-  select, the Setup sliders), use the **`thetaDeg(el)`** helper in the same
-  module — the `90 − el` half, centralized so the convention has one home.
+  case picker, the gallery panel, and the Workbench conditions controls. Where
+  only an `el` is being turned into a θ label (the picker's θ options, the gallery
+  panel's θ select, the Workbench condition sliders), use the **`thetaDeg(el)`**
+  helper in the same module — the `90 − el` half, centralized so the convention
+  has one home.
 - The **data layer keeps `az`/`el`**: `CaseEntry.az/el`, `flowDirection(az, el)`,
   and `cachekey.dirAttr("az=…;el=…")` are the **hash + sidecar contract** — do
   not rename them. θ/φ is a *display* concern only. A `<select>` that presents θ
@@ -292,7 +312,8 @@ the old "azimuth".
 ## 7. Rules for new UI work
 
 1. **Use the primitives** (§3). A new control must be one of: segmented group,
-   toggle button, themed dropdown, labelled slider row, or action button.
+   toggle button, themed dropdown, labelled slider row, action button, text field,
+   file picker, or the Workbench overview card (§3h).
 2. **Pure state first.** Put new state in a pure, unit-tested module
    (`flowConfig` / `displayConfig` / …); the DOM is a thin adapter. TDD the
    pure seam before wiring the DOM.

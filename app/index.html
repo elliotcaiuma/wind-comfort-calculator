@@ -64,7 +64,6 @@
       #controls select,
       .coord-control select,
       #metrics select,
-      .setup-panel select,
       .gallery-cardpanel select,
       .point-input input,
       .display-val,
@@ -76,8 +75,7 @@
         border-radius: 4px;
       }
       #controls select,
-      .coord-control select,
-      .setup-panel select {
+      .coord-control select {
         padding: 0.25rem 0.5rem;
       }
       /* Display ▾ collapsible — sits just ABOVE FORCES in the right #metrics
@@ -396,26 +394,8 @@
         font-size: 0.9rem;
         font-weight: 600;
       }
-      /* ---- Upload page (Phase 3, P3.7) — a centred card: a file picker + an
-         editable name field; Upload validates the PLY and stores it. The rows
-         reuse the Display panel's labelled-row layout; the name field the §3f
-         text skin. ---- */
-      .upload {
-        max-width: 420px;
-        margin: 1.5rem auto;
-        display: flex;
-        flex-direction: column;
-        gap: 0.7rem;
-        background: #1a2027;
-        border: 1px solid #3d4f61;
-        border-radius: 6px;
-        padding: 1rem 1.1rem 1.1rem;
-      }
-      .upload-hint {
-        margin: 0;
-        font-size: 0.85rem;
-        opacity: 0.7;
-      }
+      /* ---- the .ply file picker (Workbench Object detail — the multi-file
+         drop; the old Upload page folded into it) ---- */
       .upload-file {
         font-size: 0.85rem;
         color: #e6edf3;
@@ -428,107 +408,9 @@
         padding: 0.2rem 0.6rem;
         cursor: pointer;
       }
-      .upload-name {
-        width: 100%;
-        box-sizing: border-box;
-        padding: 0.3rem 0.5rem;
-        font-size: 0.9rem;
-      }
-      .upload .reset-view {
-        align-self: flex-start;
-        padding: 0.4rem 0.9rem;
-        font-size: 0.85rem;
-      }
-      .upload-status {
-        margin: 0;
-        font-size: 0.8rem;
-      }
-      .upload-status:empty {
-        display: none;
-      }
-      /* ---- Setup page (Phase 3C S2) — a two-column page: an own three.js
-         preview (object mesh + domain-box wireframe + wind arrow) + the pre-bake
-         control panel. The panel reuses the Display panel's primitives
-         (.display-row, .seg, .reset-view, .display-val) + the shared select
-         skin above; only the page layout + the action-button rows are new. ---- */
-      .setup {
-        display: flex;
-        gap: 0.5rem;
-        flex: 1;
-        min-width: 0;
-        min-height: 0;
-      }
-      .setup-preview {
-        position: relative;
-        flex: 1;
-        min-width: 0;
-        border: 1px solid #22303c;
-        border-radius: 4px;
-        overflow: hidden;
-      }
-      .setup-panel {
-        width: 300px;
-        flex: none;
-        overflow-y: auto;
-        border: 1px solid #22303c;
-        border-radius: 4px;
-        padding: 0.5rem 0.75rem 0.75rem;
-        display: flex;
-        flex-direction: column;
-        gap: 0.4rem;
-      }
-      .setup-panel h2 {
-        font-size: 1rem;
-        font-weight: 600;
-        margin: 0;
-      }
-      .setup-fliprow {
-        display: flex;
-        gap: 0.3rem;
-      }
-      .setup-fliprow .reset-view {
-        flex: 1;
-        width: auto;
-        padding: 0.25rem 0.2rem;
-        font-size: 0.74rem;
-      }
-      .setup-flipstate {
-        font-size: 0.74rem;
-        opacity: 0.6;
-        font-variant-numeric: tabular-nums;
-      }
-      .setup-actions {
-        display: flex;
-        gap: 0.3rem;
-        margin-top: 0.2rem;
-      }
-      .setup-actions .reset-view {
-        flex: 1;
-        width: auto;
-        padding: 0.35rem 0.4rem;
-        font-size: 0.78rem;
-      }
-      .setup-status {
-        margin: 0;
-        font-size: 0.78rem;
-        opacity: 0.75;
-      }
-      .setup-dimension {
-        font-size: 0.78rem;
-        opacity: 0.85;
-        font-variant-numeric: tabular-nums;
-        margin: 0.2rem 0;
-      }
-      /* ---- Solve block (Phase 3B) — the live solve: progress bar, the
-         per-equation convergence canvas, a Cd stat readout, and a status line.
-         Driven by ui/solveProgress.ts over the SSE contract; all colors from
-         the tokens above (the canvas's 4 line hues live in that module). ---- */
-      .solve-block {
-        display: flex;
-        flex-direction: column;
-        gap: 0.35rem;
-        margin-top: 0.15rem;
-      }
+      /* ---- Solve progress (shared by the batch job rows) — the progress bar +
+         its meta line. The per-row convergence canvas is .wb-jobcanvas; the four
+         line hues live in ui/solveProgress.ts. ---- */
       .solve-progress {
         height: 6px;
         border-radius: 3px;
@@ -549,116 +431,31 @@
         opacity: 0.75;
         font-variant-numeric: tabular-nums;
       }
-      .solve-progmeta-stage {
-        text-transform: capitalize;
-      }
-      .solve-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.15rem 0.6rem;
-        font-size: 0.72rem;
-      }
-      .solve-legend-item {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.28rem;
-      }
-      .solve-legend-item i {
-        width: 12px;
-        height: 3px;
-        border-radius: 2px;
-        display: inline-block;
-      }
-      .solve-canvas {
-        width: 100%;
-        height: 150px;
-        display: block;
-        border: 1px solid #22303c;
-        border-radius: 4px;
-      }
-      .solve-cd {
-        display: flex;
-        align-items: baseline;
-        gap: 0.4rem;
-        font-size: 0.78rem;
-      }
-      .solve-cd-label {
-        opacity: 0.6;
-      }
-      .solve-cd-value {
-        font-weight: 600;
-        font-variant-numeric: tabular-nums;
-      }
-      .solve-status {
-        font-size: 0.78rem;
-        opacity: 0.85;
-      }
-      .solve-status.fail {
-        color: #e66767;
-        opacity: 1;
-      }
-      .setup-actions .reset-view:disabled {
-        opacity: 0.45;
-        cursor: default;
-        background: transparent;
-      }
-      /* ---- Workbench page (Phase 5) — the three pipeline panels: big
-         rectangles (panel bg + soft border + numbered small-caps header) in a
-         row, joined by dimmed accent → connectors. Panel bodies are
-         independent scroll areas. ---- */
+      /* ---- Workbench page (Phase 5 redesign) — a card-based overview that
+         expands to full-screen details. The page is a COLUMN: a persistent
+         top-left header (name + archive + New) over the active view body
+         (overview cards / Object detail / Conditions detail / Solve detail). ---- */
       .wb {
         display: flex;
-        align-items: stretch;
+        flex-direction: column;
         gap: 0.5rem;
         flex: 1;
         min-height: 0;
         min-width: 0;
         padding: 0.5rem;
       }
-      .wb-panel {
-        flex: 1 1 0;
-        min-width: 0;
-        min-height: 0;
-        display: flex;
-        flex-direction: column;
-        background: #1a2027;
-        border: 1px solid #22303c;
-        border-radius: 4px;
-        padding: 0.6rem;
-      }
-      .wb-panelhead {
-        font-size: 0.78rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.09em;
-        opacity: 0.7;
-        margin: 0 0 0.5rem;
-      }
-      .wb-panelbody {
-        flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 0.4rem;
-      }
-      .wb-arrow {
-        flex: none;
-        align-self: center;
-        color: #2a9df4;
-        opacity: 0.5;
-        font-size: 1.2rem;
-      }
-      /* ---- Workbench Panel 1 (Phase 5 W2) — the ANSYS-style project: a
-         header row (workbench name + archive + New) over titled GROUP blocks
-         (schematic-style: accent border = the active/selected group), each
-         holding its object rows (thumb + name + ⚙/✕) + an add-objects row.
-         Reuses the UI-GUIDE skins (.reset-view, .tgl, .gallery-rename-input,
-         .upload-file, .upload-name, .display-row) — no new control shapes. ---- */
       .wb-header {
         display: flex;
         align-items: center;
         gap: 0.4rem;
+      }
+      .wb-header .reset-view {
+        padding: 0.25rem 0.5rem;
+        font-size: 0.78rem;
+        white-space: nowrap;
+      }
+      .wb-back {
+        width: auto;
       }
       .wb-nameinput {
         flex: 0 1 220px;
@@ -670,10 +467,60 @@
         position: relative;
         flex: none;
       }
-      .wb-header .reset-view {
-        padding: 0.25rem 0.5rem;
-        font-size: 0.78rem;
-        white-space: nowrap;
+      /* a view body: shown only when it is the active view (toggled by JS). */
+      .wb-view {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+        min-width: 0;
+      }
+      /* ---- Overview: the three clickable brief-info cards ---- */
+      .wb-cards {
+        display: flex;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+        align-content: flex-start;
+      }
+      .wb-card {
+        flex: 1 1 220px;
+        min-width: 200px;
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        text-align: left;
+        background: #1a2027;
+        color: #e6edf3;
+        border: 1px solid #22303c;
+        border-radius: 6px;
+        padding: 0.7rem 0.8rem;
+        cursor: pointer;
+      }
+      .wb-card:hover {
+        border-color: #2a9df4;
+        background: #14232f;
+      }
+      .wb-cardhead {
+        display: flex;
+        align-items: baseline;
+        gap: 0.5rem;
+      }
+      .wb-cardnum {
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: #2a9df4;
+      }
+      .wb-cardtitle {
+        font-size: 0.95rem;
+        font-weight: 600;
+      }
+      .wb-cardmeta {
+        font-size: 0.82rem;
+        font-weight: 600;
+        opacity: 0.92;
+      }
+      .wb-cardsub {
+        font-size: 0.72rem;
+        opacity: 0.6;
       }
       /* the archive: a click-toggled slide-out under the header button (the
          gallery hover-panel pattern, minus the hover — it carries actions). */
@@ -749,70 +596,35 @@
           box-shadow: 0 0 0 5px rgba(42, 157, 244, 0.2);
         }
       }
-      .wb-groups {
-        display: flex;
-        flex-direction: column;
-        gap: 0.45rem;
+      /* ---- Object detail: the full-screen grid of uploaded objects + the
+         multi-file add row. Each card = thumb + name/actions + the lazy ⚙ block
+         (flip/scale/ground — .wb-objcfg below). ---- */
+      .wb-objgrid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+        gap: 0.6rem;
+        align-content: flex-start;
+        overflow-y: auto;
       }
-      /* one group = one ANSYS-schematic-style titled block; the ACTIVE group
-         (the "selected system") gets the accent border. */
-      .wb-group {
+      .wb-objcard {
         display: flex;
         flex-direction: column;
         gap: 0.4rem;
+        background: #1a2027;
+        border: 1px solid #22303c;
+        border-radius: 6px;
+        padding: 0.55rem;
+      }
+      .wb-objcard.selected {
+        border-color: #2a9df4;
+      }
+      .wb-thumb-lg {
+        width: 100%;
+        height: 96px;
+        object-fit: contain;
         background: #101418;
         border: 1px solid #22303c;
         border-radius: 4px;
-        padding: 0.45rem;
-      }
-      .wb-group.active {
-        border-color: #2a9df4;
-      }
-      .wb-grouptitle {
-        display: flex;
-        align-items: center;
-        gap: 0.4rem;
-        cursor: pointer;
-      }
-      .wb-groupname {
-        flex: 1;
-        min-width: 0;
-        text-align: left;
-        background: none;
-        border: none;
-        color: #e6edf3;
-        font-size: 0.9rem;
-        font-weight: 600;
-        padding: 0.15rem 0.3rem;
-        border-radius: 3px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .wb-groupname:hover {
-        background: #1a2027;
-      }
-      .wb-groupcount {
-        flex: none;
-        font-size: 0.72rem;
-        opacity: 0.6;
-      }
-      .wb-objlist {
-        display: flex;
-        flex-direction: column;
-        gap: 0.3rem;
-      }
-      .wb-objrow {
-        display: flex;
-        flex-direction: column;
-        gap: 0.3rem;
-        padding: 0.35rem 0.45rem;
-        background: #1a2027;
-        border: 1px solid #22303c;
-        border-radius: 4px;
-      }
-      .wb-objrow.selected {
-        border-color: #2a9df4;
       }
       .wb-objline {
         display: flex;
@@ -906,32 +718,143 @@
         min-width: 0;
         font-size: 0.78rem;
       }
-      /* ---- Workbench Panel 2 (Phase 5 W3) — the ACTIVE group's condition
-         set: a live job-count readout over the shared condition controls.
-         Reuses the UI-GUIDE skins (.display-row, .seg, .tgl) — no new control
-         shapes. No active group → the hint shows and the block is inert. ---- */
-      .wb-count {
-        min-height: 1.1em;
-        font-size: 0.8rem;
-        font-weight: 600;
-        opacity: 0.9;
+      /* ---- Object detail is a column: the add row over the object grid. ---- */
+      .wb-objdetail {
+        flex-direction: column;
+        gap: 0.5rem;
       }
+      .wb-objdetail > .wb-hint {
+        flex: none;
+      }
+      /* ---- Conditions detail: the 3D preview (left) + the shared-condition
+         config panel (right). The panel reuses the UI-GUIDE skins (.display-row,
+         .seg, .tgl) — no new control shapes. ---- */
       .wb-conditions {
+        gap: 0.5rem;
+        min-height: 0;
+      }
+      .wb-previewwrap {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      .wb-preview {
+        position: absolute;
+        inset: 0;
+      }
+      .wb-configpanel {
+        width: 300px;
+        flex: none;
+        overflow-y: auto;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+        padding: 0.5rem 0.75rem 0.75rem;
         display: flex;
         flex-direction: column;
         gap: 0.4rem;
       }
-      .wb-conditions .display-row {
+      .wb-configpanel .display-row {
         min-width: 0;
       }
-      .wb-conditions .seg-btn:disabled,
-      .wb-conditions input:disabled {
+      .wb-configpanel .seg-btn:disabled,
+      .wb-configpanel input:disabled {
         opacity: 0.45;
         cursor: not-allowed;
       }
-      /* the pages: only the .active one is shown. The Viewer + Setup pages are
-         flex rows (viewport/preview + a panel); the Gallery + Upload pages
-         scroll their own content. */
+      /* ---- Solve detail: the Run-batch row + a summary line + the job rows,
+         each with a status badge + a progress bar + a per-row convergence
+         canvas (.wb-jobcanvas). ---- */
+      .wb-solve {
+        flex-direction: column;
+        gap: 0.5rem;
+        overflow-y: auto;
+      }
+      .wb-runrow {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex: none;
+      }
+      .wb-runrow .reset-view {
+        width: auto;
+        padding: 0.4rem 0.9rem;
+        font-size: 0.85rem;
+      }
+      .wb-summary {
+        flex: none;
+        font-size: 0.8rem;
+        opacity: 0.85;
+        font-variant-numeric: tabular-nums;
+      }
+      .wb-solverow {
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        background: #1a2027;
+        border: 1px solid #22303c;
+        border-radius: 6px;
+        padding: 0.55rem 0.65rem;
+      }
+      .wb-solverow.active {
+        border-color: #2a9df4;
+      }
+      .wb-jobhead {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+      .wb-jobname {
+        font-size: 0.88rem;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .wb-jobbadge {
+        flex: none;
+        font-size: 0.72rem;
+        padding: 0.12rem 0.45rem;
+        border-radius: 10px;
+        text-transform: capitalize;
+      }
+      .wb-jobbadge.queued,
+      .wb-jobbadge.idle {
+        background: #22303c;
+        color: #e6edf3;
+      }
+      .wb-jobbadge.running {
+        background: #14232f;
+        color: #4db3ff;
+      }
+      .wb-jobbadge.done {
+        background: #16321f;
+        color: #6ee7a8;
+      }
+      .wb-jobbadge.failed {
+        background: #3a1414;
+        color: #f07d7d;
+      }
+      .wb-jobstatus {
+        font-size: 0.78rem;
+        opacity: 0.85;
+        font-variant-numeric: tabular-nums;
+      }
+      .wb-jobstatus.fail {
+        color: #e66767;
+        opacity: 1;
+      }
+      .wb-jobcanvas {
+        width: 100%;
+        height: 140px;
+        display: block;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+      }
+      /* the pages: only the .active one is shown. The Viewer + Workbench pages
+         are flex rows/columns; the Gallery page scrolls its own content. */
       #pages {
         display: flex;
         flex: 1;
@@ -943,12 +866,10 @@
         min-height: 0;
         min-width: 0;
       }
-      #page-viewer.active,
-      #page-setup.active {
+      #page-viewer.active {
         display: flex;
       }
-      #page-gallery.active,
-      #page-upload.active {
+      #page-gallery.active {
         display: block;
         overflow-y: auto;
       }
@@ -1252,9 +1173,6 @@
       <div id="pages">
         <div id="page-gallery" class="page"></div>
         <div id="page-workbench" class="page"></div>
-        <!-- Phase 5: Upload + Setup merge into #page-workbench (W5 removes these) -->
-        <div id="page-upload" class="page"></div>
-        <div id="page-setup" class="page"></div>
         <div id="page-viewer" class="page">
           <div id="main">
             <div id="viewport"></div>

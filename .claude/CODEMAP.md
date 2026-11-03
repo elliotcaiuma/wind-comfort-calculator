@@ -41,6 +41,9 @@ three.js or DOM anywhere else here.
 | `plyBase64.ts` | base64-encode an uploaded object's PLY bytes for the solve POST — `plyBytesToBase64(ArrayBuffer)` (chunked `btoa` over 0x8000-byte slices; a PLY can be MBs) | P |
 | `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip`/`DomainOffsets` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`scaleBox`/`scaleVertices`/`domainBox`/`presetOffsets`/`presetForOffsets`) + `seatHeight` (the "no ground → no elevation" rule) + `bakeTransform`/`transformForBake`/`transformThreeVertices` (the closed form that keeps the Setup preview mesh aligned to the domain box) + `unsupportedSolveReason` (the client mirror of `server/lib/makeArgs.js` — see Contracts); wind reuses `flowDirection` | P |
 | `bakeConfigStore.ts` | IndexedDB persistence for per-object pre-bake configs (Phase 3C) — `get · save · remove` keyed by `objectId` (browser API, fact-checked); a gallery delete cascades here via main.ts | S |
+| `workbenchModel.ts` | the Workbench project model (Phase 5, v2 FLAT) — `WorkbenchProject { version, name, objectIds, conditions }` + `newWorkbench`/`renameWorkbench`/`addObjects`/`removeObject`/`setConditions`/`sanitizeProject`/`validateProject`/`projectToJSON`/`projectFromJSON` (pure; named groups dropped — a workbench is one flat batch) | P |
+| `batchConfig.ts` | the batch's pure math (Phase 5 W2) — `BatchConditions`/`SweepConfig`, `anglesFor`/`sweepAngles` (the swept φ list), `batchJobs` (objects OUTER × angles INNER), `groupNames`/`baseOf`/`nextGroupStart` (the `base-1…base-N` drop naming), and `bakeConfigForJob` (folds an object's bake fields + the shared conditions + the job's swept φ into the full `BakeConfig` the solve POST sends) | P |
+| `workbenchStore.ts` | IndexedDB persistence for workbenches — `WorkbenchRecord { id, name, savedAt, source, fileHandle?, projectJSON }` + `save · list · get · remove` + `projectOfRecord` (browser API, fact-checked) | S |
 
 `solve/` — the Phase 3B solve-progress core, all pure (node-tested). The one seam
 between "a solver running" (the dev mock now, real simpleFoam later) and "the
@@ -65,14 +68,15 @@ stage 3) is a thin view over the pure state below. See
 | `flowConfig.ts` | flow mode / density / vector size + plane-region mapping | P |
 | `flowPlane.ts` | **single source of truth** for "which plane/region" — read by seeder *and* quiver | P |
 | `editableValue.ts` | always-on typeable number box (`makeNumberBox`), shared by every slider | S |
-| `row.ts` | the shared `.display-row` labelled-row builder (`makeLabelledRow`) — a §3d primitive, used by `controls.ts`, `upload.ts` + `setup.ts` | S |
+| `row.ts` | the shared `.display-row` labelled-row builder (`makeLabelledRow`) + the segmented-group builder (`makeSegGroup`) — §3d primitives, used by `controls.ts` + `workbench.ts` | S |
 | `galleryCard.ts` | unified gallery card — `cardForBuildingGroup`/`cardForObject` → one `{ id, title, kind, stats, actions, variations?, thumb? }`; a baked *object* (building+facade+placement) is ONE card whose solved cases are its `variations`, an uploaded object is view/rename/delete; `groupKey`/`variationOf`/`galleryCards` (grouping + order) + the panel cascade `speedsOf`/`azimuthsOf`/`elevationsOf`/`resolveVariation` are the tested seams | P |
 | `gallery.ts` | gallery page — card grid of baked + uploads; wires View / Rename (inline) / Delete (confirm); the baked card's hover slide-out panel (speed/φ/θ dropdowns → View); thin DOM over `galleryCard` + the object store | S |
-| `upload.ts` | upload page — file picker + name field; validates the PLY (`parseBuildingPly`) then `objectStore.add`; thin DOM over `objectFromUpload` + the store; naming logic node-tested in `objectModel` | S |
-| `setup.ts` | Setup page (Phase 3C) — own three.js preview (object mesh + domain box + wind arrow) + the pre-bake controls (flip / domain / wind) + Save + the Solve button (base64-encodes the object's PLY, POSTs the full `{ ply, config }`, then points the block below at the `jobId`; an unsupported config — free-air / k-ε / boundary-layer-off — disables Solve with the honest reason first); thin DOM over the pure `bakeConfig` + `bakeConfigStore`; its scene loop runs only while the page is visible | S |
-| `solveProgress.ts` | the live Solve block (progress bar + per-equation log-y convergence canvas + Cd readout + status line) — `mountSolveProgress(el, cb) → { start(jobId), dispose() }`; a thin DOM/canvas view over `solve/uiState` + `solve/convergenceData`, driven by the SSE `contract` (the canvas strokes the pure output, no geometry of its own); its 4 line hues are dataviz-validated | S |
+| `workbench.ts` | the Workbench page (Phase 5 redesign) — a card-based overview (Object / Conditions / Solve brief-info cards) that expands to full-screen details with a `← Back` button, under a persistent top-left header (editable name + `⊞ archive` + `＋ New`). An internal view router (`overview`/`object`/`conditions`/`solve`) over `#page-workbench`; the Conditions detail drives `preview.ts`, the Solve detail runs the batch queue + streams each job's SSE and strokes a per-row convergence canvas (`renderConvergence`). Owns the object flows (multi-file drop, rename/delete, flip/scale/ground), the archive slide-out, and the `.wcc` open/save flows. The `select(objectId)` route (Viewer Simulate) lands on the object in the Object detail | S |
+| `workbenchQueue.ts` | the client-side batch queue reducer (Phase 5 W4) — `QueueState { pending, activeJobId, activeSpec, results }` + `enqueue`/`advance`/`bindJob`/`applyEvent`/`isActiveTerminal`/`batchSummary`; the server allows ONE active job (409), so the client serializes n×m jobs; a failed job is terminal and the batch advances past it | P |
+| `preview.ts` | the Workbench Conditions detail's 3D preview (extracted from the old Setup page) — `makePreview(container) → { load, clear, resume, pause, setConditions }`, rendering the object mesh + domain box + wind arrow + axis gizmo + Ctrl-pan; thin three.js over the pure `bakeConfig` + `viewer/geometry` seams | S |
+| `solveProgress.ts` | the convergence canvas — `renderConvergence(canvas, state)` strokes one job's per-equation log-y chart (grid + polylines + end labels) over the pure `solve/convergenceData`, plus the exported `SERIES_COLOR`/`EQ_LABEL` palette; `workbench.ts`'s per-row Solve detail calls it | S |
 | `metricsPanel.ts` | `computeMetrics` (rows) / `renderMetricsPanel` (DOM assembly) | P / S |
-| `nav.ts` | top-bar page nav — the `.seg` Gallery/Upload/Setup/Viewer control (thin DOM over `pages.ts`) | S |
+| `nav.ts` | top-bar page nav — the `.seg` Gallery/Workbench/Viewer control (thin DOM over `pages.ts`) | S |
 | `pages.ts` | page router's pure state — `Page` set + `targetPage(action)` | P |
 | `pointInspector.ts` | "read U, p, Cp at a point" block | S |
 | `roiControls.ts` | six Region-of-interest sliders → one `BBox` | S |
@@ -117,13 +121,15 @@ mirror the app's `solve/` modules, and the SSE framing **byte-matches** them.
 | `lib/stage.js` | `=== step ===` marker → `meshing`/`solving` stage. |
 | `lib/tail.js` | follow a growing file (the solver log) line-by-line. |
 
-`main.ts` (~930 lines) — **the composition root**. It wires data → ui → viewer and
-applies control events to the scene, and owns the four-page routing (show/hide the
+`main.ts` (~900 lines) — **the composition root**. It wires data → ui → viewer and
+applies control events to the scene, and owns the three-page routing (show/hide the
 pages + the top-bar blocks via the pure `topbarVisibility`, load a case's field,
-load an uploaded object's mesh, or drive the Setup page's preview). Each scene
-(Viewer, Setup) renders only while its page is visible — `showPage` pauses the
-hidden scene's loop via `scene.ts`'s `pause`/`resume`. When "which module actually
-applies my new setting" is unclear, the answer is almost always here.
+load an uploaded object's mesh). The Viewer's scene renders only while its page is
+visible — `showPage` pauses it otherwise via `scene.ts`'s `pause`/`resume` (the
+Workbench's own preview scene is paused/resumed by `workbench.ts` internally). The
+Viewer's object-mode **Simulate** routes to `workbench.select(id)` then shows the
+Workbench. When "which module actually applies my new setting" is unclear, the
+answer is almost always here.
 
 Tests mirror modules: `app/tests/<name>.test.ts`. `factcheck-*.test.ts` run a real
 staged case and are skipped when `app/public/cache` isn't staged.
@@ -138,7 +144,7 @@ staged case and are skipped when `app/public/cache` isn't staged.
 - **FOAM ↔ three.js coordinates, field sampling, streamline stepping** →
   `viewer/geometry.ts`.
 - **Which plane/region do streamlines and vectors both draw?** → `ui/flowPlane.ts`.
-- **Which page does a nav / View / upload action land on?** → `ui/pages.ts`.
+- **Which page does a nav / View / Simulate action land on?** → `ui/pages.ts`.
 - **Why is the freestream faded and the near-building flow emphasized?** →
   `viewer/flowEmphasis.ts`.
 - **How is a slider's number formatted / edited?** → `ui/editableValue.ts`.

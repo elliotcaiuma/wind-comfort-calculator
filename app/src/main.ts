@@ -37,8 +37,6 @@ import {
 } from "./ui/pages";
 import { makeGallery } from "./ui/gallery";
 import type { GalleryCard } from "./ui/galleryCard";
-import { makeUpload } from "./ui/upload";
-import { makeSetup } from "./ui/setup";
 import { makeWorkbench } from "./ui/workbench";
 import { bakeConfigStore } from "./data/bakeConfigStore";
 import {
@@ -101,8 +99,6 @@ const controlsEl = document.getElementById("controls");
 const objectModeEl = document.getElementById("object-mode");
 const pageGalleryEl = document.getElementById("page-gallery");
 const pageWorkbenchEl = document.getElementById("page-workbench");
-const pageUploadEl = document.getElementById("page-upload");
-const pageSetupEl = document.getElementById("page-setup");
 const pageViewerEl = document.getElementById("page-viewer");
 // the top-bar nav + case picker + object-mode block, and the three page bodies,
 // are all required — the app can't function without them, so guard-and-throw
@@ -115,8 +111,6 @@ if (
   !objectModeEl ||
   !pageGalleryEl ||
   !pageWorkbenchEl ||
-  !pageUploadEl ||
-  !pageSetupEl ||
   !pageViewerEl
 )
   throw new Error("#app/#viewport/#topbar/#pages element missing");
@@ -130,8 +124,6 @@ const controlBar: HTMLElement = controlsEl;
 const objectMode: HTMLElement = objectModeEl;
 const galleryPage: HTMLElement = pageGalleryEl;
 const workbenchPage: HTMLElement = pageWorkbenchEl;
-const uploadPage: HTMLElement = pageUploadEl;
-const setupPage: HTMLElement = pageSetupEl;
 const viewerPage: HTMLElement = pageViewerEl;
 
 function setStatus(t: string): void {
@@ -568,15 +560,14 @@ async function main(): Promise<void> {
   const nav = makeNav(DEFAULT_PAGE, (p) => showPage(p));
   navBar.appendChild(nav.el);
   // Phase 5: the Workbench replaces the Upload + Setup TABS — it is now the
-  // only routable page between Gallery and Viewer. The old two pages stay
-  // mounted below (unroutable) until the W5 cutover removes them.
+  // only routable page between Gallery and Viewer.
   const pageEls: Record<Page, HTMLElement> = {
     gallery: galleryPage,
     workbench: workbenchPage,
     viewer: viewerPage,
   };
-  // the Workbench page (Phase 5, W2): the three pipeline panels — Panel 1 is
-  // the ANSYS-style project (header + group tree + archive + .wcc file flows).
+  // the Workbench page (Phase 5): the card overview + full-screen details
+  // (Object / Conditions / Solve) + the top-left header (name + archive + New).
   // Created here (before the first showPage) so its DOM exists; showPage calls
   // refresh() when it's shown. onObjectsChanged fires after an upload/rename/
   // delete so the gallery + the Viewer's object-mode block resync (the same
@@ -587,10 +578,6 @@ async function main(): Promise<void> {
       void resyncObjectMode();
     },
   });
-  // the Setup page (3C S2): an own preview + the pre-bake controls for an
-  // uploaded object. Created here (before the first showPage) so its scene +
-  // panel exist; showPage calls refresh() when it's shown.
-  const setup = makeSetup(setupPage);
 
   // Show/hide the three top-bar blocks for the current (page, viewerMode) pair.
   // The mapping is the pure topbarVisibility() in ui/pages.ts (node-tested); this
@@ -623,10 +610,6 @@ async function main(): Promise<void> {
       // the viewport fills the row and #metrics isn't pushed off-screen.
       handles.resize();
     } else handles.pause();
-    // Phase 5: the Setup page is mounted but UNROUTABLE (its tab became the
-    // Workbench), so its scene stays paused — its resume/pause/refresh calls
-    // go with the page in the W5 cutover.
-    setup.pause();
     // the Workbench page reloads its object list on show (a fresh upload
     // appears without a page reload; a no-op on the W1 shell).
     if (page === "workbench") void workbench.refresh();
@@ -822,12 +805,6 @@ async function main(): Promise<void> {
     onObjectsChanged: () => {
       void gallery.refresh();
       void resyncObjectMode();
-    },
-  });
-  makeUpload(uploadPage, {
-    onUploaded: () => {
-      showPage(targetPage({ type: "after-upload" }));
-      void gallery.refresh();
     },
   });
 

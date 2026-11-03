@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 import { MAX_NAME_LEN } from "../src/data/objectModel";
 import {
   anglesFor,
+  bakeConfigForJob,
   baseOf,
   batchJobs,
   groupNames,
-  jobPayload,
   nextGroupStart,
   sweepAngles,
   type SweepConfig,
@@ -116,10 +116,10 @@ describe("batchJobs", () => {
   });
 });
 
-describe("jobPayload", () => {
-  it("builds one POST body per job: shared conditions + the object's own bake config + the job's φ", () => {
+describe("bakeConfigForJob", () => {
+  it("builds the full BakeConfig the solve POST sends: shared conditions + the object's bake fields + the job's φ", () => {
     const spec = { objectId: "a", objectName: "tower-1", phiDeg: 45 };
-    const p = jobPayload(
+    const cfg = bakeConfigForJob(
       spec,
       { flip: { x: 0, y: 1, z: 0 }, scale: 0.5, ground: true, floatHeight: 2 },
       {
@@ -132,23 +132,52 @@ describe("jobPayload", () => {
         boundaryLayer: true,
         turbulenceModel: "kOmegaSST",
         iterations: 800,
-      }
+      },
+      30 // raw PLY max dim (m)
     );
-    // the mock runner consumes `iters`; the rest document the future real
-    // runner's per-job fields (PHASE-3B-DESIGN §8) and must be exact:
-    expect(p.iters).toBe(800);
-    expect(p.object).toBe("a");
-    expect(p.speed).toBe(12);
-    expect(p.el).toBe(0); // θ 90° (polar from up) → elevation 0 (horizontal)
-    expect(p.az).toBe(45); // the JOB's swept φ, not the base φ
-    expect(p.flip).toEqual({ x: 0, y: 1, z: 0 });
-    expect(p.scale).toBe(0.5);
-    expect(p.ground).toBe(true);
-    expect(p.floatHeight).toBe(2);
-    expect(p.domainPreset).toBe("large");
-    expect(p.mesh).toBe("fine");
-    expect(p.boundaryLayer).toBe(true);
-    expect(p.turbulence).toBe("kOmegaSST");
+    expect(cfg.objectId).toBe("a");
+    expect(cfg.flip).toEqual({ x: 0, y: 1, z: 0 });
+    expect(cfg.scale).toBe(0.5);
+    expect(cfg.ground).toBe(true);
+    expect(cfg.floatHeight).toBe(2);
+    expect(cfg.windSpeed).toBe(12);
+    expect(cfg.windAzimuth).toBe(45); // the JOB's swept φ, not the base φ
+    expect(cfg.windElevation).toBe(0); // θ 90° (polar from up) → elevation 0
+    expect(cfg.meshRefinement).toBe("fine");
+    expect(cfg.boundaryLayer).toBe(true);
+    expect(cfg.turbulenceModel).toBe("kOmegaSST");
+    expect(cfg.iterations).toBe(800);
+    // domain: preset "large" (factor 8) off the SCALED max dim (30 × 0.5 = 15),
+    // offset (8−1)/2 × 15 = 52.5; grounded → nz 0.
+    expect(cfg.domain.px).toBe(52.5);
+    expect(cfg.domain.pz).toBe(52.5);
+    expect(cfg.domain.nz).toBe(0);
+  });
+
+  it("free-air derives a full box (nz = the offset) and drops floatHeight", () => {
+    const spec = { objectId: "b", objectName: "tower-2", phiDeg: 0 };
+    const cfg = bakeConfigForJob(
+      spec,
+      { flip: { x: 0, y: 0, z: 0 }, scale: 1, ground: false, floatHeight: 7 },
+      {
+        windSpeed: 10,
+        windTheta: 60,
+        basePhi: 0,
+        sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
+        domainPreset: "medium",
+        meshRefinement: "medium",
+        boundaryLayer: true,
+        turbulenceModel: "kOmegaSST",
+        iterations: 500,
+      },
+      10
+    );
+    expect(cfg.ground).toBe(false);
+    expect(cfg.floatHeight).toBe(0); // "no ground → no elevation"
+    expect(cfg.windElevation).toBe(30); // θ 60 → 90−60
+    // medium (factor 4) off 10 → offset 15; free-air → nz = 15 too.
+    expect(cfg.domain.nx).toBe(15);
+    expect(cfg.domain.nz).toBe(15);
   });
 });
 

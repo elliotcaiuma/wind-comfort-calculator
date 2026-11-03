@@ -24,9 +24,6 @@ describe("targetPage", () => {
   it("Simulate on a viewed object routes to the Workbench (to run its solve)", () => {
     expect(targetPage({ type: "simulate-object" })).toBe("workbench");
   });
-  it("finishing an upload stays on the Workbench (the drop lands in Panel 1)", () => {
-    expect(targetPage({ type: "after-upload" })).toBe("workbench");
-  });
 });
 
 describe("topbarVisibility", () => {

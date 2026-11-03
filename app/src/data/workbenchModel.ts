@@ -1,11 +1,11 @@
 // The Workbench project model (Phase 5 — .claude/PHASE-5-WORKBENCH.md §4/§9).
 // A workbench is the ANSYS-Workbench-style project: one named, loadable unit
-// (saved as a `.wcc` JSON file, the `.wbpj` analogue) holding a list of named
-// GROUPS. A group is the batch: objectIds (refs into the global IndexedDB
-// object library — never bytes) + one shared `BatchConditions` (wind / sweep /
-// mesh / solver). The UI treats a project as immutable state: every edit
-// returns a new object; the scene layer persists the result to the
-// `workbenches` registry (data/workbenchStore.ts, W2) on each replacement.
+// (saved as a `.wcc` JSON file, the `.wbpj` analogue) holding a FLAT batch —
+// `objectIds` (refs into the global IndexedDB object library — never bytes) +
+// one shared `BatchConditions` (wind / sweep / mesh / solver). The UI treats a
+// project as immutable state: every edit returns a new object; the scene layer
+// persists the result to the `workbenches` registry (data/workbenchStore.ts) on
+// each replacement.
 //
 // Pure (no DOM, no IndexedDB, no crypto) — node-tested; ids are supplied by
 // the caller (the scene uses crypto.randomUUID()) so the functions stay
@@ -13,23 +13,16 @@
 import { type DomainPreset, type MeshRefinement, type TurbulenceModel } from "./bakeConfig";
 import { type BatchConditions, type SweepConfig } from "./batchConfig";
 
-/** One named group — a batch: its objects (by id) + its shared conditions. */
-export interface Group {
-  id: string;
+/** The project — what a `.wcc` file stores. `name` is edited directly in the
+ *  top-left header (no "first group" rule since v2 dropped named groups). */
+export interface WorkbenchProject {
+  version: 2;
   name: string;
   objectIds: string[];
   conditions: BatchConditions;
 }
 
-/** The project — what a `.wcc` file stores. `name` = the first group's name
- *  (the §2 rule); `""` until the first group exists. */
-export interface WorkbenchProject {
-  version: 1;
-  name: string;
-  groups: Group[];
-}
-
-/** The doc §6 defaults for a freshly created group. */
+/** The doc §6 defaults for a freshly created workbench. */
 export function defaultConditions(): BatchConditions {
   return {
     windSpeed: 10,
@@ -44,77 +37,26 @@ export function defaultConditions(): BatchConditions {
   };
 }
 
-export function newGroup(name: string, id: string): Group {
-  return { id, name, objectIds: [], conditions: defaultConditions() };
-}
-
 export function newWorkbench(): WorkbenchProject {
-  return { version: 1, name: "", groups: [] };
+  return { version: 2, name: "", objectIds: [], conditions: defaultConditions() };
 }
 
-/** The §2 naming rule: the workbench name follows the FIRST group's name
- *  (empty when there are no groups — the header offers a fallback). */
-export function workbenchName(groups: Group[]): string {
-  return groups[0]?.name ?? "";
+export function renameWorkbench(p: WorkbenchProject, name: string): WorkbenchProject {
+  return { ...p, name };
 }
 
-function withGroup(
-  p: WorkbenchProject,
-  groupId: string,
-  fn: (g: Group) => Group
-): WorkbenchProject {
-  const i = p.groups.findIndex((g) => g.id === groupId);
-  if (i < 0) return p;
-  const groups = p.groups.slice();
-  groups[i] = fn(groups[i]!);
-  return { ...p, name: workbenchName(groups), groups };
-}
-
-/** Rename a group; when it is the FIRST group the workbench renames too. */
-export function renameGroup(
-  p: WorkbenchProject,
-  groupId: string,
-  name: string
-): WorkbenchProject {
-  return withGroup(p, groupId, (g) => ({ ...g, name }));
-}
-
-export function addGroup(p: WorkbenchProject, group: Group): WorkbenchProject {
-  return { ...p, name: workbenchName([...p.groups, group]), groups: [...p.groups, group] };
-}
-
-export function removeGroup(p: WorkbenchProject, groupId: string): WorkbenchProject {
-  const groups = p.groups.filter((g) => g.id !== groupId);
-  return groups.length === p.groups.length
-    ? p
-    : { ...p, name: workbenchName(groups), groups };
-}
-
-/** Append object ids to one group, de-duplicating (first position wins). */
-export function addObjectsToGroup(
-  p: WorkbenchProject,
-  groupId: string,
-  objectIds: string[]
-): WorkbenchProject {
+/** Append object ids to the batch, de-duplicating (first position wins). */
+export function addObjects(p: WorkbenchProject, objectIds: string[]): WorkbenchProject {
   if (objectIds.length === 0) return p;
-  return withGroup(p, groupId, (g) => ({
-    ...g,
-    objectIds: [...g.objectIds, ...objectIds.filter((id) => !g.objectIds.includes(id))],
-  }));
+  const next = [...p.objectIds, ...objectIds.filter((id) => !p.objectIds.includes(id))];
+  return next.length === p.objectIds.length ? p : { ...p, objectIds: next };
 }
 
-/** Drop an object from EVERY group — called when the object is deleted from
- *  the global library (its config record cascades there, not here). */
-export function removeObjectEverywhere(
-  p: WorkbenchProject,
-  objectId: string
-): WorkbenchProject {
-  const groups = p.groups.map((g) =>
-    g.objectIds.includes(objectId)
-      ? { ...g, objectIds: g.objectIds.filter((id) => id !== objectId) }
-      : g
-  );
-  return groups.some((g, i) => g !== p.groups[i]) ? { ...p, groups } : p;
+/** Drop an object from the batch — called when the object is deleted from the
+ *  global library (its config record cascades there, not here). */
+export function removeObject(p: WorkbenchProject, objectId: string): WorkbenchProject {
+  if (!p.objectIds.includes(objectId)) return p;
+  return { ...p, objectIds: p.objectIds.filter((id) => id !== objectId) };
 }
 
 /** Drop object ids that no longer exist in the global library — the stale-id
@@ -124,20 +66,15 @@ export function sanitizeProject(
   existingIds: Iterable<string>
 ): WorkbenchProject {
   const ids = new Set(existingIds);
-  const groups = p.groups.map((g) =>
-    g.objectIds.some((id) => !ids.has(id))
-      ? { ...g, objectIds: g.objectIds.filter((id) => ids.has(id)) }
-      : g
-  );
-  return groups.some((g, i) => g !== p.groups[i]) ? { ...p, groups } : p;
+  const next = p.objectIds.filter((id) => ids.has(id));
+  return next.length === p.objectIds.length ? p : { ...p, objectIds: next };
 }
 
 export function setConditions(
   p: WorkbenchProject,
-  groupId: string,
   conditions: BatchConditions
 ): WorkbenchProject {
-  return withGroup(p, groupId, (g) => ({ ...g, conditions }));
+  return { ...p, conditions };
 }
 
 // ---- .wcc JSON (the file body) ----
@@ -184,41 +121,37 @@ function isValidConditions(v: unknown): v is BatchConditions {
 
 /** Parse + validate a `.wcc` body (unknown object / from JSON.parse). Strict
  *  on known fields (shape, enums, control ranges); lenient on unknown extra
- *  fields (forward compatibility). `null` = not a valid project — the caller
+ *  fields (forward compatibility). A v1 file (the now-removed named-groups
+ *  schema) is rejected — there are no real users, the archive registry is local
+ *  IndexedDB, so no migration. `null` = not a valid project — the caller
  *  reports "not a workbench file" and does not register it. */
 export function validateProject(json: unknown): WorkbenchProject | null {
-  if (!isObj(json) || json.version !== 1 || !isStr(json.name) || !Array.isArray(json.groups)) {
+  if (
+    !isObj(json) ||
+    json.version !== 2 ||
+    !isStr(json.name) ||
+    !Array.isArray(json.objectIds) ||
+    !json.objectIds.every(isStr) ||
+    !isValidConditions(json.conditions)
+  ) {
     return null;
   }
-  const groups: Group[] = [];
-  for (const raw of json.groups) {
-    if (
-      !isObj(raw) ||
-      !isStr(raw.id) ||
-      !isStr(raw.name) ||
-      !Array.isArray(raw.objectIds) ||
-      !raw.objectIds.every(isStr) ||
-      !isValidConditions(raw.conditions)
-    )
-      return null;
-    groups.push({
-      id: raw.id,
-      name: raw.name,
-      objectIds: [...raw.objectIds],
-      conditions: {
-        windSpeed: raw.conditions.windSpeed,
-        windTheta: raw.conditions.windTheta,
-        basePhi: raw.conditions.basePhi,
-        sweep: { ...raw.conditions.sweep },
-        domainPreset: raw.conditions.domainPreset as DomainPreset,
-        meshRefinement: raw.conditions.meshRefinement as MeshRefinement,
-        boundaryLayer: raw.conditions.boundaryLayer,
-        turbulenceModel: raw.conditions.turbulenceModel as TurbulenceModel,
-        iterations: raw.conditions.iterations,
-      },
-    });
-  }
-  return { version: 1, name: json.name, groups };
+  return {
+    version: 2,
+    name: json.name,
+    objectIds: [...json.objectIds],
+    conditions: {
+      windSpeed: json.conditions.windSpeed,
+      windTheta: json.conditions.windTheta,
+      basePhi: json.conditions.basePhi,
+      sweep: { ...json.conditions.sweep },
+      domainPreset: json.conditions.domainPreset as DomainPreset,
+      meshRefinement: json.conditions.meshRefinement as MeshRefinement,
+      boundaryLayer: json.conditions.boundaryLayer,
+      turbulenceModel: json.conditions.turbulenceModel as TurbulenceModel,
+      iterations: json.conditions.iterations,
+    },
+  };
 }
 
 export function projectToJSON(p: WorkbenchProject): string {
