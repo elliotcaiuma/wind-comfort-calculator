@@ -40,6 +40,19 @@ three.js or DOM anywhere else here.
 | `bakeConfig.ts` | pre-bake (Phase 3C) per-object config — `BakeConfig`/`Flip`/`DomainOffsets` model + the 90°-flip / bbox / domain-size math (`applyFlip`/`placeFlipped`/`scaleBox`/`scaleVertices`/`domainBox`/`presetOffsets`/`presetForOffsets`) + `seatHeight` (the "no ground → no elevation" rule) + `bakeTransform`/`transformForBake`/`transformThreeVertices` (the closed form that keeps the Setup preview mesh aligned to the domain box); wind reuses `flowDirection` | P |
 | `bakeConfigStore.ts` | IndexedDB persistence for per-object pre-bake configs (Phase 3C) — `get · save · remove` keyed by `objectId` (browser API, fact-checked); a gallery delete cascades here via main.ts | S |
 
+`solve/` — the Phase 3B solve-progress core, all pure (node-tested). The one seam
+between "a solver running" (the dev mock now, real simpleFoam later) and "the
+frontend showing it" is the SSE **contract**; the DOM (`ui/solveProgress.ts`,
+stage 3) is a thin view over the pure state below. See
+`.claude/PHASE-3B-SOLVE-PROGRESS.md`.
+
+| module | role | kind |
+|---|---|---|
+| `contract.ts` | the SSE event contract — event types (`start`/`stage`/`iter`/`done`/`failed`) + `frameEvent(ev)` (the wire form) + the shared `EQ_KEYS`/`EqKey`/`Residuals`/`SolvePoint` vocabulary. The single seam the mock and the real runner both sit behind. | P |
+| `mockConvergence.ts` | the deterministic stand-in for a real simpleFoam run — `mockConvergence(iters, seed)` → per-iteration residuals (log-linear decay, seeded wobble) + a settling Cd. The mock adapter's physics. | P |
+| `uiState.ts` | the client reducer — `applySolveEvent(state, ev) → SolveUiState` (`phase/iters/iter/points/stage/cd/error`); terminal states absorbing. The browser's testable "brain" over the event stream. | P |
+| `convergenceData.ts` | the log-y convergence-chart geometry — the fixed decade band, iter→x / log10(residual)→y mappings, decade ticks, per-equation pixel polylines + end-of-line label anchors. The canvas (stage 3) only strokes its output. | P |
+
 `ui/` — the controls. DOM, but the state/logic is carved out as pure modules.
 
 | module | role | kind |

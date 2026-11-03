@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { initialSolveState, applySolveEvent } from "../src/solve/uiState";
+
+// The client reducer is the browser's "brain": it turns a stream of contract
+// events into the UI state the progress bar, convergence graph, Cd readout, and
+// status line all render. It's pure, so the whole state machine is testable
+// without a DOM or a real EventSource — the DOM in solveProgress.ts is a thin
+// view over this.
+describe("uiState.applySolveEvent (client SSE reducer)", () => {
+  it("starts idle with an empty solve", () => {
+    const s = initialSolveState();
+    expect(s.phase).toBe("idle");
+    expect(s.iters).toBe(0);
+    expect(s.points).toEqual([]);
+    expect(s.cd).toBeNull();
+    expect(s.error).toBeNull();
+  });
+
+  it("a start event records the total and goes running", () => {
+    const s = applySolveEvent(initialSolveState(), {
+      name: "start",
+      payload: { jobId: "j", iters: 100 },
+    });
+    expect(s.phase).toBe("running");
+    expect(s.iters).toBe(100);
+  });
+
+  it("a stage event records the current stage", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
+    s = applySolveEvent(s, { name: "stage", payload: { jobId: "j", stage: "solving" } });
+    expect(s.stage).toBe("solving");
+    expect(s.phase).toBe("running");
+  });
+
+  it("each iter event appends a point and advances the counter (Cd carries forward when absent)", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
+    s = applySolveEvent(s, { name: "iter", payload: { jobId: "j", iter: 1, residuals: { U: 0.1 } } });
+    s = applySolveEvent(s, {
+      name: "iter",
+      payload: { jobId: "j", iter: 50, residuals: { U: 0.01 }, cd: 1.2 },
+    });
+    s = applySolveEvent(s, { name: "iter", payload: { jobId: "j", iter: 51, residuals: { U: 0.009 } } });
+    expect(s.points).toHaveLength(3);
+    expect(s.iter).toBe(51);
+    expect(s.cd).toBe(1.2); // carried from iter 50 — iter 51 had no cd
+    expect(s.points[1]).toEqual({ iter: 50, residuals: { U: 0.01 }, cd: 1.2 });
+  });
+
+  it("a done event goes to the done phase and is absorbing (a late iter is ignored)", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 2 } });
+    s = applySolveEvent(s, { name: "done", payload: { jobId: "j" } });
+    expect(s.phase).toBe("done");
+    const after = applySolveEvent(s, { name: "iter", payload: { jobId: "j", iter: 3, residuals: { U: 0.1 } } });
+    expect(after.phase).toBe("done");
+    expect(after.points).toHaveLength(0); // unchanged
+  });
+
+  it("a failed event records the stage + error", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
+    s = applySolveEvent(s, {
+      name: "failed",
+      payload: { jobId: "j", stage: "solving", error: "segfault at iter 40" },
+    });
+    expect(s.phase).toBe("failed");
+    expect(s.error).toBe("segfault at iter 40");
+    expect(s.stage).toBe("solving");
+  });
+});
