@@ -216,13 +216,18 @@ def location_in_mesh(
     d: tuple, dom: dict[str, tuple[float, float]], z_top: float
 ) -> tuple[float, float, float]:
     """A point ~0.7 x the domain margin upstream of the domain center,
-    clamped 2 m inside the domain.
+    clamped 5% of the span inside the domain.
 
     Always fluid: the displacement from the domain center is 0.7*margin
     while the building's farthest corner is at most ~0.9*margin from it
     (for factor >= 2), and the point is at least ~0.6*Lz from any building
     face along the dominant axis. `z_top` is the building's top height
     (= Lz on the ground, = z_base + Lz when floating).
+
+    The clamp is a fraction of each axis's span, NOT a fixed length: an
+    uploaded object scaled to millimetres has a domain under a metre across,
+    so a hardcoded 2 m inset lands the point outside the mesh and snappyHexMesh
+    dies ("Point ... is not inside the mesh").
     """
     center = tuple((dom[ax][0] + dom[ax][1]) / 2.0 for ax in "xyz")
     margin = dom["z"][1] - z_top  # free space above the building top
@@ -231,7 +236,8 @@ def location_in_mesh(
     out = []
     for i, ax in enumerate("xyz"):
         dlo, dhi = dom[ax]
-        out.append(min(max(raw[i], dlo + 2.0), dhi - 2.0))
+        inset = 0.05 * (dhi - dlo)
+        out.append(min(max(raw[i], dlo + inset), dhi - inset))
     return tuple(out)
 
 
@@ -339,6 +345,11 @@ def prepare(args: argparse.Namespace) -> Path:
         }
         build_level = MESH_REFINEMENT_LEVEL[args.mesh_refinement]
         base = max(Lx, Ly, Lz) / BASE_CELL_FRACTION
+        # Interactive solves stream residuals live and only need the FINAL field
+        # for the cache — write it once at endTime. (The registry pre-bake keeps
+        # 100-iter checkpoints for restart.) This also fixes reconstructPar's
+        # "No times selected" when iters < 100 (no field was ever written).
+        write_interval = args.iters
         extra_info = {
             "object_id": args.object_id,
             "flip": {"x": flip.x, "y": flip.y, "z": flip.z},
@@ -365,6 +376,7 @@ def prepare(args: argparse.Namespace) -> Path:
         dom = domain_box(Lx, Ly, Lz, args.domain_factor)
         build_level = args.build_level
         base = args.base_cell
+        write_interval = WRITE_INTERVAL
         mode_label = f"{args.building}/{args.facade}"
 
     d, lift, side = reference_frame(args.az, args.el)
@@ -422,7 +434,7 @@ def prepare(args: argparse.Namespace) -> Path:
     ground_p = "        type        zeroGradient;\n        value       uniform 0;"
     subs: dict[str, str] = {
         "END_TIME": str(args.iters),
-        "WRITE_INTERVAL": str(WRITE_INTERVAL),
+        "WRITE_INTERVAL": str(write_interval),
         "PURGE_WRITE": str(PURGE_WRITE),
         "XMIN": fnum(dom["x"][0]),
         "XMAX": fnum(dom["x"][1]),

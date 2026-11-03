@@ -3,8 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Local-only Node backend (Phase 3). Stub until then.",
+  "description": "Phase 3B solve server — a plain-Node http API + SSE that runs a real simpleFoam case in the foam container.",
   "scripts": {
-    "dev": "echo 'server lands in Phase 3' && exit 0"
+    "start": "node server.js",
+    "test": "node --test"
   }
 }

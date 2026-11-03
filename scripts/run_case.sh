@@ -29,7 +29,10 @@ shift
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FOAM_ENV="$REPO/scripts/foam_env.sh"
 PY="$REPO/.venv/bin/python"
-[ -x "$PY" ] || PY="$(command -v python3)"
+# Prefer the repo venv, but only if it can actually import numpy. The host's
+# .venv leaks into the container through the bind mount and may be a Windows
+# Python 3.14 venv (no numpy); the container's own python3 has it via apt.
+{ [ -x "$PY" ] && "$PY" -c "import numpy" 2>/dev/null; } || PY="$(command -v python3)"
 MAX_CELLS=2500000
 
 CACHE_DIR=""
@@ -175,8 +178,13 @@ step "postprocess_forces.py"
 
 # 9. convert -----------------------------------------------------------------
 step "convert to cache ($CACHE_DIR)"
+# The building-config string keys the cache: registry "building_facade", or
+# "uploaded_<object-id>" for Phase 3B uploaded geometry (object_id is the only
+# identity there). Computed once and shared by the cache-key heredoc below and
+# the --building-config arg, so the two can't drift.
+CFG="$("$PY" -c "import json; i = json.load(open('case_info.json')); print(('uploaded_' + i['object_id']) if i.get('object_id') else (i['building'] + '_' + i['facade']))")"
 # one snippet emits: KEY  AZ_FMT  EL_FMT  SPEED_FMT  FLOAT_H  OX OY OZ  SX SY SZ  NX NY NZ
-read -r KEY AZF ELF SPF FH OX OY OZ SX SY SZ NX NY NZ < <("$PY" - "$REPO" <<'EOF'
+read -r KEY AZF ELF SPF FH OX OY OZ SX SY SZ NX NY NZ < <("$PY" - "$REPO" "$CFG" <<'EOF'
 import json
 import sys
 
@@ -193,11 +201,10 @@ fh = float(info.get("float_height", 0.0))
 # so the recipe can't drift between the three call sites.
 key = c.cache_key(c.app_state_for(
     speed=info["speed_mps"], wind_direction=f"az={az_s};el={el_s}",
-    building_config=f"{info['building']}_{info['facade']}", float_height=fh))
+    building_config=sys.argv[2], float_height=fh))
 print(key, az_s, el_s, speed_s, c._fmt_num(fh), *grid["origin"], *grid["spacing"], *grid["dims"])
 EOF
 )
-CFG="$("$PY" -c "import json; i = json.load(open('case_info.json')); print(i['building'] + '_' + i['facade'])")"
 
 CONV_ARGS=(
     --input-format openfoam

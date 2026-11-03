@@ -128,7 +128,8 @@ def test_location_in_mesh_fluid_all_24_directions():
         d, _, _ = mk.reference_frame(th, ph)
         loc = mk.location_in_mesh(d, dom, TOWER["Lz"])
         for i, (dlo, dhi) in enumerate(bounds):
-            assert dlo + 2.0 - 1e-9 <= loc[i] <= dhi - 2.0 + 1e-9, (th, ph, i)
+            inset = 0.05 * (dhi - dlo)
+            assert dlo + inset - 1e-9 <= loc[i] <= dhi - inset + 1e-9, (th, ph, i)
         # strictly outside the building box (with 1 m margin)
         bx, by = TOWER["Lx"] / 2 + 1.0, TOWER["Ly"] / 2 + 1.0
         inside = (
@@ -137,6 +138,18 @@ def test_location_in_mesh_fluid_all_24_directions():
             and -1.0 < loc[2] < TOWER["Lz"] + 1.0
         )
         assert not inside, (th, ph, loc)
+
+
+def test_location_in_mesh_sub_metre_domain_stays_inside():
+    # A millimetre-scaled upload: domain under a metre across. The old hardcoded
+    # 2 m clamp pushed the point to (-1.9, -1.9, -1.85) — outside the mesh.
+    dom = {"x": (-0.1, 0.1), "y": (-0.0535, 0.0535), "z": (0.0, 0.15)}
+    loc = mk.location_in_mesh((0.0, 1.0, 0.0), dom, 0.1)  # az=90 -> flow toward +y
+    for i, ax in enumerate("xyz"):
+        dlo, dhi = dom[ax]
+        assert dlo <= loc[i] <= dhi, (ax, loc)
+    # in fluid: the plate is y in [-0.0035, 0.0035], so the point must clear it
+    assert not (-0.0035 <= loc[1] <= 0.0035)
 
 
 def test_pressure_anchor():
@@ -346,6 +359,21 @@ def test_prepare_geometry_domain_and_info(tmp_path):
     bm = (case / "system" / "blockMeshDict").read_text()
     assert "(-0.199967" in bm  # XMIN vertex
     assert "0.25)" in bm  # ZMAX = Lz + pz = 0.1 + 0.15
+
+
+def test_geometry_mode_writes_final_field_once(tmp_path):
+    # Uploaded-geometry solves stream residuals live and only need the FINAL
+    # field for the cache, so writeInterval = iters (one write at endTime) — and
+    # it must never exceed iters, else a short solve writes no field at all and
+    # reconstructPar dies with "No times selected".
+    case = _prepare_geometry(tmp_path / "geo", iters=40)
+    cd = (case / "system" / "controlDict").read_text()
+    assert "writeInterval   40" in cd
+    assert "endTime         40" in cd
+    # registry mode keeps its 100-iter checkpoints for restart
+    reg = _prepare(tmp_path / "reg", iters=40)
+    cd_reg = (reg / "system" / "controlDict").read_text()
+    assert "writeInterval   100" in cd_reg
 
 
 def test_prepare_geometry_flip_reorients_mesh(tmp_path):

@@ -1,0 +1,46 @@
+// Map the frontend's BakeConfig -> the make_case.py `--geometry` argv. Pure so a
+// node test pins the field mapping (and a future k-ε / free-air pass extends it
+// in one place). The server writes the uploaded PLY to a temp path and passes it
+// as --geometry; everything else is a straight rename of a BakeConfig field.
+//
+// Coordinate note (the user's "change it back" correction): the BakeConfig fields
+// are already FOAM z-up — flip/scale/domain offsets go to make_case.py verbatim,
+// which applies them via transform_geometry (no three.js remap anywhere).
+
+/** A one-line reason the config can't be solved yet, or null when it's supported.
+ *  The Stage 5 frontend blocks these same configs before POSTing; this is the
+ *  server-side backstop (defense-in-depth, never a silent clamp). */
+export function unsupportedReason(config) {
+  if (config.ground !== true) {
+    return "free-air (ground off) not solved yet";
+  }
+  if (config.turbulenceModel !== "kOmegaSST") {
+    return "k-ε not solved yet (k-ω SST only)";
+  }
+  if (config.boundaryLayer !== true) {
+    return "boundary-layer-off not solved yet";
+  }
+  return null;
+}
+
+/** Build the make_case.py argv for an uploaded-geometry case. */
+export function configToArgs(config, plyPath, caseDir, procs) {
+  const { flip, domain } = config;
+  return [
+    "--case-dir", caseDir,
+    "--geometry", plyPath,
+    "--object-id", config.objectId,
+    "--scale", String(config.scale),
+    "--flip", String(flip.x), String(flip.y), String(flip.z),
+    "--domain-offsets",
+    String(domain.px), String(domain.nx), String(domain.py),
+    String(domain.ny), String(domain.pz), String(domain.nz),
+    "--mesh-refinement", config.meshRefinement,
+    "--speed", String(config.windSpeed),
+    "--az", String(config.windAzimuth),
+    "--el", String(config.windElevation),
+    "--float", String(config.floatHeight),
+    "--iters", String(config.iterations),
+    "--procs", String(procs),
+  ];
+}

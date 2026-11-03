@@ -29,7 +29,16 @@ services:
     image: wcc-foam:2412
     profiles: ["bake"]
     working_dir: /work
-    command: sleep infinity
+    # The Phase 3B solve server: POST /api/jobs + GET /api/jobs/:id/events (SSE).
+    # No host port — the viewer's Vite dev server proxies /api to this service's
+    # compose-network alias (foam:3000). run_case.sh sources the OpenFOAM env
+    # itself via foam_env.sh, so the server host needs no FOAM setup.
+    command: node server/server.js
+    environment:
+      # The container runs as root; OpenMPI's mpirun refuses to run as root
+      # unless explicitly allowed (run_case.sh runs `mpirun -np N simpleFoam`).
+      OMPI_ALLOW_RUN_AS_ROOT: "1"
+      OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
     volumes:
       - .:/work
       # Solves write thousands of small files — keep cases off the NTFS bind mount.
