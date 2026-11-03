@@ -283,6 +283,125 @@ def test_prepare_rejects_unknown_building(tmp_path):
         _prepare(tmp_path, building="skyscraper")
 
 
+# ------------------------------------------------------------- geometry mode
+
+def _prepare_geometry(tmp_path: Path, **kw) -> Path:
+    """Run prepare() in uploaded-geometry mode on the SolidWorks demo (mm units)."""
+    args = dict(
+        case_dir=str(tmp_path / "case"),
+        geometry=str(REPO / "demo-geometry" / "demo-1.PLY"),
+        object_id="obj-1",
+        scale=0.001,
+        flip=[0, 0, 0],
+        domain_offsets=[0.15, 0.15, 0.15, 0.15, 0.15, 0.0],
+        mesh_refinement="medium",
+        speed=10.0,
+        az=90.0,
+        el=0.0,
+        float=0.0,
+        iters=500,
+        procs=4,
+        building=None,
+        facade=None,
+        build_level=3,
+        domain_factor=2.0,
+        base_cell=2.0,
+    )
+    args.update(kw)
+    return mk.prepare(argparse.Namespace(**args))
+
+
+def test_prepare_geometry_domain_and_info(tmp_path):
+    import pytest
+
+    case = _prepare_geometry(tmp_path)
+    info = json.loads((case / "case_info.json").read_text())
+
+    # object identity + transform recorded for the (future) cache-key step
+    assert info["object_id"] == "obj-1"
+    assert info["flip"] == {"x": 0, "y": 0, "z": 0}
+    assert info["scale"] == 0.001
+    assert info["mesh_refinement"] == "medium"
+    assert info["domain_offsets"] == {
+        "px": 0.15, "nx": 0.15, "py": 0.15, "ny": 0.15, "pz": 0.15, "nz": 0.0,
+    }
+
+    # demo bbox is ~100x7x100 mm -> 0.1x0.007x0.1 m after scale 0.001. Grounded
+    # (floor z=0), top = Lz + pz = 0.1 + 0.15 = 0.25.
+    assert info["domain"]["z"] == pytest.approx([0.0, 0.25], abs=1e-6)
+    assert info["domain"]["x"] == pytest.approx([-0.2, 0.2], abs=1e-3)
+    assert info["domain"]["y"] == pytest.approx([-0.1535, 0.1535], abs=1e-4)
+
+    # base cell = maxDim / 20 = 0.1 / 20 = 0.005 m (size-agnostic)
+    assert info["base_cell"] == pytest.approx(0.005)
+    # mesh refinement medium -> snappy build level 3
+    assert info["build_level"] == 3
+
+    # the transformed geometry is written to bldg.stl with every face intact
+    stl = case / "constant" / "triSurface" / "bldg.stl"
+    assert stl.exists()
+    assert struct.unpack_from("<I", stl.read_bytes(), 80)[0] == 1868
+
+    # the blockMesh domain reflects the offsets (ground floor z=0, top z=0.25)
+    bm = (case / "system" / "blockMeshDict").read_text()
+    assert "(-0.199967" in bm  # XMIN vertex
+    assert "0.25)" in bm  # ZMAX = Lz + pz = 0.1 + 0.15
+
+
+def test_prepare_geometry_flip_reorients_mesh(tmp_path):
+    # flip x=1 (one quarter-turn about +x) tips the tall z axis into y.
+    case = _prepare_geometry(tmp_path, flip=[1, 0, 0])
+    info = json.loads((case / "case_info.json").read_text())
+    assert info["flip"] == {"x": 1, "y": 0, "z": 0}
+    # the ~0.1 m height is now a ~0.1 m y-extent, not a z-extent: the domain's
+    # y span (Ly + py + ny = 0.1 + 0.3) exceeds the z span (Lz + pz = 0.007 + 0.15).
+    y_span = info["domain"]["y"][1] - info["domain"]["y"][0]
+    z_span = info["domain"]["z"][1] - info["domain"]["z"][0]
+    assert y_span > z_span
+
+
+def test_prepare_geometry_mesh_refinement_maps_build_level(tmp_path):
+    # coarse -> 2, fine -> 4 (medium -> 3 covered above) — and the level must
+    # reach snappyHexMeshDict, not just case_info.json.
+    for name, level in (("c", 2), ("m", 3), ("f", 4)):
+        case = _prepare_geometry(
+            tmp_path / name, mesh_refinement={"c": "coarse", "m": "medium", "f": "fine"}[name]
+        )
+        info = json.loads((case / "case_info.json").read_text())
+        assert info["build_level"] == level
+        snap = (case / "system" / "snappyHexMeshDict").read_text()
+        assert f"level ({level} {level})" in snap
+
+
+def test_prepare_geometry_requires_object_id(tmp_path):
+    import pytest
+
+    argv = [
+        "--case-dir", str(tmp_path / "case"),
+        "--geometry", str(REPO / "demo-geometry" / "demo-1.PLY"),
+        "--speed", "10", "--az", "90",
+        "--domain-offsets", "0.15", "0.15", "0.15", "0.15", "0.15", "0",
+    ]
+    with pytest.raises(SystemExit):
+        mk.main(argv)  # no --object-id -> argparse error before prepare()
+
+
+def test_prepare_geometry_grounds_at_z_zero(tmp_path):
+    import pytest
+
+    # identity flip, scale 0.001: the seated mesh must have min z == 0.
+    case = _prepare_geometry(tmp_path)
+    data = (case / "constant" / "triSurface" / "bldg.stl").read_bytes()
+    n = struct.unpack_from("<I", data, 80)[0]
+    zmin = float("inf")
+    off = 84
+    for _ in range(n):
+        for i in range(3):
+            zmin = min(zmin, struct.unpack_from("<fff", data, off + 12 + i * 12)[2])
+        off += 50
+    assert zmin == pytest.approx(0.0, abs=1e-6)
+
+
 # ----------------------------------------------------------------- finalise
 
 def _balanced(text: str) -> None:

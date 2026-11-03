@@ -46,7 +46,17 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ply2stl import ply_to_stl  # noqa: E402
+from ply2stl import ply_to_stl, write_stl  # noqa: E402
+from ply_io import read_ply  # noqa: E402
+from transform_geometry import (  # noqa: E402
+    Flip,
+    Offsets,
+    seat_height,
+    transform_geometry,
+)
+from transform_geometry import (
+    domain_box as offsets_domain_box,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATE = REPO / "data" / "case_template"
@@ -88,6 +98,12 @@ U_REF = 25.0        # RTWT cube case reference speed (I = 1% turbulence)
 K_REF = 0.09375     # = 1.5 * (0.01 * 25)^2
 OMEGA_REF = 63.8    # cube case inlet omega at U_REF
 WAKE_MARGIN = 15.0  # m, perpendicular wake-box extension beyond the building
+
+# Geometry mode: the viewer's meshRefinement (coarse/medium/fine) → the snappy
+# build level around the building. base-cell is derived from the object's max
+# dim (~20 background cells across it) so the mesh is size-agnostic.
+MESH_REFINEMENT_LEVEL = {"coarse": 2, "medium": 3, "fine": 4}
+BASE_CELL_FRACTION = 20.0
 
 # Filled by finalise (wall patch names are only known after snappyHexMesh).
 FINALISE_TOKENS = frozenset(
@@ -292,21 +308,70 @@ def read_wall_patches(case: Path) -> list[str]:
 def prepare(args: argparse.Namespace) -> Path:
     if not TEMPLATE.is_dir():
         sys.exit(f"missing case template: {TEMPLATE}")
-    reg = json.loads(REGISTRY.read_text())
-    if args.building not in reg["buildings"]:
-        sys.exit(f"unknown building {args.building!r} (see data/buildings.json)")
-    if args.facade not in reg["facades"]:
-        sys.exit(f"unknown facade {args.facade!r} (see data/buildings.json)")
-    b = reg["buildings"][args.building]
-    Lx, Ly, Lz = float(b["Lx"]), float(b["Ly"]), float(b["Lz"])
+    reg = json.loads(REGISTRY.read_text())  # rho_kgm3 needed by both modes
 
-    h = args.float  # base height above the ground plane (0 = on the ground)
+    # The two modes differ only in how the mesh + domain are derived; everything
+    # downstream (direction, BCs, template fill) is shared. `stl_verts`/`stl_faces`
+    # hold the geometry to write to bldg.stl (None → the registry path reads its
+    # own PLY below).
+    extra_info: dict = {}
+    stl_verts: list | None = None
+    stl_faces: list | None = None
+    if getattr(args, "geometry", None):
+        # Uploaded geometry (Phase 3B): read the raw PLY, apply scale/flip/seat in
+        # FOAM z-up (the same math the Setup preview uses), and size the domain
+        # from the six concrete clearances the viewer sent — NOT --domain-factor.
+        verts, faces = read_ply(Path(args.geometry))
+        flip = Flip(args.flip[0], args.flip[1], args.flip[2])
+        seat = seat_height(True, args.float)  # ground is always true here (free-air deferred)
+        stl_verts, placed = transform_geometry(verts, args.scale, flip, seat)
+        stl_faces = faces
+        Lx = placed[1][0] - placed[0][0]
+        Ly = placed[1][1] - placed[0][1]
+        Lz = placed[1][2] - placed[0][2]
+        h = args.float
+        offsets = Offsets(*args.domain_offsets)
+        dom_b = offsets_domain_box(placed, offsets, True)
+        dom = {
+            "x": (dom_b[0][0], dom_b[1][0]),
+            "y": (dom_b[0][1], dom_b[1][1]),
+            "z": (dom_b[0][2], dom_b[1][2]),
+        }
+        build_level = MESH_REFINEMENT_LEVEL[args.mesh_refinement]
+        base = max(Lx, Ly, Lz) / BASE_CELL_FRACTION
+        extra_info = {
+            "object_id": args.object_id,
+            "flip": {"x": flip.x, "y": flip.y, "z": flip.z},
+            "scale": args.scale,
+            "mesh_refinement": args.mesh_refinement,
+            "domain_offsets": {
+                "px": offsets.px, "nx": offsets.nx, "py": offsets.py,
+                "ny": offsets.ny, "pz": offsets.pz, "nz": offsets.nz,
+            },
+        }
+        mode_label = (
+            f"geometry {Path(args.geometry).name} "
+            f"(scale {args.scale}, flip {flip.x}/{flip.y}/{flip.z}, "
+            f"{args.mesh_refinement})"
+        )
+    else:
+        if args.building not in reg["buildings"]:
+            sys.exit(f"unknown building {args.building!r} (see data/buildings.json)")
+        if args.facade not in reg["facades"]:
+            sys.exit(f"unknown facade {args.facade!r} (see data/buildings.json)")
+        b = reg["buildings"][args.building]
+        Lx, Ly, Lz = float(b["Lx"]), float(b["Ly"]), float(b["Lz"])
+        h = args.float
+        dom = domain_box(Lx, Ly, Lz, args.domain_factor)
+        build_level = args.build_level
+        base = args.base_cell
+        mode_label = f"{args.building}/{args.facade}"
+
     d, lift, side = reference_frame(args.az, args.el)
     u_vec = tuple(args.speed * c for c in d)
     k, omega, nut = turbulence(args.speed)
     aref = projected_area(d, Lx, Ly, Lz)
     cofr = (0.0, 0.0, h + Lz / 2.0)  # force CoR follows the (raised) body
-    dom = domain_box(Lx, Ly, Lz, args.domain_factor)
     if args.float < 0:
         sys.exit(
             f"--float must be >= 0 (got {args.float}); a negative base height "
@@ -323,7 +388,6 @@ def prepare(args: argparse.Namespace) -> Path:
             f"--float {h} is too high: the building top (z={h + Lz}) exceeds "
             f"the domain (z={dom['z'][1]}); raise --domain-factor"
         )
-    base = args.base_cell
     wmin, wmax = wake_box(d, dom, Lx, Ly, Lz, h)
     loc = location_in_mesh(d, dom, h + Lz)
     anchor = pressure_anchor(d)
@@ -381,7 +445,7 @@ def prepare(args: argparse.Namespace) -> Path:
         "DRAG_DIR": fvec(d),
         "LIFT_DIR": fvec(lift),
         "PITCH_DIR": fvec(side),
-        "BLDG_LEVEL": f"{args.build_level} {args.build_level}",
+        "BLDG_LEVEL": f"{build_level} {build_level}",
         "WAKE_MIN": fvec(wmin),
         "WAKE_MAX": fvec(wmax),
         "LOC": fvec(loc),
@@ -402,14 +466,15 @@ def prepare(args: argparse.Namespace) -> Path:
                 fill(text, subs, str(path.relative_to(case)), allow_missing=FINALISE_TOKENS)
             )
 
-    ply = MESH_DIR / f"{args.building}_{args.facade}.ply"
-    if not ply.exists():
-        sys.exit(f"missing mesh {ply} — run scripts/generate_building_ply.py first")
-    ntri = ply_to_stl(ply, case / "constant" / "triSurface" / "bldg.stl", z_offset=h)
+    if stl_verts is not None:
+        ntri = write_stl(stl_verts, stl_faces, case / "constant" / "triSurface" / "bldg.stl")
+    else:
+        ply = MESH_DIR / f"{args.building}_{args.facade}.ply"
+        if not ply.exists():
+            sys.exit(f"missing mesh {ply} — run scripts/generate_building_ply.py first")
+        ntri = ply_to_stl(ply, case / "constant" / "triSurface" / "bldg.stl", z_offset=h)
 
     info = {
-        "building": args.building,
-        "facade": args.facade,
         "speed_mps": args.speed,
         "az_deg": args.az,
         "el_deg": args.el,
@@ -426,29 +491,34 @@ def prepare(args: argparse.Namespace) -> Path:
         "CofR": list(cofr),
         "pressure_anchor": anchor,
         "domain": {ax: list(v) for ax, v in dom.items()},
-        "domain_factor": args.domain_factor,
         "base_cell": base,
         "wake_box": {"min": list(wmin), "max": list(wmax)},
         "locationInMesh": list(loc),
         "iters": args.iters,
         "procs": args.procs,
-        "build_level": args.build_level,
+        "build_level": build_level,
         "rho_kgm3": reg["rho_kgm3"],
         "n_triangles": ntri,
     }
+    if stl_verts is not None:
+        info.update(extra_info)
+    else:
+        info["building"] = args.building
+        info["facade"] = args.facade
+        info["domain_factor"] = args.domain_factor
     (case / "case_info.json").write_text(json.dumps(info, indent=2) + "\n")
 
     mode = f"float h={h} m (slip floor)" if h > 0 else "on-ground"
     print(f"prepared case: {case}  [{mode}]")
     print(
-        f"  {args.building}/{args.facade}  U={args.speed} m/s  "
+        f"  {mode_label}  U={args.speed} m/s  "
         f"az={args.az} el={args.el}  d={d}  Aref={aref} m^2  "
         f"CofR=({cofr[0]} {cofr[1]} {cofr[2]})  "
         f"p-anchor={anchor}  iters={args.iters}  procs={args.procs}"
     )
     print(
         f"  domain: x {dom['x']}  y {dom['y']}  z {dom['z']}  "
-        f"(factor={args.domain_factor}, base cell {base} m)"
+        f"(base cell {base} m)"
     )
     return case
 
@@ -508,6 +578,21 @@ def main(argv: list[str] | None = None) -> int:
                          "ground stays at z=0)")
     ap.add_argument("--base-cell", type=float, default=2.0,
                     help="blockMesh background cell size, m (default 2)")
+    ap.add_argument("--geometry",
+                    help="uploaded PLY path (geometry mode; replaces --building/--facade)")
+    ap.add_argument("--object-id", help="viewer object id (geometry mode)")
+    ap.add_argument("--scale", type=float, default=1.0,
+                    help="uniform scale, raw PLY units -> metres (geometry mode)")
+    ap.add_argument("--flip", nargs=3, type=int, default=[0, 0, 0],
+                    metavar=("X", "Y", "Z"),
+                    help="quarter-turns about each FOAM axis, composed x->y->z "
+                         "(geometry mode)")
+    ap.add_argument("--domain-offsets", nargs=6, type=float,
+                    metavar=("PX", "NX", "PY", "NY", "PZ", "NZ"),
+                    help="six domain clearances in m (geometry mode)")
+    ap.add_argument("--mesh-refinement", choices=["coarse", "medium", "fine"],
+                    default="medium",
+                    help="geometry-mode mesh density (-> snappy build level 2/3/4)")
     args = ap.parse_args(argv)
 
     case = Path(args.case_dir).expanduser()
@@ -515,9 +600,14 @@ def main(argv: list[str] | None = None) -> int:
         walls = args.wall_patches or read_wall_patches(case)
         finalise(case, walls)
         return 0
-    for req in ("building", "facade", "speed", "az"):
-        if getattr(args, req) is None:
-            ap.error(f"--{req} is required for prepare (or use --finalise)")
+    if args.geometry:
+        for req in ("object_id", "speed", "az", "domain_offsets"):
+            if getattr(args, req) is None:
+                ap.error(f"--{req.replace('_', '-')} is required for --geometry")
+    else:
+        for req in ("building", "facade", "speed", "az"):
+            if getattr(args, req) is None:
+                ap.error(f"--{req} is required for prepare (or use --finalise)")
     prepare(args)
     return 0
 

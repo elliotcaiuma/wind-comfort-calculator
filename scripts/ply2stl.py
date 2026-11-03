@@ -53,15 +53,11 @@ def read_simple_ply(path: Path):
     return verts, faces
 
 
-def ply_to_stl(ply_path, stl_path, z_offset: float = 0.0) -> int:
-    """Write a binary little-endian STL; return the triangle count.
-
-    `z_offset` translates every vertex up in z (used to float a building off
-    the ground plane). Normals are unchanged under a pure translation.
-    """
-    verts, faces = read_simple_ply(Path(ply_path))
-    if z_offset:
-        verts = [(x, y, z + z_offset) for (x, y, z) in verts]
+def write_stl(verts, faces, stl_path) -> int:
+    """Write a binary little-endian STL from (verts, faces); return the triangle
+    count. Normals are recomputed from each triangle's (already-transformed)
+    vertices, so the caller can hand it geometry that's been scaled/flipped/
+    re-seated without worrying about stale normals."""
     out = Path(stl_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "wb") as f:
@@ -84,6 +80,19 @@ def ply_to_stl(ply_path, stl_path, z_offset: float = 0.0) -> int:
             )
             f.write(struct.pack("<H", 0))
     return len(faces)
+
+
+def ply_to_stl(ply_path, stl_path, z_offset: float = 0.0) -> int:
+    """Write a binary little-endian STL from a simple PLY; return the triangle
+    count.
+
+    `z_offset` translates every vertex up in z (used to float a building off
+    the ground plane). Normals are unchanged under a pure translation.
+    """
+    verts, faces = read_simple_ply(Path(ply_path))
+    if z_offset:
+        verts = [(x, y, z + z_offset) for (x, y, z) in verts]
+    return write_stl(verts, faces, stl_path)
 
 
 def main(argv: list[str] | None = None) -> int:
