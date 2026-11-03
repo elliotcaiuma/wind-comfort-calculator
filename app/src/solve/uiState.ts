@@ -26,6 +26,9 @@ export interface SolveUiState {
   cd: number | null;
   /** The failure reason (present when phase === "failed"). */
   error: string | null;
+  /** The 16-hex cache key of the solved result, set on `done` (absent when a
+   *  solve finished without a conversion, e.g. --no-convert). */
+  key?: string;
 }
 
 export function initialSolveState(): SolveUiState {
@@ -59,7 +62,7 @@ export function applySolveEvent(state: SolveUiState, ev: SolveEvent): SolveUiSta
       };
     }
     case "done":
-      return { ...state, phase: "done" };
+      return { ...state, phase: "done", ...(ev.payload.key !== undefined ? { key: ev.payload.key } : {}) };
     case "failed":
       return { ...state, phase: "failed", stage: ev.payload.stage, error: ev.payload.error };
   }

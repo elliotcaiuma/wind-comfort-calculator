@@ -24,11 +24,14 @@ import { latestCd } from "./lib/parseCoeffs.js";
 import { stageForMarker } from "./lib/stage.js";
 import { configToArgs, unsupportedReason } from "./lib/makeArgs.js";
 import { createJobStore } from "./lib/jobs.js";
+import { parseDoneLine, stageResult } from "./lib/result.js";
 import { tailFile } from "./lib/tail.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, "..");
 const CASES_ROOT = process.env.CASES_ROOT || path.join(REPO, "data", "cases");
+// The Vite-served cache dir the frontend fetches `cache/<key>.{json,npz}` from.
+const PUBLIC_CACHE = path.join(REPO, "app", "public", "cache");
 const PYTHON = process.env.PYTHON || "python3";
 const PROCS = Number(process.env.SOLVE_PROCS || 4);
 const PORT = Number(process.env.PORT || 3000);
@@ -124,11 +127,18 @@ function startSolve(job) {
   child.stdout.on("data", (chunk) => {
     for (const line of chunk.toString("utf8").split("\n")) {
       const m = /^=== (.+) ===\s*$/.exec(line.trim());
-      if (!m) continue;
-      const stage = stageForMarker(m[1]);
-      if (stage !== job.lastStage) {
-        job.lastStage = stage;
-        job.emit({ name: "stage", payload: { jobId, stage } });
+      if (m) {
+        const stage = stageForMarker(m[1]);
+        if (stage !== job.lastStage) {
+          job.lastStage = stage;
+          job.emit({ name: "stage", payload: { jobId, stage } });
+        }
+        continue;
+      }
+      const done = parseDoneLine(line);
+      if (done) {
+        job.key = done.key;
+        job.resultDir = done.dir;
       }
     }
   });
@@ -149,7 +159,10 @@ function startSolve(job) {
     const last = parser.end();
     if (last) job.emit(withCd(job, last));
     if (code === 0) {
-      job.emit({ name: "done", payload: { jobId } });
+      // Copy the solved cache files into the served dir so the viewer can fetch
+      // them, then hand the key back (absent only if conversion never ran).
+      if (job.key) stageResult(job.key, job.resultDir, PUBLIC_CACHE);
+      job.emit({ name: "done", payload: { jobId, ...(job.key ? { key: job.key } : {}) } });
     } else {
       job.emit({
         name: "failed",

@@ -118,6 +118,7 @@ mirror the app's `solve/` modules, and the SSE framing **byte-matches** them.
 | `lib/makeArgs.js` | `BakeConfig` → the `make_case.py`/`run_case.sh` argv, plus `unsupportedReason(config)` — the server-side backstop that **must byte-match** `app/src/data/bakeConfig.ts` `unsupportedSolveReason`. |
 | `lib/parseFoamLog.js` | one `log.simpleFoam` line (`Time = N` + `Solving for X, Initial residual = …`) → `{ iter, residuals }`, U = max(Ux,Uy,Uz). |
 | `lib/parseCoeffs.js` | `coefficient.dat` → latest `{ time, cd }` (mirrors `postprocess_forces.py`'s `pick_coeff_file`). |
+| `lib/result.js` | `parseDoneLine` (`done: cache key <key> in <dir>` → `{ key, dir }`) + `stageResult` (copy `<key>.{npz,json}` from the solved `data/building_cache` into the Vite-served `app/public/cache`) — Stage 6's backend half. |
 | `lib/stage.js` | `=== step ===` marker → `meshing`/`solving` stage. |
 | `lib/tail.js` | follow a growing file (the solver log) line-by-line. |
 

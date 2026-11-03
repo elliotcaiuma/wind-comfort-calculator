@@ -40,6 +40,9 @@ export interface IterEvent {
 }
 export interface DoneEvent {
   jobId: string;
+  /** The 16-hex cache key of the solved result (absent only if conversion never
+   *  ran). The frontend fetches `cache/<key>.{json,npz}` with it. */
+  key?: string;
 }
 export interface FailedEvent {
   jobId: string;

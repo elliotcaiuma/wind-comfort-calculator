@@ -55,6 +55,17 @@ describe("uiState.applySolveEvent (client SSE reducer)", () => {
     expect(after.points).toHaveLength(0); // unchanged
   });
 
+  it("a done event carries the cache key (and a keyless done leaves it unset)", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 2 } });
+    s = applySolveEvent(s, { name: "done", payload: { jobId: "j", key: "dc799526c5707992" } });
+    expect(s.phase).toBe("done");
+    expect(s.key).toBe("dc799526c5707992");
+
+    const s2 = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "k", iters: 2 } });
+    const s3 = applySolveEvent(s2, { name: "done", payload: { jobId: "k" } });
+    expect(s3.key).toBeUndefined();
+  });
+
   it("a failed event records the stage + error", () => {
     let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
     s = applySolveEvent(s, {
