@@ -7,7 +7,7 @@
 // The two mappers return the SAME GalleryCard; the actions differ by kind: a
 // baked object is baked data (open a solved case), an uploaded object is the
 // visitor's (view/rename/delete). The thin DOM that renders these cards
-// (ui/gallery.ts, P3.6) is fact-checked on :5174. See .claude/PHASE-3.md §1/§5.
+// (ui/gallery.ts, P3.6) is fact-checked on :5174. See .claude/archive/PHASE-3.md §1/§5.
 import { floatSuffix, type CaseEntry } from "../data/cases";
 import type { UploadedObject } from "../data/objectModel";
 

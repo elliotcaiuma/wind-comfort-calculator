@@ -1,5 +1,5 @@
 // Color LUTs — ParaView-convention colormaps (design reference per
-// PHASE-1-VIEWER.md). All LUTs return UNROUNDED floats in 0..255 (divide by
+// .claude/archive/PHASE-1-VIEWER.md). All LUTs return UNROUNDED floats in 0..255 (divide by
 // 255 before feeding three.js setRGB; PLY vertex colors use 0-255 ints).
 
 /** Scene background (0-255). The streamline + vector renderers bake a per-point

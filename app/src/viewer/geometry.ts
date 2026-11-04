@@ -403,7 +403,7 @@ export function planeSeedGrid(
 }
 
 export interface StreamlineOpts {
-  /** arc-length step in meters (default 0.5, per PHASE-1-VIEWER.md) */
+  /** arc-length step in meters (default 0.5, per .claude/archive/PHASE-1-VIEWER.md) */
   step?: number;
   /** stop when |U| falls below this (m/s, default 0.1) */
   minSpeed?: number;

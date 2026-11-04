@@ -45,7 +45,7 @@ ANSYS schematic feel, without the group hierarchy):
 │  detail:  header[ ← Back to workbench | <detail title> ] + full-screen body
 ```
 
-**Research**: `.claude/RESEARCH-WORKBENCH-PROJECTS.md` (ANSYS model + File System
+**Research**: `.claude/archive/RESEARCH-WORKBENCH-PROJECTS.md` (ANSYS model + File System
 Access API facts, with verification status).
 
 ## 2. Decisions
@@ -356,7 +356,7 @@ swapped behind the same per-`jobId` SSE — the queue never changes.
 - Six custom domain offsets per object in a batch (preset only); parallel
   server-side jobs; sweeping θ or speed; per-job results landing in the Gallery
   (the real pipeline's job); server API changes (tracked in
-  `PHASE-3B-DESIGN.md` §8; `bakeConfigForJob` + `plyBytesToBase64` are the seams).
+  `archive/PHASE-3B-DESIGN.md` §8; `bakeConfigForJob` + `plyBytesToBase64` are the seams).
 
 ## 15. Stages (house loop each: tdd at the pure seam → tsc → eslint → :5174
 fact-check → `/code-review` (Standards + Spec, spec source = this doc) → commit + push)

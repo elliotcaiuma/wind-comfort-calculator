@@ -5,7 +5,7 @@
 This is the single organized plan for what remains: **finish Phase 3B** (make the
 browser's Solve button run a real OpenFOAM solve and show the result) and then
 **Phase 4** (a learned surrogate so an obstacle can be placed/moved and the flow
-updates ~instantly). It consolidates `PHASE-3B-LIVE-SOLVE.md` (Stage 5/6 detail) and
+updates ~instantly). It consolidates `archive/PHASE-3B-LIVE-SOLVE.md` (Stage 5/6 detail) and
 the former `PHASE-4-AI-SURROGATE.md` (now §2 below), so there is one document from
 "now" to "shipped".
 
@@ -32,7 +32,7 @@ make before any Stage‑0 work.
 
 The server half is built and verified (`c188c9d`→`4a2eff7`); the browser still talks
 to the dev mock. Full detail (exact contracts, file-by-file) lives in
-`PHASE-3B-LIVE-SOLVE.md`; this section is the plan, condensed.
+`archive/PHASE-3B-LIVE-SOLVE.md`; this section is the plan, condensed.
 
 **The seam that makes this safe:** the SSE contract (`app/src/solve/contract.ts`,
 byte-mirrored in `server/lib/contract.js`). The mock and the real runner are two

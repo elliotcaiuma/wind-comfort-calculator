@@ -17,7 +17,8 @@ simpleFoam`) → `convert_building_cfd.py` — and streams residuals/Cd back ove
 - **Primary dev environment: Windows 11 + Docker Desktop (WSL2 backend).** The
   machine was native Ubuntu (dual boot) until 2026-11-01, then moved to Windows
   (IDE + Node native) with OpenFOAM in a Linux container — see
-  `.claude/DOCKER-WINDOWS-MIGRATION.md` and `.claude/DOCKER-COMPOSE-LAUNCH.md`.
+  `.claude/archive/DOCKER-WINDOWS-MIGRATION.md` and
+  `.claude/archive/DOCKER-COMPOSE-LAUNCH.md`.
 - **OpenFOAM runs only in the `foam` container** (image `wcc-foam:2412`, built from
   the repo `Dockerfile` — OpenFOAM **2412**, not v14). OpenFOAM has no native
   Windows build. The solve server + `run_case.sh` run inside it; cases live on the
@@ -79,6 +80,14 @@ For "where does this module live / can I unit-test it, or must I fact-check it?"
 lookups, read **`.claude/CODEMAP.md`** — the per-file map of `app/src` + `server/`
 split into **pure (node-testable seams)** vs **scene (fact-check on :5174)**, plus the
 change guide. It does not repeat the pipeline, cache-key recipe, or house loop above.
+
+## Doc layout (`.claude/`)
+
+The `.claude/` root holds **living docs only** — the ones current work points at:
+`CLAUDE.md`, `CODEMAP.md`, `UI-GUIDE.md`, the active phase's plan + requirements.
+**Finished phase plans move to `.claude/archive/`** when their phase ships (they
+keep full git history; `archive/README.md` indexes them). New phase plans land at
+the root; bare doc names inside archived docs refer to other files in `archive/`.
 
 ## Agent workflows (skills)
 
