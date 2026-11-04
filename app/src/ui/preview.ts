@@ -14,12 +14,11 @@ import {
   domainBox,
   objectMaxDim,
   placeFlipped,
-  presetOffsets,
+  ratioOffsets,
   scaleBox,
   seatHeight,
   transformForBake,
   type BakeConfig,
-  type DomainPreset,
 } from "../data/bakeConfig";
 import { objectStore } from "../data/objectStore";
 import { parseBuildingPly } from "../viewer/building";
@@ -37,14 +36,14 @@ import { buildAxisGizmo, gizmoLocalPosition } from "../viewer/axisGizmo";
 import { arrowSpec } from "../viewer/windIndicator";
 
 /** What the preview needs to draw one object under a batch's shared conditions.
- *  `windSpeed`/`windAzimuth`/`windElevation`/`domainPreset` come from the
+ *  `windSpeed`/`windAzimuth`/`windElevation`/`domainRatio` come from the
  *  workbench's `BatchConditions` (the shared set); `flip`/`scale`/`ground`/
  *  `floatHeight` come from the object's own saved `BakeConfig`. */
 export interface PreviewConditions {
   windSpeed: number;
   windAzimuth: number;
   windElevation: number;
-  domainPreset: DomainPreset;
+  domainRatio: number;
 }
 
 export interface PreviewHandle {
@@ -60,6 +59,12 @@ export interface PreviewHandle {
    *  the domain box + wind arrow (the mesh + float/scale are untouched), so a
    *  condition slider drag stays cheap. No-op until `load` has run once. */
   setConditions: (conditions: PreviewConditions) => void;
+  /** Update the OBJECT's own config (flip / scale / ground / floatHeight)
+   *  without re-parsing the PLY — rebuilds the mesh + domain box + arrow from
+   *  the stored source vertices, so a Setup slider drag stays cheap. Does NOT
+   *  re-fit the view (the caller refits on commit via `load`). No-op until
+   *  `load` has run once. */
+  setConfig: (config: BakeConfig) => void;
 }
 
 /** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
@@ -172,10 +177,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     handles.scene.add(objMesh);
   }
 
-  // The domain box: a wireframe box of the batch's domain preset, centred on the
-  // placed object in x/y, floored at z=0 when grounded. Remapped to three via
-  // foamToThree (the min/max are taken over both remapped corners — the remap
-  // flips the y-axis sign).
+  // The domain box: a wireframe box at the batch's shared domain RATIO (the box
+  // is N × the object's own scaled size), centred on the placed object in x/y,
+  // floored at z=0 when grounded. Remapped to three via foamToThree (the
+  // min/max are taken over both remapped corners — the remap flips the y-axis
+  // sign).
   function rebuildDomainBox(): void {
     if (!st) return;
     if (domBox) {
@@ -183,7 +189,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       disposeLine(domBox);
       domBox = null;
     }
-    const offsets = presetOffsets(scaledMaxDim(st), st.conditions.domainPreset, st.config.ground);
+    const offsets = ratioOffsets(scaledMaxDim(st), st.conditions.domainRatio, st.config.ground);
     const dom = domainBox(placedBox(st), offsets, st.config.ground);
     const a = foamToThree(dom.min);
     const b = foamToThree(dom.max);
@@ -204,7 +210,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   // The freestream wind arrow: an arrow whose tail sits a short gap upstream of
   // the OBJECT's upwind face and whose head points AT the object (the flow
   // travels toward it). It scales with the OBJECT, not the domain — a
-  // domain-scaled arrow (4–8× the object via the preset clearances) towers over
+  // domain-scaled arrow (N× the object via the ratio clearances) towers over
   // the building. The tail is rooted OUTSIDE the object (upstream), never inside.
   function rebuildWindArrow(): void {
     if (!st) return;
@@ -238,8 +244,8 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     rebuildWindArrow();
   }
 
-  // Fit the OBJECT to the view (not the domain box): the domain's preset
-  // clearances grow it to 4–8× the object, so framing on it zooms way out. Frame
+  // Fit the OBJECT to the view (not the domain box): the domain's ratio
+  // clearances grow it to N× the object, so framing on it zooms way out. Frame
   // on the placed object bbox instead. Also scales the ground grid + clip planes
   // to the object's current size (the scale slider spans 0.001–1000×).
   function fitView(): void {
@@ -308,6 +314,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       st.conditions = conditions;
       rebuildDomainBox();
       rebuildWindArrow();
+    },
+    setConfig: (config) => {
+      if (!st) return;
+      st.config = config;
+      rebuildAll(); // mesh (flip/scale/float) + domain box (ground) + arrow
     },
   };
 }

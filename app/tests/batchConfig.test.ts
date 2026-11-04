@@ -1,16 +1,15 @@
-// Phase 5 W2: the Workbench batch's pure seams (data/batchConfig.ts) — group
-// naming (incl. the single-object no-suffix rule), the angle sweep (inclusive
-// range + step, 360→0 wrap, de-dup), and the batch job expansion
-// (objects outer, angles inner). Spec: .claude/PHASE-5-WORKBENCH.md §6/§7/§8.
+// Phase 5 W2: the Workbench batch's pure seams (data/batchConfig.ts) — the
+// `group-ply-name` drop naming (single file keeps the plain base name), the
+// angle sweep (inclusive range + step, 360→0 wrap, de-dup), and the batch job
+// expansion (objects outer, angles inner). Spec:
+// .claude/PHASE-5-WORKBENCH.md §6/§7/§8.
 import { describe, expect, it } from "vitest";
 import { MAX_NAME_LEN } from "../src/data/objectModel";
 import {
   anglesFor,
   bakeConfigForJob,
-  baseOf,
   batchJobs,
-  groupNames,
-  nextGroupStart,
+  dropNames,
   sweepAngles,
   type SweepConfig,
 } from "../src/data/batchConfig";
@@ -60,38 +59,46 @@ describe("anglesFor", () => {
   });
 });
 
-describe("groupNames", () => {
-  it("a single object keeps the plain base name — no -1 suffix", () => {
-    expect(groupNames("solo", 1)).toEqual(["solo"]);
+describe("dropNames — the `group-ply-name` drop naming", () => {
+  it("a single file keeps the plain base name — no suffix", () => {
+    expect(dropNames("tower", ["solo"], [])).toEqual(["tower"]);
   });
-  it("n objects → base-1 … base-n", () => {
-    expect(groupNames("tower", 3)).toEqual(["tower-1", "tower-2", "tower-3"]);
-  });
-  it("a start index continues an existing group (collision-safe)", () => {
-    expect(groupNames("tower", 2, 4)).toEqual(["tower-4", "tower-5"]);
-  });
-  it("truncates the base so the longest entry fits MAX_NAME_LEN", () => {
-    const base = "x".repeat(MAX_NAME_LEN); // 60 chars — leaves no room for "-1"
-    const names = groupNames(base, 3);
-    for (const n of names) expect(n.length).toBeLessThanOrEqual(MAX_NAME_LEN);
-    expect(names).toEqual([
-      `${"x".repeat(MAX_NAME_LEN - 2)}-1`,
-      `${"x".repeat(MAX_NAME_LEN - 2)}-2`,
-      `${"x".repeat(MAX_NAME_LEN - 2)}-3`,
+  it("n files → the group base + each file's own stem", () => {
+    expect(dropNames("tower", ["bridge-a", "bridge-b", "top"], [])).toEqual([
+      "tower-bridge-a",
+      "tower-bridge-b",
+      "tower-top",
     ]);
   });
-});
-
-describe("nextGroupStart", () => {
-  it("starts at 1 when the group has no numbered names yet", () => {
-    expect(nextGroupStart([], "tower")).toBe(1);
-    expect(nextGroupStart(["tower", "tower-b", "other-2"], "tower")).toBe(1);
+  it("a stem equal to the base is not doubled", () => {
+    expect(dropNames("tower", ["tower", "top"], [])).toEqual(["tower", "tower-top"]);
   });
-  it("continues after the highest existing base-k", () => {
-    expect(nextGroupStart(["tower-1", "tower-3"], "tower")).toBe(4);
+  it("an empty stem falls back to the plain base name", () => {
+    expect(dropNames("tower", ["", "x"], [])).toEqual(["tower", "tower-x"]);
   });
-  it("ignores other groups' numbers", () => {
-    expect(nextGroupStart(["block-9"], "tower")).toBe(1);
+  it("two dropped files with the same stem dedupe -2, -3", () => {
+    expect(dropNames("tower", ["a", "a", "a"], [])).toEqual([
+      "tower-a",
+      "tower-a-2",
+      "tower-a-3",
+    ]);
+  });
+  it("a name already in the library dedupes past it", () => {
+    expect(dropNames("tower", ["a", "b"], ["tower-a"])).toEqual(["tower-a-2", "tower-b"]);
+    expect(dropNames("tower", ["a", "b"], ["tower-a", "tower-a-2"])).toEqual(["tower-a-3", "tower-b"]);
+  });
+  it("no base typed → the names come from the file stems", () => {
+    expect(dropNames("", ["bridge-a", "bridge-b"], [])).toEqual(["bridge-a", "bridge-b"]);
+    // single file, no base → the stem itself
+    expect(dropNames("", ["solo"], [])).toEqual(["solo"]);
+    // duplicate stems still dedupe without a base
+    expect(dropNames("", ["a", "a"], [])).toEqual(["a", "a-2"]);
+    // nothing left (empty stem, no base) → the Object fallback
+    expect(dropNames("", [""], [])).toEqual(["Object"]);
+  });
+  it("every name fits MAX_NAME_LEN", () => {
+    const names = dropNames("b".repeat(MAX_NAME_LEN), ["s".repeat(MAX_NAME_LEN)], []);
+    for (const n of names) expect(n.length).toBeLessThanOrEqual(MAX_NAME_LEN);
   });
 });
 
@@ -127,7 +134,7 @@ describe("bakeConfigForJob", () => {
         windTheta: 90, // horizontal
         basePhi: 0,
         sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-        domainPreset: "large",
+        domainRatio: 8,
         meshRefinement: "fine",
         boundaryLayer: true,
         turbulenceModel: "kOmegaSST",
@@ -147,7 +154,7 @@ describe("bakeConfigForJob", () => {
     expect(cfg.boundaryLayer).toBe(true);
     expect(cfg.turbulenceModel).toBe("kOmegaSST");
     expect(cfg.iterations).toBe(800);
-    // domain: preset "large" (factor 8) off the SCALED max dim (30 × 0.5 = 15),
+    // domain: ratio 8× off the SCALED max dim (30 × 0.5 = 15),
     // offset (8−1)/2 × 15 = 52.5; grounded → nz 0.
     expect(cfg.domain.px).toBe(52.5);
     expect(cfg.domain.pz).toBe(52.5);
@@ -164,7 +171,7 @@ describe("bakeConfigForJob", () => {
         windTheta: 60,
         basePhi: 0,
         sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-        domainPreset: "medium",
+        domainRatio: 4,
         meshRefinement: "medium",
         boundaryLayer: true,
         turbulenceModel: "kOmegaSST",
@@ -175,16 +182,9 @@ describe("bakeConfigForJob", () => {
     expect(cfg.ground).toBe(false);
     expect(cfg.floatHeight).toBe(0); // "no ground → no elevation"
     expect(cfg.windElevation).toBe(30); // θ 60 → 90−60
-    // medium (factor 4) off 10 → offset 15; free-air → nz = 15 too.
+    // ratio 4× off 10 → offset 15; free-air → nz = 15 too.
     expect(cfg.domain.nx).toBe(15);
     expect(cfg.domain.nz).toBe(15);
   });
 });
 
-describe("baseOf — the `base-1…base-N` stem (add-objects field prefill)", () => {
-  it("strips the numeric suffix; a plain name is its own base", () => {
-    expect(baseOf("tower-3")).toBe("tower");
-    expect(baseOf("tower")).toBe("tower");
-    expect(baseOf("a-b-2")).toBe("a-b");
-  });
-});

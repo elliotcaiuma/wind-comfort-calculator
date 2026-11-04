@@ -6,9 +6,8 @@
 // the queue reducer is ui/workbenchQueue.ts (W4), the DOM is ui/workbench.ts.
 // No DOM, no IndexedDB, no three.js.
 import {
-  presetOffsets,
+  ratioOffsets,
   type BakeConfig,
-  type DomainPreset,
   type Flip,
   type MeshRefinement,
   type TurbulenceModel,
@@ -28,13 +27,18 @@ export interface SweepConfig {
 
 /** The shared condition set one batch runs under (Panel 2's state). `windTheta`
  *  is the DISPLAY frame (polar from +z, UI-GUIDE §5); the data frame (elevation)
- *  is derived in {@link jobPayload} via the shared `thetaDeg` conversion. */
+ *  is derived in {@link jobPayload} via the shared `thetaDeg` conversion.
+ *  `domainRatio` is the SHARED domain size: the domain box is N times the
+ *  object's own (scaled) size, and every object in the batch uses that one N —
+ *  each object's six offsets are derived per job from its own scaled size
+ *  ({@link ratioOffsets}). Replaces the Small/Medium/Large preset as the
+ *  user-facing control (a preset is just a named ratio: 2/4/8). */
 export interface BatchConditions {
   windSpeed: number; // m/s
   windTheta: number; // polar from +z, degrees (90 = horizontal)
   basePhi: number; // azimuth used when the sweep is off, degrees
   sweep: SweepConfig;
-  domainPreset: DomainPreset;
+  domainRatio: number; // N — the domain box is N × the object's own size
   meshRefinement: MeshRefinement;
   boundaryLayer: boolean;
   turbulenceModel: TurbulenceModel;
@@ -66,42 +70,39 @@ export function sweepAngles(s: SweepConfig): number[] {
   return [...seen].sort((a, b) => a - b);
 }
 
-/** The names a drop of `n` files under group base `base` gets. The single-file
- *  rule: `n === 1` → the plain base name, NO `-1` suffix. `n > 1` →
- *  `base-start … base-(start+n-1)`, with the base truncated so the longest
- *  entry fits `MAX_NAME_LEN`. `start` (default 1) continues an existing group
- *  (the caller gets it from {@link nextGroupStart}); `base` is expected
- *  non-empty (the caller falls back — e.g. to `defaultName` — when the field
- *  is empty). */
-export function groupNames(base: string, n: number, start = 1): string[] {
-  const b = cleanName(base) ?? "Object";
-  if (n <= 0) return [];
-  if (n === 1) return [b];
-  const last = start + n - 1;
-  const bb = b.slice(0, MAX_NAME_LEN - String(last).length - 1);
-  return Array.from({ length: n }, (_, i) => `${bb}-${start + i}`);
-}
-
-/** The next group index for base `base` given the object names already in the
- *  store: 1 + the highest existing `base-k` (1 when none), so a second drop
- *  named `tower` after `tower-1/2/3` continues at `tower-4`. Other groups'
- *  numbers (and a plain `base` name) are ignored. */
-export function nextGroupStart(existing: string[], base: string): number {
-  const esc = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`^${esc}-(\\d+)$`);
-  let max = 0;
-  for (const name of existing) {
-    const m = re.exec(name);
-    if (m) max = Math.max(max, Number(m[1]!));
-  }
-  return max + 1;
-}
-
-/** The `base` in a `base-k` object/group name — the naming stem the
- *  add-objects field is prefilled with (a plain name is its own stem). */
-export function baseOf(name: string): string {
-  const m = /^(.*)-(\d+)$/.exec(name);
-  return m ? m[1]! : name;
+/** The names a drop of files under group base `base` gets — the
+ *  `group-ply-name` rule: each object is named after its own file stem
+ *  (extension already stripped by the caller, via `defaultName`), prefixed by
+ *  the shared group/base name — `tower` + `bridge-a` → `tower-bridge-a`.
+ *  ONE file + a base → the plain base name, no suffix. NO base typed (empty
+ *  `base`) → the names come straight from the stems — `["bridge-a","bridge-b"]`
+ *  → `bridge-a`, `bridge-b` (one file → its stem) — which is what the
+ *  user-picks-files-without-typing flow wants, not `Object`. A stem equal to
+ *  the base (or an empty one) is the plain base itself (never `tower-tower`);
+ *  a collision — two dropped files with the same stem, or a name already in
+ *  `existing` (the object library) — gets a `-2`, `-3`, … suffix. `Object`
+ *  remains only for the empty-stem-with-no-base corner. Every returned name
+ *  fits `MAX_NAME_LEN`. */
+export function dropNames(base: string, stems: string[], existing: string[]): string[] {
+  const b = cleanName(base);
+  if (stems.length <= 0) return [];
+  const taken = new Set(existing);
+  return stems.map((raw) => {
+    const s = cleanName(raw);
+    const candidate = b
+      ? stems.length === 1 || !s || s === b
+        ? b
+        : `${b}-${s}`
+      : (s ?? "Object");
+    let name = candidate.slice(0, MAX_NAME_LEN);
+    let k = 2;
+    while (taken.has(name)) {
+      name = `${candidate}-${k}`.slice(0, MAX_NAME_LEN);
+      k++;
+    }
+    taken.add(name);
+    return name;
+  });
 }
 
 /** One queued job: one object at one swept φ. Names are labels, never
@@ -138,11 +139,11 @@ export interface ObjectBakeFields {
  *  `POST /api/jobs` takes `{ ply, config }` where `config` is a complete
  *  `BakeConfig` (the same shape the single-object Setup flow sends). It folds
  *  the object's own bake fields (flip / scale / ground / floatHeight) together
- *  with the batch's shared conditions (speed / θ→elevation / mesh / solver) and
- *  the JOB's swept azimuth, deriving the six domain offsets from the shared
- *  preset against the object's raw max dimension (`rawMaxDim` — the un-scaled
- *  PLY bbox max dim, multiplied by `scale` inside so the preset sizes off the
- *  real metre size). `updatedAt` is 0 — the server ignores it. */
+ *  with the batch's shared conditions (speed / θ→elevation / domain ratio /
+ *  mesh / solver) and the JOB's swept azimuth, deriving the six domain offsets
+ *  from the shared ratio against the object's raw max dimension (`rawMaxDim` —
+ *  the un-scaled PLY bbox max dim, multiplied by `scale` inside so the ratio
+ *  sizes off the real metre size). `updatedAt` is 0 — the server ignores it. */
 export function bakeConfigForJob(
   spec: JobSpec,
   bake: ObjectBakeFields,
@@ -155,7 +156,7 @@ export function bakeConfigForJob(
     scale: bake.scale,
     ground: bake.ground,
     floatHeight: bake.ground ? bake.floatHeight : 0,
-    domain: presetOffsets(rawMaxDim * bake.scale, c.domainPreset, bake.ground),
+    domain: ratioOffsets(rawMaxDim * bake.scale, c.domainRatio, bake.ground),
     windSpeed: c.windSpeed,
     windAzimuth: spec.phiDeg,
     windElevation: thetaDeg(c.windTheta),

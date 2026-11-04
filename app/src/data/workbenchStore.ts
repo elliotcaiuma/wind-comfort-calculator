@@ -29,6 +29,11 @@ export interface WorkbenchRecord {
   savedAt: number;
   source: "internal" | "file";
   fileHandle?: FileSystemFileHandle;
+  /** The projectJSON as it stood when the last successful file Save ran — the
+   *  header's "saved" / "not saved" state compares it to the CURRENT
+   *  projectJSON. Absent on records written before the field existed (and on
+   *  internal-only workbenches) → "not saved" until the next Save. */
+  fileSnapshot?: string;
   projectJSON: string;
 }
 

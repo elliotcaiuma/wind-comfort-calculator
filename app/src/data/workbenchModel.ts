@@ -10,16 +10,27 @@
 // Pure (no DOM, no IndexedDB, no crypto) — node-tested; ids are supplied by
 // the caller (the scene uses crypto.randomUUID()) so the functions stay
 // deterministic.
-import { type DomainPreset, type MeshRefinement, type TurbulenceModel } from "./bakeConfig";
+import {
+  DOMAIN_FACTOR,
+  type DomainPreset,
+  type MeshRefinement,
+  type TurbulenceModel,
+} from "./bakeConfig";
 import { type BatchConditions, type SweepConfig } from "./batchConfig";
 
-/** The project — what a `.wcc` file stores. `name` is edited directly in the
- *  top-left header (no "first group" rule since v2 dropped named groups). */
+/** The project — what a `.wcc` file stores. `name` is user-editable in the
+ *  header (double-click → inline rename); a fresh workbench's name stays
+ *  empty until it is renamed, and the save flow falls back to a
+ *  `Workbench-<date>` file name when it is still blank. `setupDone` is the
+ *  walkthrough flag: the user has opened the SETUP detail at least once
+ *  (unlocks SOLVING); it round-trips through the file so a reload doesn't
+ *  re-lock the step. */
 export interface WorkbenchProject {
   version: 2;
   name: string;
   objectIds: string[];
   conditions: BatchConditions;
+  setupDone: boolean;
 }
 
 /** The doc §6 defaults for a freshly created workbench. */
@@ -29,7 +40,7 @@ export function defaultConditions(): BatchConditions {
     windTheta: 90,
     basePhi: 0,
     sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-    domainPreset: "large",
+    domainRatio: 8, // the old "large" preset factor — the domain is 8× the object size
     meshRefinement: "medium",
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
@@ -38,7 +49,16 @@ export function defaultConditions(): BatchConditions {
 }
 
 export function newWorkbench(): WorkbenchProject {
-  return { version: 2, name: "", objectIds: [], conditions: defaultConditions() };
+  return { version: 2, name: "", objectIds: [], conditions: defaultConditions(), setupDone: false };
+}
+
+/** Whether a project still equals a fresh default one (`name` ignored) — the
+ *  "is this the untouched default workbench?" test the New-workbench guard
+ *  uses: a workbench that only has a name has no progress worth warning
+ *  about, so it passes silently. */
+export function isDefaultProject(p: WorkbenchProject): boolean {
+  const strip = (x: WorkbenchProject): string => projectToJSON({ ...x, name: "" });
+  return strip(p) === strip(newWorkbench());
 }
 
 export function renameWorkbench(p: WorkbenchProject, name: string): WorkbenchProject {
@@ -52,11 +72,21 @@ export function addObjects(p: WorkbenchProject, objectIds: string[]): WorkbenchP
   return next.length === p.objectIds.length ? p : { ...p, objectIds: next };
 }
 
+/** An EMPTY batch means the walkthrough starts over — the SETUP-opened flag is
+ *  cleared so SOLVING locks again (the overview cards are "back to the original
+ *  state"; re-uploading requires re-opening SETUP). */
+function clearSetupDoneWhenEmpty(p: WorkbenchProject): WorkbenchProject {
+  return p.objectIds.length === 0 && p.setupDone ? { ...p, setupDone: false } : p;
+}
+
 /** Drop an object from the batch — called when the object is deleted from the
  *  global library (its config record cascades there, not here). */
 export function removeObject(p: WorkbenchProject, objectId: string): WorkbenchProject {
   if (!p.objectIds.includes(objectId)) return p;
-  return { ...p, objectIds: p.objectIds.filter((id) => id !== objectId) };
+  return clearSetupDoneWhenEmpty({
+    ...p,
+    objectIds: p.objectIds.filter((id) => id !== objectId),
+  });
 }
 
 /** Drop object ids that no longer exist in the global library — the stale-id
@@ -67,7 +97,7 @@ export function sanitizeProject(
 ): WorkbenchProject {
   const ids = new Set(existingIds);
   const next = p.objectIds.filter((id) => ids.has(id));
-  return next.length === p.objectIds.length ? p : { ...p, objectIds: next };
+  return next.length === p.objectIds.length ? p : clearSetupDoneWhenEmpty({ ...p, objectIds: next });
 }
 
 export function setConditions(
@@ -75,6 +105,57 @@ export function setConditions(
   conditions: BatchConditions
 ): WorkbenchProject {
   return { ...p, conditions };
+}
+
+/** Mark the walkthrough step done — the user opened the SETUP detail. Idempotent
+ *  (returns the same object when already set). */
+export function markSetupDone(p: WorkbenchProject): WorkbenchProject {
+  return p.setupDone ? p : { ...p, setupDone: true };
+}
+
+// ---- overview step-gating (the three rectangles are a walkthrough) ----
+
+/** One overview card's gate state: clickable (`enabled`), badge colour
+ *  (`done` → green dot, else red), and the red-state hint text. */
+export interface CardGate {
+  /** the card is clickable — cards 2 & 3 stay locked until the previous step */
+  enabled: boolean;
+  /** the step is complete — the top-left badge dot is green */
+  done: boolean;
+  /** the red-state hint ("no object loaded" / "open SETUP first") — null when done */
+  hint: string | null;
+}
+
+/** The walkthrough: upload objects → open SETUP → solve. Card 1 (OBJECTS) is
+ *  ALWAYS clickable — that's where the upload happens — and goes green once an
+ *  object exists. Card 2 (SETUP) unlocks (and greens) on the first object.
+ *  Card 3 (SOLVING) unlocks (and greens) once SETUP has been opened
+ *  (`setupDone`). Removing the last object resets the walkthrough
+ *  (`removeObject` clears `setupDone`), so the cards are back to the original
+ *  state: all three red, 2 & 3 locked. */
+export function cardGates(nObjects: number, setupDone: boolean): {
+  objects: CardGate;
+  setup: CardGate;
+  solving: CardGate;
+} {
+  const hasObjects = nObjects > 0;
+  return {
+    objects: {
+      enabled: true,
+      done: hasObjects,
+      hint: hasObjects ? null : "no object loaded",
+    },
+    setup: {
+      enabled: hasObjects,
+      done: hasObjects,
+      hint: hasObjects ? null : "no object loaded",
+    },
+    solving: {
+      enabled: hasObjects && setupDone,
+      done: hasObjects && setupDone,
+      hint: !hasObjects ? "no object loaded" : setupDone ? null : "no setup is configured",
+    },
+  };
 }
 
 // ---- .wcc JSON (the file body) ----
@@ -102,6 +183,18 @@ function isValidSweep(v: unknown): v is SweepConfig {
   );
 }
 
+/** The shared domain ratio a conditions object carries — the `domainRatio`
+ *  number when present (in the 1–50 control range), else the LEGACY
+ *  `domainPreset` migrated to its factor (small/medium/large → 2/4/8). `null`
+ *  when neither is valid. Files saved before the ratio replaced the preset
+ *  keep loading without a version bump (no migration of anything else is
+ *  needed — the rest of the v2 schema is unchanged). */
+function conditionsDomainRatio(v: { domainRatio?: unknown; domainPreset?: unknown }): number | null {
+  if (typeof v.domainRatio === "number" && inRange(v.domainRatio, 1, 50)) return v.domainRatio;
+  if (inSet(v.domainPreset, PRESETS)) return DOMAIN_FACTOR[v.domainPreset as DomainPreset];
+  return null;
+}
+
 /** The §6 row table, as a load-time range guard: a value outside the control
  *  range is a corrupt/foreign file, not a preference to clamp. */
 function isValidConditions(v: unknown): v is BatchConditions {
@@ -111,7 +204,7 @@ function isValidConditions(v: unknown): v is BatchConditions {
     inRange(v.windTheta as number, 0, 180) &&
     inRange(v.basePhi as number, 0, 359) &&
     isValidSweep(v.sweep) &&
-    inSet(v.domainPreset, PRESETS) &&
+    conditionsDomainRatio(v) !== null &&
     inSet(v.meshRefinement, REFINEMENTS) &&
     typeof v.boundaryLayer === "boolean" &&
     inSet(v.turbulenceModel, MODELS) &&
@@ -145,12 +238,17 @@ export function validateProject(json: unknown): WorkbenchProject | null {
       windTheta: json.conditions.windTheta,
       basePhi: json.conditions.basePhi,
       sweep: { ...json.conditions.sweep },
-      domainPreset: json.conditions.domainPreset as DomainPreset,
+      // non-null — isValidConditions (above) already required it; a legacy
+      // domainPreset file is migrated to its factor here, at load.
+      domainRatio: conditionsDomainRatio(json.conditions)!,
       meshRefinement: json.conditions.meshRefinement as MeshRefinement,
       boundaryLayer: json.conditions.boundaryLayer,
       turbulenceModel: json.conditions.turbulenceModel as TurbulenceModel,
       iterations: json.conditions.iterations,
     },
+    // lenient: a file saved before the walkthrough flag existed (or a hand-
+    // edited one) loads with the step locked — one SETUP visit re-unlocks it.
+    setupDone: typeof json.setupDone === "boolean" ? json.setupDone : false,
   };
 }
 

@@ -1,29 +1,43 @@
-// The Workbench page (Phase 5 redesign — see .claude/PHASE-5-WORKBENCH.md and
-// the redesign plan .claude/plans/before-moving-on-i-stateless-nygaard.md): a
-// card-based overview (Object / Conditions / Solve) that expands to full-screen
-// details with a ← Back button. A workbench is ONE flat batch — a named .wcc
-// project of `objectIds` (refs into the global object library) + one shared
-// `BatchConditions` (wind / sweep / mesh / solver) — queued over the one-active-job
-// server (§10). Named groups were dropped (the user asked for a flat batch).
+// The Workbench page (Phase 5 — see .claude/PHASE-5-WORKBENCH.md for the v2
+// build and .claude/WORKBENCH-REQUIREMENTS.md, the spec this page is being
+// reshaped to). Overview = three big rectangles in a row joined by arrows —
+// `1 · OBJECTS → 2 · SETUP → 3 · SOLVING` — each showing a brief summary;
+// clicking one opens its full-screen detail (← Back returns):
+//   objects  → upload (.ply, group-ply-name naming) + manage (rename / delete)
+//   setup    → 3D preview + the per-object settings on the selected object
+//              (flip / scale / ground + elevation — the restored Setup-page
+//              controls, on the object's own BakeConfig) + the shared batch
+//              conditions (domain RATIO — N × the object's own size — wind,
+//              sweep, mesh, solver)
+//   solving  → scaffold for now (a blank placeholder): model choice + the run
+//              + a convergence plot per object come in the next step
+// A workbench is ONE flat batch — a named .wcc project of `objectIds` (refs
+// into the global object library) + one shared `BatchConditions`.
 //
 // The page is an internal view router over `#page-workbench`:
-//   overview → header (name + archive + New) + three clickable brief cards
-//   object → full-screen object grid (multi-file .ply upload, rename/delete,
-//            per-object flip/scale/ground)
-//   conditions → 3D preview (ui/preview.ts) + the shared condition controls
-//   solve → Run batch + per-job rows with live convergence (SSE)
-// The header (back / name / archive / New) stays mounted across views.
+//   overview → header (name + save state + New/Save/archive) + the three
+//              rectangles (a walkthrough — cardGates badges + locks) + arrows
+//   object   → full-screen object grid (multi-file .ply upload, rename/delete)
+//   conditions → 3D preview (ui/preview.ts) + per-object + shared controls
+//   solve → the placeholder (scaffolding — not wired yet)
+// The header (back / name / save state / New / Save / archive) stays mounted
+// across views.
 //
-// Scene (DOM + IndexedDB + File System Access API + EventSource): fact-checked
-// on :5174, not node-tested — the page logic is carved into pure seams
-// (data/workbenchModel.ts, data/batchConfig.ts, ui/workbenchQueue.ts,
-// ui/pages.ts, solve/*); data/workbenchStore.ts is the IndexedDB adapter.
-import { cleanName, MAX_NAME_LEN, type UploadedObject } from "../data/objectModel";
+// Scene (DOM + IndexedDB + File System Access API): fact-checked on :5174, not
+// node-tested — the page logic is carved into pure seams (data/workbenchModel.
+// ts, data/batchConfig.ts, ui/pages.ts; the solve queue is ui/workbenchQueue.
+// ts, re-wired in the next step); data/workbenchStore.ts is the IndexedDB
+// adapter.
+import {
+  cleanName,
+  defaultName,
+  MAX_NAME_LEN,
+  type UploadedObject,
+} from "../data/objectModel";
 import { makeLabelledRow, makeSegGroup } from "./row";
 import { makeNumberBox } from "./editableValue";
 import {
   type BakeConfig,
-  type DomainPreset,
   type MeshRefinement,
   type TurbulenceModel,
   coalesceBakeConfig,
@@ -35,15 +49,17 @@ import {
   objectMaxDim,
   IDENTITY_FLIP,
   transformThreeVertices,
-  unsupportedSolveReason,
 } from "../data/bakeConfig";
 import { thetaDeg } from "../data/cases";
 import { objectStore } from "../data/objectStore";
 import { bakeConfigStore } from "../data/bakeConfigStore";
-import { plyBytesToBase64 } from "../data/plyBase64";
 import {
+  type CardGate,
   type WorkbenchProject,
   addObjects,
+  cardGates,
+  isDefaultProject,
+  markSetupDone,
   newWorkbench,
   projectFromJSON,
   projectToJSON,
@@ -59,30 +75,13 @@ import {
 } from "../data/workbenchStore";
 import {
   anglesFor,
-  batchJobs,
-  bakeConfigForJob,
-  groupNames,
-  nextGroupStart,
+  dropNames,
   type BatchConditions,
-  type JobSpec,
-  type ObjectBakeFields,
   type SweepConfig,
 } from "../data/batchConfig";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
 import { renderObjectThumb } from "../viewer/thumb";
 import { makePreview, type PreviewConditions } from "./preview";
-import {
-  initialQueue,
-  enqueue,
-  advance,
-  bindJob,
-  applyEvent,
-  isActiveTerminal,
-  batchSummary,
-} from "./workbenchQueue";
-import { initialSolveState, isTerminalPhase, type SolveUiState } from "../solve/uiState";
-import { type SolveEvent } from "../solve/contract";
-import { renderConvergence } from "./solveProgress";
 
 /** The File System Access API pickers are Chromium-only and not in the TS
  *  lib.dom — declare the two used here (createWritable IS in lib.dom; the
@@ -129,13 +128,6 @@ export interface WorkbenchHandle {
  *  rest are full-screen details reached by clicking a card (← Back returns). */
 type View = "overview" | "object" | "conditions" | "solve";
 
-/** One batch job's display row: its spec (label + POST source) + its solve
- *  state, kept in batch order and updated live from the queue reducer. */
-interface Row {
-  spec: JobSpec;
-  state: SolveUiState;
-}
-
 export function makeWorkbench(
   container: HTMLElement,
   cbs: WorkbenchCallbacks = {}
@@ -143,7 +135,11 @@ export function makeWorkbench(
   const wb = document.createElement("div");
   wb.className = "wb";
 
-  // ---- header (persistent across views): ← Back | name input | archive | New ----
+  // ---- header (persistent across views): ← Back | name + save state | ＋ New | ⤓ Save | ⊞ archive ----
+  // Left: the workbench name as display text (double-click → inline rename,
+  // the gallery pattern) with the save state beside it — "saved" (green) when
+  // the project matches the last file write, "not saved" (red) otherwise.
+  // Right: the three actions, Save between New and the archive button.
   const header = document.createElement("div");
   header.className = "wb-header";
 
@@ -153,11 +149,12 @@ export function makeWorkbench(
   backBtn.textContent = "← Back to workbench";
   backBtn.addEventListener("click", () => setView("overview"));
 
-  const nameInput = document.createElement("input");
-  nameInput.type = "text";
-  nameInput.maxLength = MAX_NAME_LEN;
-  nameInput.className = "gallery-rename-input wb-nameinput";
-  nameInput.title = "workbench name";
+  const nameEl = document.createElement("span");
+  nameEl.className = "wb-name";
+  nameEl.title = "double-click to rename";
+  nameEl.addEventListener("dblclick", startHeaderRename);
+  const stateEl = document.createElement("span");
+  stateEl.className = "wb-savestate";
 
   const archiveWrap = document.createElement("div");
   archiveWrap.className = "wb-archivewrap";
@@ -168,17 +165,66 @@ export function makeWorkbench(
     renderArchive();
   });
   const newBtn = actionBtn("＋ New");
+  newBtn.classList.add("wb-new"); // margin-left:auto pushes the actions to the right
   newBtn.addEventListener("click", newWorkbenchFlow);
+  const saveBtn = actionBtn("⤓ Save");
+  saveBtn.addEventListener("click", () => void saveFlow());
   const archivePanelHost = document.createElement("div");
   archivePanelHost.className = "wb-archive";
   archiveWrap.append(archiveBtn, archivePanelHost);
 
-  header.append(backBtn, nameInput, archiveWrap, newBtn);
+  header.append(backBtn, nameEl, stateEl, newBtn, saveBtn, archiveWrap);
 
   const status = document.createElement("p");
   status.className = "wb-status";
 
   wb.append(header, status);
+
+  /** The header's name + save state, re-synced on every render. "Saved"
+   *  (green) means the current project matches what the last Save wrote to its
+   *  file (record.fileSnapshot); a fresh workbench, or any edit since the last
+   *  Save, shows "not saved" (red). */
+  function syncHeader(): void {
+    const a = active;
+    nameEl.textContent = a?.project.name || "(untitled)";
+    const saved = a !== null && a.record?.fileSnapshot === projectToJSON(a.project);
+    stateEl.textContent = saved ? "saved" : "not saved";
+    stateEl.classList.toggle("ok", saved);
+  }
+
+  /** Inline rename of the workbench name (the gallery-rename pattern): swap
+   *  the name for a text box; Enter/blur commits (trimmed, capped), Escape or
+   *  an empty field reverts. */
+  function startHeaderRename(): void {
+    const a = active;
+    if (!a) return;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "gallery-rename-input";
+    input.value = a.project.name;
+    input.maxLength = MAX_NAME_LEN;
+    let settled = false;
+    const commit = (save: boolean): void => {
+      if (settled) return;
+      settled = true;
+      input.replaceWith(nameEl);
+      const next = save ? cleanName(input.value) : null;
+      if (next !== null && next !== a.project.name) {
+        a.project = renameWorkbench(a.project, next);
+        persistThenRender(); // render() → syncHeader() shows the new name
+      } else {
+        syncHeader();
+      }
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") commit(true);
+      else if (e.key === "Escape") commit(false);
+    });
+    input.addEventListener("blur", () => commit(true));
+    nameEl.replaceWith(input);
+    input.focus();
+    input.select();
+  }
 
   // ---- the four view bodies (persistent; only the active one is shown) ----
   const overviewBody = document.createElement("div");
@@ -202,20 +248,14 @@ export function makeWorkbench(
   let objects: UploadedObject[] = [];
   let active: Active | null = null;
   let view: View = "overview";
-  const cfgOpen = new Set<string>(); // object ids with the ⚙ block open
-  const savedMsg = new Map<string, string>(); // "Saved." per object (survives re-render)
   let selectedId: string | null = null; // the highlighted / previewed object
   let wantScroll: string | null = null; // one-shot: scroll that object into view
   let pendingSelect: string | null = null; // select() before the first refresh
   let archiveOpen = false;
-  // solve state (the queue reducer is the pure seam; `rows` + `running` mirror it
-  // for display, in batch order)
-  let queue = initialQueue();
-  let rows: Row[] = [];
-  let running = false;
-  let rejectN = 0;
 
-  // ---- Conditions detail: the 3D preview + the shared condition controls ----
+  // ---- Setup detail: the 3D preview + the per-object settings + the shared
+  //      batch conditions (the restored Setup page, .claude/WORKBENCH-
+  //      REQUIREMENTS.md §4–§5) ----
   const previewWrap = document.createElement("div");
   previewWrap.className = "wb-previewwrap";
   const panel = document.createElement("div");
@@ -228,9 +268,17 @@ export function makeWorkbench(
   objectRow.slot.appendChild(objectSel);
   objectSel.addEventListener("change", () => {
     selectedId = objectSel.value || null;
+    ensurePerObjectSection();
     void refreshPreview();
   });
   panel.appendChild(objectRow.row);
+
+  // the per-object settings (flip / scale / ground + elevation) — rebuilt for
+  // whichever object is selected; edits go to the object's OWN BakeConfig
+  // (global to the object, shared across workbenches) and persist on commit.
+  const perObjHost = document.createElement("div");
+  perObjHost.className = "wb-perobj";
+  panel.appendChild(perObjHost);
 
   const speedRow = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
   const thetaRow = sliderRow("θ", 0, 180, 1, "°", 0);
@@ -246,19 +294,12 @@ export function makeWorkbench(
   const endRow = sliderRow("End", 1, 360, 1, "°", 0);
   endRow.row.title = "360 wraps to 0°";
   const stepRow = sliderRow("Step", 1, 180, 1, "°", 0);
-  const { row: domainRow, slot: domainSlot } = makeLabelledRow("Domain");
-  const { seg: domainSeg, btns: domainBtns } = makeSegGroup<DomainPreset>(
-    [
-      ["small", "Small"],
-      ["medium", "Medium"],
-      ["large", "Large"],
-    ],
-    (v) => {
-      mutateCond({ domainPreset: v }, true);
-      previewConditionsLive();
-    }
-  );
-  domainSlot.appendChild(domainSeg);
+  // The SHARED domain size: N × the object's own (scaled) size — every object
+  // in the batch uses this one N (its six offsets are derived per job from its
+  // own size, data/batchConfig.ts). Replaces the Small/Medium/Large preset.
+  const domainRow = sliderRow("Domain", 1, 50, 0.5, "×", 1);
+  domainRow.row.title =
+    "shared domain size — N × the object's own size (every object uses this one N)";
   const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
   const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
     [
@@ -286,6 +327,7 @@ export function makeWorkbench(
   modelSlot.appendChild(modelSeg);
   const iterRow = sliderRow("Iterations", 100, 3000, 100, "", 0);
   panel.append(
+    domainRow.row,
     speedRow.row,
     thetaRow.row,
     phiRow.row,
@@ -293,7 +335,6 @@ export function makeWorkbench(
     startRow.row,
     endRow.row,
     stepRow.row,
-    domainRow,
     refineRow,
     blRow,
     modelRow,
@@ -341,6 +382,7 @@ export function makeWorkbench(
     r.slider.addEventListener("change", onCommit);
     r.box.input.addEventListener("change", onCommit);
   }
+  wireSlider(domainRow, (v) => mutateCond({ domainRatio: v }, false), true);
   wireSlider(speedRow, (v) => mutateCond({ windSpeed: v }, false), false);
   wireSlider(thetaRow, (v) => mutateCond({ windTheta: v }, false), true);
   wireSlider(phiRow, (v) => mutateCond({ basePhi: v }, false), true);
@@ -373,7 +415,7 @@ export function makeWorkbench(
       windSpeed: c.windSpeed,
       windAzimuth: anglesFor(c.sweep, c.basePhi)[0]!,
       windElevation: thetaDeg(c.windTheta),
-      domainPreset: c.domainPreset,
+      domainRatio: c.domainRatio,
     };
   }
 
@@ -413,6 +455,7 @@ export function makeWorkbench(
     panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
       el.disabled = false;
     });
+    syncPerObject?.(); // re-apply the per-object section's own disabled state (ground off → height)
     speedRow.slider.value = String(c.windSpeed);
     speedRow.box.set(c.windSpeed);
     thetaRow.slider.value = String(c.windTheta);
@@ -427,7 +470,8 @@ export function makeWorkbench(
     stepRow.box.set(c.sweep.stepDeg);
     iterRow.slider.value = String(c.iterations);
     iterRow.box.set(c.iterations);
-    domainBtns.forEach((b, v) => b.classList.toggle("active", v === c.domainPreset));
+    domainRow.slider.value = String(c.domainRatio);
+    domainRow.box.set(c.domainRatio);
     refineBtns.forEach((b, v) => b.classList.toggle("active", v === c.meshRefinement));
     modelBtns.forEach((b, v) => b.classList.toggle("active", v === c.turbulenceModel));
     sweepTgl.classList.toggle("active", c.sweep.enabled);
@@ -445,6 +489,7 @@ export function makeWorkbench(
     }
     const sel = previewSelectedId();
     objectSel.value = sel ?? "";
+    ensurePerObjectSection();
     void refreshPreview();
   }
 
@@ -465,6 +510,7 @@ export function makeWorkbench(
       savedAt: Date.now(),
       source: rec.source,
       fileHandle: rec.fileHandle,
+      fileSnapshot: rec.fileSnapshot,
       projectJSON: projectToJSON(active.project),
     };
     await workbenchStore.save(r);
@@ -486,13 +532,13 @@ export function makeWorkbench(
     id: r.id,
     source: r.source,
     fileHandle: r.fileHandle,
+    fileSnapshot: r.fileSnapshot,
   });
 
   /** Adopt a project as the active working copy: sanitize stale ids, reset the
    *  view + open/selected state, close the archive. */
   function adopt(p: WorkbenchProject, record: Active["record"]): void {
     active = { project: sanitizeProject(p, ids()), record };
-    cfgOpen.clear();
     selectedId = null;
     archiveOpen = false;
     view = "overview";
@@ -524,27 +570,26 @@ export function makeWorkbench(
     render();
   }
 
-  // ---- header name ----
-  function syncHeaderName(): void {
-    nameInput.value = active?.project.name ?? "";
-  }
-  function commitHeaderName(): void {
-    if (!active) return;
-    const name = cleanName(nameInput.value) ?? active.project.name;
-    active.project = renameWorkbench(active.project, name);
-    void persist().then(render);
-  }
-  nameInput.addEventListener("change", commitHeaderName);
-  nameInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-  });
-
   async function newWorkbenchFlow(): Promise<void> {
     if (!active) await refresh();
+    const a = requireActive();
+    // Guard: leaving a workbench that has real work in it (not the untouched
+    // default) with no saved .wcc file yet — warn that the progress is not
+    // saved (it stays in the archive, but no file exists on disk).
+    const unsaved = a.record?.fileSnapshot !== projectToJSON(a.project);
+    if (!isDefaultProject(a.project) && unsaved) {
+      const label = a.project.name || "(untitled)";
+      if (
+        !window.confirm(
+          `"${label}" has progress that is not saved yet (no .wcc file).\nStart a new workbench anyway? It will stay in the workbench archive.`
+        )
+      )
+        return;
+    }
     active = { project: newWorkbench(), record: null };
-    cfgOpen.clear();
     selectedId = null;
     view = "overview";
+    await persist(); // register it in the archive at once (§3.14)
     render();
   }
 
@@ -557,7 +602,6 @@ export function makeWorkbench(
     if (!active) await refresh();
     const a = requireActive();
     a.project = removeObject(a.project, o.id);
-    cfgOpen.delete(o.id);
     await persist();
     await refresh();
     cbs.onObjectsChanged?.();
@@ -637,97 +681,116 @@ export function makeWorkbench(
     return url;
   }
 
-  // ---- the per-object ⚙ block (flip / scale / ground) ----
-  async function buildCfgBlock(o: UploadedObject, block: HTMLElement): Promise<void> {
+  // ---- the per-object settings (the restored Setup-page controls) ----
+  // The flip / scale / ground + elevation controls for the SELECTED object.
+  // They edit the object's OWN BakeConfig — global to the object, shared across
+  // workbenches — so a change here shows up wherever the object is used. Live
+  // edits push the in-memory config to the preview from its stored vertices
+  // (no re-parse, no re-fit); a COMMIT (flip / ground click, slider release)
+  // persists to bakeConfigStore and resyncs through refresh() (whose
+  // refreshPreview re-loads + refits).
+  let sectionFor: string | null = null; // object id the current section was built for
+  // The per-object section's own disabled-state owner (ground off → height
+  // disabled) — syncConditions re-applies it AFTER its blanket re-enable, so the
+  // two can't fight over the same controls (UI-GUIDE §4: state set in one place).
+  let syncPerObject: (() => void) | null = null;
+
+  function ensurePerObjectSection(): void {
+    const id = active ? previewSelectedId() : null;
+    if (id === sectionFor) return;
+    sectionFor = id;
+    void buildPerObjectSection();
+  }
+
+  async function buildPerObjectSection(): Promise<void> {
+    const a = active;
+    const id = a ? previewSelectedId() : null;
+    if (!a || !id) {
+      perObjHost.replaceChildren();
+      syncPerObject = null;
+      return;
+    }
+    const o = objects.find((x) => x.id === id);
+    if (!o) return;
     let bm: BuildingMesh;
     try {
       bm = parseBuildingPly(o.ply);
     } catch {
-      block.textContent = "(unreadable mesh)";
-      return;
+      return; // unreadable mesh — the preview's honest failure covers it
     }
-    const maxDim = objectMaxDim(bm.bbox);
+    const bbox = bm.bbox;
+    const maxDim = objectMaxDim(bbox);
+    disposeMesh(bm); // only the pure bbox outlives the parse
     const saved = await bakeConfigStore.get(o.id);
-    const st: { config: BakeConfig } = {
-      config: coalesceBakeConfig(saved, defaultBakeConfig(o.id, maxDim, Date.now())),
+    if (sectionFor !== id) return; // a newer selection superseded this build
+    perObjHost.replaceChildren();
+    const cfg: BakeConfig = coalesceBakeConfig(saved, defaultBakeConfig(o.id, maxDim, Date.now()));
+
+    const commit = (): void => {
+      cfg.updatedAt = Date.now();
+      void bakeConfigStore.save(cfg).then(() => refresh());
+    };
+    const live = (): void => {
+      preview.setConfig(cfg);
     };
 
-    block.appendChild(section("Ground face (flip)"));
+    perObjHost.appendChild(section("Ground face (flip)"));
     const flipRow = document.createElement("div");
     flipRow.className = "wb-fliprow";
-    const flipBtns: Record<"x" | "y" | "z", HTMLButtonElement> = {
-      x: actionBtn("Flip X"),
-      y: actionBtn("Flip Y"),
-      z: actionBtn("Flip Z"),
-    };
     (["x", "y", "z"] as const).forEach((axis) => {
-      flipBtns[axis].addEventListener("click", () => {
-        st.config.flip = { ...st.config.flip, [axis]: (st.config.flip[axis] + 1) % 2 };
-        st.config.updatedAt = Date.now();
+      const b = actionBtn(`Flip ${axis.toUpperCase()}`);
+      b.addEventListener("click", () => {
+        cfg.flip = { ...cfg.flip, [axis]: (cfg.flip[axis] + 1) % 2 };
         syncFlip();
+        live();
+        commit();
       });
-      flipRow.appendChild(flipBtns[axis]);
+      flipRow.appendChild(b);
     });
     const resetBtn = actionBtn("Reset");
     resetBtn.addEventListener("click", () => {
-      st.config.flip = { ...IDENTITY_FLIP };
-      st.config.updatedAt = Date.now();
+      cfg.flip = { ...IDENTITY_FLIP };
       syncFlip();
+      live();
+      commit();
     });
     flipRow.appendChild(resetBtn);
     const flipState = document.createElement("span");
     flipState.className = "wb-flipstate";
     flipRow.appendChild(flipState);
-    block.appendChild(flipRow);
+    perObjHost.appendChild(flipRow);
 
-    block.appendChild(section("Scale"));
+    perObjHost.appendChild(section("Scale"));
     const scale = sliderRow("Scale", 0.001, 1000, 0.001, " ×", 3);
-    block.appendChild(scale.row);
+    perObjHost.appendChild(scale.row);
     const fmtM = (v: number): string =>
       v >= 100 ? `${Math.round(v)}` : v >= 10 ? `${v.toFixed(1)}` : `${v.toFixed(2)}`;
     const dimReadout = document.createElement("div");
     dimReadout.className = "wb-flipstate";
-    block.appendChild(dimReadout);
+    perObjHost.appendChild(dimReadout);
 
-    block.appendChild(section("Ground & elevation"));
+    perObjHost.appendChild(section("Ground & elevation"));
     const { row: groundRow, slot: groundSlot } = makeLabelledRow("Ground");
     const groundTgl = document.createElement("button");
     groundTgl.type = "button";
     groundTgl.className = "tgl";
     groundTgl.textContent = "Ground";
     groundSlot.appendChild(groundTgl);
-    block.appendChild(groundRow);
+    perObjHost.appendChild(groundRow);
     const height = sliderRow("Height", 0, maxDim * 10, maxDim / 10 || 1, " m", 2);
-    block.appendChild(height.row);
-
-    const saveBtn = actionBtn("Save");
-    const savedLine = document.createElement("span");
-    savedLine.className = "wb-flipstate";
-    savedLine.textContent = savedMsg.get(o.id) ?? "";
-    saveBtn.addEventListener("click", () => {
-      void bakeConfigStore
-        .save(st.config)
-        .then(() => {
-          savedMsg.set(o.id, "Saved.");
-          return refresh();
-        });
-    });
-    const saveRow = document.createElement("div");
-    saveRow.className = "wb-fliprow";
-    saveRow.append(saveBtn, savedLine);
-    block.appendChild(saveRow);
+    perObjHost.appendChild(height.row);
 
     function syncFlip(): void {
-      const f = st.config.flip;
+      const f = cfg.flip;
       const axes = [f.x && "X", f.y && "Y", f.z && "Z"].filter(Boolean).join(" ") || "none";
       flipState.textContent = `flip ${axes}`;
       syncDims();
     }
     function syncDims(): void {
       const placed = placeFlipped(
-        scaleBox(bm.bbox, st.config.scale),
-        st.config.flip,
-        seatHeight(st.config.ground, st.config.floatHeight)
+        scaleBox(bbox, cfg.scale),
+        cfg.flip,
+        seatHeight(cfg.ground, cfg.floatHeight)
       );
       const w = placed.max[0]! - placed.min[0]!;
       const d = placed.max[1]! - placed.min[1]!;
@@ -735,47 +798,62 @@ export function makeWorkbench(
       dimReadout.textContent = `size ${fmtM(w)} × ${fmtM(d)} × ${fmtM(h)} m`;
     }
     function syncGround(): void {
-      groundTgl.classList.toggle("active", st.config.ground);
-      const off = !st.config.ground;
+      groundTgl.classList.toggle("active", cfg.ground);
+      const off = !cfg.ground;
       height.slider.disabled = off;
       height.box.input.disabled = off;
-      if (off) st.config.floatHeight = 0;
-      height.box.set(st.config.floatHeight);
+      if (off) {
+        cfg.floatHeight = 0;
+        height.slider.value = "0";
+        height.box.set(0);
+      }
       syncDims();
     }
 
-    scale.slider.value = String(st.config.scale);
-    scale.box.set(st.config.scale);
-    scale.slider.addEventListener("input", () => {
-      st.config.scale = Number(scale.slider.value);
-      st.config.updatedAt = Date.now();
-      scale.box.set(st.config.scale);
-      syncDims();
+    // The scale + height rows share one shape: seed slider + box from the cfg,
+    // live-preview on drag, commit on release / box entry.
+    const wireCfgSlider = (
+      r: { slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } },
+      get: () => number,
+      set: (v: number) => void
+    ): void => {
+      r.slider.value = String(get());
+      r.box.set(get()); // a range input reports a stale value until touched — sync the box
+      r.slider.addEventListener("input", () => {
+        set(Number(r.slider.value));
+        r.box.set(get());
+        live();
+        syncDims();
+      });
+      r.slider.addEventListener("change", commit);
+      r.box.input.addEventListener("change", commit);
+    };
+    wireCfgSlider(scale, () => cfg.scale, (v) => {
+      cfg.scale = v;
     });
-    height.slider.value = String(st.config.floatHeight);
-    height.slider.addEventListener("input", () => {
-      st.config.floatHeight = Number(height.slider.value);
-      st.config.updatedAt = Date.now();
-      height.box.set(st.config.floatHeight);
-      syncDims();
+    wireCfgSlider(height, () => cfg.floatHeight, (v) => {
+      cfg.floatHeight = v;
     });
     groundTgl.addEventListener("click", () => {
-      st.config.ground = !st.config.ground;
-      st.config.updatedAt = Date.now();
+      cfg.ground = !cfg.ground;
       syncGround();
+      live();
+      commit();
     });
     syncFlip();
     syncGround();
+    syncPerObject = syncGround; // syncConditions re-applies this after its blanket re-enable
   }
 
-  // ---- add objects (multi-file drop; the flat batch, base-1…base-N naming) ----
+  // ---- add objects (multi-file drop; the flat batch, group-ply-name naming) ----
   async function submitUpload(baseField: HTMLInputElement, files: File[]): Promise<void> {
     if (files.length === 0) return;
-    const base = cleanName(baseField.value) ?? "Object";
-    const names = groupNames(
-      base,
-      files.length,
-      nextGroupStart(objects.map((o) => o.name), base)
+    // The group name is optional: a blank field names the objects from the PLY
+    // file names (their stems) instead of falling back to "Object".
+    const names = dropNames(
+      baseField.value,
+      files.map((f) => defaultName(f.name)),
+      objects.map((o) => o.name)
     );
     const newIds: string[] = [];
     const rejected: string[] = [];
@@ -846,6 +924,13 @@ export function makeWorkbench(
     if (v === "conditions") {
       preview.resume();
       syncConditions();
+      // the walkthrough step is done the moment SETUP is opened (even with all
+      // defaults) — persisted so a reload doesn't re-lock SOLVING
+      const a = active;
+      if (a && !a.project.setupDone) {
+        a.project = markSetupDone(a.project);
+        persistThenRender();
+      }
     } else {
       preview.pause();
       if (v === "object") renderObjectDetail();
@@ -855,12 +940,12 @@ export function makeWorkbench(
   }
 
   function render(): void {
-    syncHeaderName();
     setView(view);
     renderArchive();
+    syncHeader();
   }
 
-  // ---- overview cards ----
+  // ---- overview: three big rectangles joined by arrows (OBJECTS → SETUP → SOLVING) ----
   function renderOverview(): void {
     overviewBody.replaceChildren();
     const a = active;
@@ -873,27 +958,40 @@ export function makeWorkbench(
     const n = a.project.objectIds.length;
     const m = anglesFor(c.sweep, c.basePhi).length;
     newBtn.classList.toggle("wb-newpulse", a.record === null && n === 0);
-    const cards = document.createElement("div");
-    cards.className = "wb-cards";
-    cards.appendChild(
-      cardBlock("1", "Object", `${n} object${n === 1 ? "" : "s"}`, "＋ upload & manage objects", () =>
+    const g = cardGates(n, a.project.setupDone); // the walkthrough: objects → setup → solving
+    const flow = document.createElement("div");
+    flow.className = "wb-flow";
+    flow.appendChild(
+      cardBlock("1", "OBJECTS", `${n} object${n === 1 ? "" : "s"}`, "upload · rename · delete", () =>
         setView("object")
-      )
+      , g.objects)
     );
+    flow.appendChild(arrow());
     const sweepLine = c.sweep.enabled
       ? `sweep ${c.sweep.startDeg}–${c.sweep.endDeg}° step ${c.sweep.stepDeg}°`
       : "sweep off";
-    cards.appendChild(
-      cardBlock("2", "Conditions", `wind ${c.windSpeed} m/s · θ ${c.windTheta}°`, sweepLine, () =>
-        setView("conditions")
+    flow.appendChild(
+      cardBlock("2", "SETUP", sweepLine, "", () => setView("conditions"), g.setup)
+    );
+    flow.appendChild(arrow());
+    flow.appendChild(
+      cardBlock(
+        "3",
+        "SOLVING",
+        `${n * m} job${n * m === 1 ? "" : "s"}`, // the count only — no "n × m =" formula
+        "model · run · convergence per object",
+        () => setView("solve"),
+        g.solving
       )
     );
-    cards.appendChild(
-      cardBlock("3", "Solve", `${n} × ${m} = ${n * m} job${n * m === 1 ? "" : "s"}`, "run the batch", () =>
-        setView("solve")
-      )
-    );
-    overviewBody.appendChild(cards);
+    overviewBody.appendChild(flow);
+  }
+
+  function arrow(): HTMLElement {
+    const a = document.createElement("div");
+    a.className = "wb-arrow";
+    a.textContent = "→";
+    return a;
   }
 
   // ---- object detail ----
@@ -905,7 +1003,7 @@ export function makeWorkbench(
     baseField.type = "text";
     baseField.maxLength = MAX_NAME_LEN;
     baseField.className = "upload-name wb-basefield";
-    baseField.placeholder = "object base name";
+    baseField.placeholder = "group name (optional — blank = the file names)";
     const picker = document.createElement("input");
     picker.type = "file";
     picker.accept = ".ply";
@@ -964,291 +1062,28 @@ export function makeWorkbench(
     nameHost.addEventListener("dblclick", () => renameObjectFlow(o, nameHost));
     const acts = document.createElement("span");
     acts.className = "wb-objacts";
-    const gear = iconBtn("⚙", `config for ${o.name}`);
-    gear.addEventListener("click", () => {
-      if (cfgOpen.has(o.id)) cfgOpen.delete(o.id);
-      else cfgOpen.add(o.id);
-      renderObjectDetail();
-    });
     const del = iconBtn("✕", `delete ${o.name}`);
     del.addEventListener("click", () => void deleteObjectFlow(o));
-    acts.append(gear, del);
+    acts.append(del);
     line.append(nameHost, acts);
 
-    const cfgBlock = document.createElement("div");
-    cfgBlock.className = "wb-objcfg";
-    const open = cfgOpen.has(o.id);
-    cfgBlock.style.display = open ? "flex" : "none";
-    if (open) void buildCfgBlock(o, cfgBlock);
-
-    card.append(thumb, line, cfgBlock);
+    card.append(thumb, line);
     if (wantScroll === o.id) {
       setTimeout(() => card.scrollIntoView({ block: "center" }), 0);
     }
     return card;
   }
 
-  // ---- solve detail ----
-  function solveSummaryLine(): string {
-    const a = active;
-    const n = a?.project.objectIds.length ?? 0;
-    const m = a ? anglesFor(a.project.conditions.sweep, a.project.conditions.basePhi).length : 0;
-    if (rows.length === 0) return `${n} × ${m} = ${n * m} job${n * m === 1 ? "" : "s"}`;
-    const s = batchSummary(queue);
-    const parts = [
-      `${s.done} done`,
-      s.failed ? `${s.failed} failed` : null,
-      s.running ? `${s.running} running` : null,
-    ].filter(Boolean);
-    return `${n} × ${m} = ${n * m} jobs — ${parts.join(", ")}`;
-  }
-
+  // ---- solve detail (scaffold — the run + per-object convergence come next) ----
   function renderSolve(): void {
     solveBody.replaceChildren();
-    const a = active;
-    if (!a) {
+    if (!active) {
       solveBody.appendChild(hint("loading…"));
       return;
     }
-    const runRow = document.createElement("div");
-    runRow.className = "wb-runrow";
-    const runBtn = actionBtn(running ? "Running…" : "Run batch");
-    runBtn.disabled = running;
-    runBtn.addEventListener("click", () => void runBatch());
-    runRow.appendChild(runBtn);
-    solveBody.appendChild(runRow);
-
-    const summary = document.createElement("div");
-    summary.className = "wb-summary";
-    summary.textContent = solveSummaryLine();
-    solveBody.appendChild(summary);
-
-    if (rows.length === 0) {
-      solveBody.appendChild(hint("no jobs yet — add objects and run the batch"));
-      return;
-    }
-    for (const row of rows) {
-      solveBody.appendChild(renderJobRow(row, queue.activeSpec === row.spec));
-    }
-  }
-
-  function renderJobRow(row: Row, isActive: boolean): HTMLElement {
-    const el = document.createElement("div");
-    el.className = "wb-solverow" + (isActive ? " active" : "");
-    const head = document.createElement("div");
-    head.className = "wb-jobhead";
-    const name = document.createElement("span");
-    name.className = "wb-jobname";
-    name.textContent = `${row.spec.objectName} @ ${row.spec.phiDeg}°`;
-    const badge = document.createElement("span");
-    badge.className = `wb-jobbadge ${row.state.phase}`;
-    badge.textContent = row.state.phase === "idle" ? "queued" : row.state.phase;
-    head.append(name, badge);
-    el.appendChild(head);
-
-    const st = row.state;
-    if (st.phase === "failed") {
-      const msg = document.createElement("div");
-      msg.className = "wb-jobstatus fail";
-      msg.textContent = `Failed: ${st.error ?? st.stage ?? "unknown"}`;
-      el.appendChild(msg);
-    } else if (st.phase === "done") {
-      const line = document.createElement("div");
-      line.className = "wb-jobstatus";
-      line.textContent = `done${st.cd !== null ? ` — Cd ${st.cd.toFixed(3)}` : ""}`;
-      el.appendChild(line);
-      // a done job whose server handed back the cache key can be opened in the
-      // Viewer — the "View" action routes to the solved result (Stage 6).
-      if (st.key) {
-        const key = st.key;
-        const view = document.createElement("button");
-        view.type = "button";
-        view.className = "reset-view wb-jobview";
-        view.textContent = "View";
-        view.addEventListener("click", () => cbs.onViewResult?.(row.spec.objectId, key));
-        el.appendChild(view);
-      }
-      if (st.points.length > 0) {
-        const canvas = document.createElement("canvas");
-        canvas.className = "wb-jobcanvas";
-        el.appendChild(canvas);
-        requestAnimationFrame(() => renderConvergence(canvas, st));
-      }
-    } else if (st.phase === "running") {
-      const frac = st.iters > 0 ? st.iter / st.iters : 0;
-      const track = document.createElement("div");
-      track.className = "solve-progress";
-      const fill = document.createElement("div");
-      fill.className = "solve-progress-fill";
-      fill.style.width = `${(Math.min(1, frac) * 100).toFixed(1)}%`;
-      track.appendChild(fill);
-      el.appendChild(track);
-      const meta = document.createElement("div");
-      meta.className = "solve-progmeta";
-      meta.textContent = st.iters > 0 ? `${st.iter} / ${st.iters} iters` : (st.stage ?? "starting…");
-      el.appendChild(meta);
-      const canvas = document.createElement("canvas");
-      canvas.className = "wb-jobcanvas";
-      el.appendChild(canvas);
-      requestAnimationFrame(() => renderConvergence(canvas, st));
-      if (st.cd !== null) {
-        const cd = document.createElement("div");
-        cd.className = "wb-jobstatus";
-        cd.textContent = `Cd ${st.cd.toFixed(3)}`;
-        el.appendChild(cd);
-      }
-    } else {
-      const msg = document.createElement("div");
-      msg.className = "wb-jobstatus";
-      msg.textContent = "queued";
-      el.appendChild(msg);
-    }
-    return el;
-  }
-
-  /** Resolve one job's full BakeConfig (its own flip/scale/ground + the shared
-   *  conditions + the job's swept φ), or an honest unsupported reason. */
-  async function resolveJobConfig(
-    spec: JobSpec,
-    obj: UploadedObject
-  ): Promise<{ config: BakeConfig | null; reason: string | null }> {
-    let resolved: { config: BakeConfig; maxDim: number };
-    try {
-      resolved = await resolvedObjectConfig(obj);
-    } catch {
-      return { config: null, reason: "unreadable mesh" };
-    }
-    const { config: cfg, maxDim } = resolved;
-    const bake: ObjectBakeFields = {
-      flip: cfg.flip,
-      scale: cfg.scale,
-      ground: cfg.ground,
-      floatHeight: cfg.floatHeight,
-    };
-    const config = bakeConfigForJob(spec, bake, requireActive().project.conditions, maxDim);
-    const reason = unsupportedSolveReason(config);
-    return reason ? { config: null, reason } : { config, reason: null };
-  }
-
-  function markRejected(reason: string): void {
-    const fakeId = `rejected-${rejectN++}`;
-    queue = bindJob(queue, fakeId);
-    queue = applyEvent(queue, fakeId, {
-      name: "failed",
-      payload: { jobId: fakeId, stage: "config", error: reason },
-    });
-  }
-
-  function streamJob(jobId: string, row: Row): Promise<void> {
-    return new Promise((resolve) => {
-      const es = new EventSource(`/api/jobs/${jobId}/events`);
-      const finish = (): void => {
-        es.close();
-        resolve();
-      };
-      const names = ["start", "stage", "iter", "done", "failed"] as const;
-      for (const name of names) {
-        es.addEventListener(name, (e: Event) => {
-          const me = e as MessageEvent;
-          if (typeof me.data !== "string") return;
-          let payload: unknown;
-          try {
-            payload = JSON.parse(me.data);
-          } catch {
-            return;
-          }
-          const ev = { name, payload } as SolveEvent;
-          queue = applyEvent(queue, jobId, ev);
-          const st = queue.results.get(jobId);
-          if (st) row.state = st;
-          renderSolve();
-          if (name === "done" || name === "failed") finish();
-        });
-      }
-      es.onerror = () => {
-        const st = queue.results.get(jobId);
-        if (!st || !isTerminalPhase(st.phase)) {
-          const err = "event stream closed before completion";
-          row.state = { ...(st ?? initialSolveState()), phase: "failed", stage: "stream", error: err };
-          queue = applyEvent(queue, jobId, {
-            name: "failed",
-            payload: { jobId, stage: "stream", error: err },
-          });
-          renderSolve();
-          finish();
-        }
-      };
-    });
-  }
-
-  async function processSpec(spec: JobSpec, row: Row): Promise<void> {
-    const obj = objects.find((o) => o.id === spec.objectId);
-    if (!obj) {
-      row.state = { ...initialSolveState(), phase: "failed", stage: "config", error: "object not found" };
-      markRejected("object not found");
-      return;
-    }
-    const { config, reason } = await resolveJobConfig(spec, obj);
-    if (config === null) {
-      row.state = { ...initialSolveState(), phase: "failed", stage: "config", error: reason ?? "unsupported config" };
-      markRejected(reason ?? "unsupported config");
-      return;
-    }
-    let jobId: string;
-    try {
-      const ply = plyBytesToBase64(obj.ply);
-      const res = await fetch("/api/jobs", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ply, config }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? `job rejected (HTTP ${res.status})`);
-      }
-      jobId = ((await res.json()) as { jobId: string }).jobId;
-    } catch (e) {
-      const err = (e as Error).message;
-      row.state = { ...initialSolveState(), phase: "failed", stage: "post", error: err };
-      markRejected(err);
-      return;
-    }
-    queue = bindJob(queue, jobId);
-    renderSolve();
-    await streamJob(jobId, row);
-  }
-
-  async function runBatch(): Promise<void> {
-    const a = requireActive();
-    const specs = batchJobs(
-      a.project.objectIds.map((id) => ({ id, name: objects.find((o) => o.id === id)?.name ?? id })),
-      anglesFor(a.project.conditions.sweep, a.project.conditions.basePhi)
+    solveBody.appendChild(
+      hint("SOLVING — model choice + the run, with a convergence plot for each object. (wired in the next step)")
     );
-    if (specs.length === 0) {
-      setStatus("add objects to run a batch");
-      return;
-    }
-    queue = enqueue(initialQueue(), specs);
-    rows = specs.map((spec) => ({ spec, state: initialSolveState() }));
-    running = true;
-    rejectN = 0;
-    renderSolve();
-
-    let nextRow = 0;
-    while (queue.pending.length > 0 || (queue.activeSpec !== null && !isActiveTerminal(queue))) {
-      if (queue.activeSpec === null || isActiveTerminal(queue)) {
-        queue = advance(queue);
-        if (queue.activeSpec === null) break;
-      }
-      const spec = queue.activeSpec;
-      const row = rows[nextRow]!;
-      nextRow++;
-      await processSpec(spec, row);
-    }
-    running = false;
-    renderSolve();
-    const s = batchSummary(queue);
-    setStatus(`batch finished — ${s.done} done, ${s.failed} failed`);
   }
 
   // ---- the archive slide-out (§4.3) ----
@@ -1261,13 +1096,13 @@ export function makeWorkbench(
     archivePanelHost.hidden = false;
     archivePanelHost.replaceChildren();
 
+    // The panel-level Save moved to the header (⤓ Save, between New and the
+    // archive button); only the file-open action stays here.
     const actions = document.createElement("div");
     actions.className = "wb-archacts";
     const openBtn = actionBtn("⤒ Open file…");
     openBtn.addEventListener("click", () => void openFileFlow());
-    const saveBtn = actionBtn("⤓ Save");
-    saveBtn.addEventListener("click", () => void saveFlow());
-    actions.append(openBtn, saveBtn);
+    actions.append(openBtn);
     archivePanelHost.appendChild(actions);
 
     void workbenchStore
@@ -1324,12 +1159,19 @@ export function makeWorkbench(
   }
 
   async function saveRecord(r: WorkbenchRecord): Promise<void> {
-    const prev = active;
-    adopt(projectOfRecord(r) ?? newWorkbench(), recordOf(r));
-    try {
+    if (active?.record?.id === r.id) {
+      // The open row: save the live working copy in place, so the name
+      // write-back and the "saved" snapshot land on the record the header is
+      // reading (no adopt/restore dance that could leave it stale).
       await saveFlow();
-    } finally {
-      active = prev;
+    } else {
+      const prev = active;
+      adopt(projectOfRecord(r) ?? newWorkbench(), recordOf(r));
+      try {
+        await saveFlow();
+      } finally {
+        active = prev;
+      }
     }
     archiveOpen = false;
     render();
@@ -1380,6 +1222,8 @@ export function makeWorkbench(
       id: dup?.id ?? crypto.randomUUID(),
       source: "file",
       fileHandle: handle ?? dup?.fileHandle,
+      // the file just read IS the current content — the workbench starts "saved"
+      fileSnapshot: json,
     });
     await persist();
     render();
@@ -1395,10 +1239,19 @@ export function makeWorkbench(
   async function saveFlow(): Promise<void> {
     if (!active) await refresh();
     const a = requireActive();
-    ensureRecord();
-    const name = (a.project.name || fallbackName()).slice(0, MAX_NAME_LEN);
+    const rec = ensureRecord();
+    // The file name IS the project name (§2.7): a still-blank name gets the
+    // `Workbench-<date>` file name and is written back into the project, so
+    // the header, the archive and the file all agree.
+    const name = cleanName(a.project.name) ?? fallbackName();
+    if (name !== a.project.name) a.project = renameWorkbench(a.project, name);
     const body = projectToJSON(a.project);
     const blob = () => new Blob([body], { type: "application/json" });
+    // A successful write (file, permission-denied download, or plain download)
+    // leaves the on-screen workbench matching a file on disk → "saved".
+    const markSaved = (): void => {
+      rec.fileSnapshot = body;
+    };
 
     const writeHandle = async (h: FileSystemFileHandle): Promise<void> => {
       const w = await h.createWritable();
@@ -1406,8 +1259,8 @@ export function makeWorkbench(
       await w.close();
     };
 
-    if (a.record?.fileHandle) {
-      const h = a.record.fileHandle as FSPermissionHandle;
+    if (rec.fileHandle) {
+      const h = rec.fileHandle as FSPermissionHandle;
       let perm: PermissionState;
       try {
         perm = await h.queryPermission({ mode: "readwrite" });
@@ -1418,23 +1271,26 @@ export function makeWorkbench(
       if (perm !== "granted") {
         setStatus("file permission denied — using download instead");
         downloadBlob(`${name}.wcc`, blob);
+        markSaved();
         return;
       }
       await writeHandle(h);
+      markSaved();
     } else if (pickers.showSaveFilePicker) {
       try {
         const h = await pickers.showSaveFilePicker({ suggestedName: `${name}.wcc` });
-        a.record = { id: a.record!.id, source: a.record!.source, fileHandle: h };
+        rec.fileHandle = h;
         await writeHandle(h);
+        markSaved();
       } catch {
         return;
       }
     } else {
       downloadBlob(`${name}.wcc`, blob);
+      markSaved();
     }
     await persist();
-    syncHeaderName();
-    renderArchive();
+    render(); // re-syncs the header's save state (and the archive, if open)
     setStatus(`saved ${name}.wcc`);
   }
 
@@ -1500,12 +1356,30 @@ export function makeWorkbench(
     title: string,
     meta: string,
     sub: string,
-    onClick: () => void
+    onClick: () => void,
+    gate: CardGate
   ): HTMLElement {
     const el = document.createElement("button");
     el.type = "button";
     el.className = "wb-card";
+    if (!gate.enabled) {
+      el.disabled = true; // locked until the previous step is done — the guard,
+      el.title = gate.hint ?? ""; // the click handler is the backstop
+    }
     el.addEventListener("click", onClick);
+    // top-left step badge: red dot + hint = step incomplete, green dot = done
+    const badge = document.createElement("div");
+    badge.className = "wb-badge" + (gate.done ? " ok" : "");
+    const dot = document.createElement("span");
+    dot.className = "wb-dot";
+    badge.appendChild(dot);
+    if (gate.hint) {
+      const hintEl = document.createElement("span");
+      hintEl.className = "wb-hint";
+      hintEl.textContent = gate.hint;
+      badge.appendChild(hintEl);
+    }
+    el.appendChild(badge);
     const head = document.createElement("div");
     head.className = "wb-cardhead";
     const numEl = document.createElement("span");
@@ -1521,7 +1395,8 @@ export function makeWorkbench(
     const subEl = document.createElement("div");
     subEl.className = "wb-cardsub";
     subEl.textContent = sub;
-    el.append(head, metaEl, subEl);
+    // an empty meta/sub is skipped (a card may carry only its title line)
+    el.append(head, ...(meta ? [metaEl] : []), ...(sub ? [subEl] : []));
     return el;
   }
 
@@ -1549,9 +1424,9 @@ function disposeMesh(bm: BuildingMesh): void {
 
 /** Resolve an object's effective pre-bake config: parse its PLY for the bbox
  *  max dim, then coalesce its saved `BakeConfig` (if any) over the default. The
- *  preview (refreshPreview) and the solve path (resolveJobConfig) both need
- *  exactly this — one helper so the default/coalesce rules can't drift between
- *  them. Throws on an unreadable PLY (callers that tolerate that wrap the call). */
+ *  preview (refreshPreview) needs exactly this — and the solve path will reuse
+ *  it when SOLVING is re-wired — so the default/coalesce rules can't drift.
+ *  Throws on an unreadable PLY (callers that tolerate that wrap the call). */
 async function resolvedObjectConfig(
   obj: UploadedObject
 ): Promise<{ config: BakeConfig; maxDim: number }> {

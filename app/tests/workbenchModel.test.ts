@@ -5,7 +5,10 @@
 import { describe, expect, it } from "vitest";
 import {
   addObjects,
+  cardGates,
   defaultConditions,
+  isDefaultProject,
+  markSetupDone,
   newWorkbench,
   projectFromJSON,
   projectToJSON,
@@ -26,7 +29,7 @@ describe("defaultConditions", () => {
       windTheta: 90,
       basePhi: 0,
       sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-      domainPreset: "large",
+      domainRatio: 8,
       meshRefinement: "medium",
       boundaryLayer: true,
       turbulenceModel: "kOmegaSST",
@@ -36,12 +39,72 @@ describe("defaultConditions", () => {
 });
 
 describe("newWorkbench", () => {
-  it("is empty, unnamed, v2, with default conditions", () => {
+  it("is empty, unnamed, v2, with default conditions, walkthrough not done", () => {
     expect(newWorkbench()).toEqual({
       version: 2,
       name: "",
       objectIds: [],
       conditions: defaultConditions(),
+      setupDone: false,
+    });
+  });
+});
+
+describe("isDefaultProject (the New-workbench guard — still the untouched default?)", () => {
+  it("a fresh workbench is the default — even one that only has a name", () => {
+    expect(isDefaultProject(newWorkbench())).toBe(true);
+    expect(isDefaultProject(renameWorkbench(newWorkbench(), "tower-study"))).toBe(true);
+  });
+  it("an object makes it not the default", () => {
+    expect(isDefaultProject(addObjects(newWorkbench(), ["a"]))).toBe(false);
+  });
+  it("a changed condition makes it not the default", () => {
+    expect(isDefaultProject(setConditions(newWorkbench(), { ...defaultConditions(), windSpeed: 12 }))).toBe(false);
+  });
+  it("setupDone makes it not the default", () => {
+    expect(isDefaultProject(markSetupDone(newWorkbench()))).toBe(false);
+  });
+});
+
+describe("markSetupDone (the walkthrough flag — SETUP was opened)", () => {
+  it("sets the flag; idempotent (same object when already done)", () => {
+    const w = p();
+    const done = markSetupDone(w);
+    expect(done.setupDone).toBe(true);
+    expect(markSetupDone(done)).toBe(done);
+  });
+  it("does not mutate the input", () => {
+    const w = p();
+    markSetupDone(w);
+    expect(w.setupDone).toBe(false);
+  });
+});
+
+describe("cardGates (the three rectangles are a walkthrough)", () => {
+  it("fresh workbench: all three red; only OBJECTS is clickable", () => {
+    const g = cardGates(0, false);
+    expect(g.objects).toEqual({ enabled: true, done: false, hint: "no object loaded" });
+    expect(g.setup).toEqual({ enabled: false, done: false, hint: "no object loaded" });
+    expect(g.solving).toEqual({ enabled: false, done: false, hint: "no object loaded" });
+  });
+  it("objects uploaded: OBJECTS + SETUP green/unlocked, SOLVING locked (no setup is configured)", () => {
+    const g = cardGates(3, false);
+    expect(g.objects).toEqual({ enabled: true, done: true, hint: null });
+    expect(g.setup).toEqual({ enabled: true, done: true, hint: null });
+    expect(g.solving).toEqual({ enabled: false, done: false, hint: "no setup is configured" });
+  });
+  it("SETUP opened: SOLVING green/unlocked", () => {
+    const g = cardGates(3, true);
+    expect(g.solving).toEqual({ enabled: true, done: true, hint: null });
+  });
+  it("zero objects: back to the original state regardless of setupDone", () => {
+    // the model clears setupDone on the last removeObject, so (0, true) is not
+    // reachable through it — but the gate renders the original state either way.
+    expect(cardGates(0, true).setup.enabled).toBe(false);
+    expect(cardGates(0, true).solving).toEqual({
+      enabled: false,
+      done: false,
+      hint: "no object loaded",
     });
   });
 });
@@ -74,6 +137,15 @@ describe("object refs (flat batch)", () => {
     expect(w.objectIds).toEqual(["o1"]);
     expect(removeObject(w, "nope")).toEqual(w);
   });
+  it("removing the LAST object resets the walkthrough (back to the original state)", () => {
+    let w = markSetupDone(addObjects(p(), ["o1", "o2"]));
+    expect(w.setupDone).toBe(true);
+    w = removeObject(w, "o1");
+    expect(w.setupDone).toBe(true); // an object still remains — setup stays done
+    w = removeObject(w, "o2");
+    expect(w.objectIds).toEqual([]);
+    expect(w.setupDone).toBe(false); // empty batch → the walkthrough starts over
+  });
 });
 
 describe("sanitizeProject — stale-id cleanup on load / object delete", () => {
@@ -86,6 +158,10 @@ describe("sanitizeProject — stale-id cleanup on load / object delete", () => {
     sanitizeProject(w, ["o1"]);
     expect(w.objectIds).toEqual(["o1", "gone"]);
   });
+  it("clears setupDone when sanitizing drops the last object (walkthrough resets)", () => {
+    const w = markSetupDone(addObjects(p(), ["gone"]));
+    expect(sanitizeProject(w, ["other"]).setupDone).toBe(false);
+  });
 });
 
 describe("setConditions", () => {
@@ -96,10 +172,23 @@ describe("setConditions", () => {
 });
 
 describe("JSON round-trip (.wcc file body)", () => {
-  it("projectToJSON → projectFromJSON is identity", () => {
+  it("projectToJSON → projectFromJSON is identity (incl. setupDone)", () => {
     let w = addObjects(p(), ["o1", "o2"]);
     w = renameWorkbench(w, "tower");
+    w = markSetupDone(w);
     expect(projectFromJSON(projectToJSON(w))).toEqual(w);
+  });
+  it("a file without setupDone (saved before the flag existed) loads locked", () => {
+    const j = JSON.parse(projectToJSON(addObjects(p(), ["o1"])));
+    delete j.setupDone;
+    const w = validateProject(j);
+    expect(w?.setupDone).toBe(false);
+  });
+  it("a non-boolean setupDone is treated as locked (lenient, not a reject)", () => {
+    const j = JSON.parse(projectToJSON(addObjects(p(), ["o1"])));
+    j.setupDone = "yes";
+    const w = validateProject(j);
+    expect(w?.setupDone).toBe(false);
   });
   it("malformed JSON → null", () => {
     expect(projectFromJSON("{nope")).toBeNull();
@@ -149,6 +238,33 @@ describe("validateProject — the honest load guard", () => {
     const j = JSON.parse(good());
     j.conditions.sweep.enabled = "on";
     expect(validateProject(j)).toBeNull();
+  });
+  it("rejects: domainRatio out of the 1–50 control range (no legacy preset to fall back to)", () => {
+    const j = JSON.parse(good());
+    j.conditions.domainRatio = 999;
+    expect(validateProject(j)).toBeNull();
+    const j2 = JSON.parse(good());
+    delete j2.conditions.domainRatio;
+    delete j2.conditions.domainPreset;
+    expect(validateProject(j2)).toBeNull();
+  });
+  it("migrates a legacy v2 file (domainPreset) to domainRatio = the preset factor", () => {
+    // existing workbenches / .wcc files saved before the domain RATIO replaced
+    // the preset keep loading — small/medium/large → 2/4/8.
+    const j = JSON.parse(good());
+    delete j.conditions.domainRatio;
+    j.conditions.domainPreset = "medium";
+    expect(validateProject(j)?.conditions.domainRatio).toBe(4);
+    const j2 = JSON.parse(good());
+    delete j2.conditions.domainRatio;
+    j2.conditions.domainPreset = "small";
+    expect(validateProject(j2)?.conditions.domainRatio).toBe(2);
+  });
+  it("a file with BOTH domainRatio and a legacy domainPreset keeps the ratio", () => {
+    const j = JSON.parse(good());
+    j.conditions.domainPreset = "small";
+    j.conditions.domainRatio = 5;
+    expect(validateProject(j)?.conditions.domainRatio).toBe(5);
   });
   it("rejects: sweep angles outside the §6 control ranges (0–359 / 1–360 / 1–180)", () => {
     const j = JSON.parse(good());

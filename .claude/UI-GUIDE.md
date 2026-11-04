@@ -9,8 +9,8 @@ All CSS lives in the inline `<style>` in **`app/index.html`** (there is no
 `.css` file). Control DOM is built in **`app/src/ui/controls.ts`** (the Viewer's
 case picker + the Display panel), **`app/src/ui/metricsPanel.ts`** (the metric
 sections), the page nav (**`ui/nav.ts`**), the gallery page (**`ui/gallery.ts`**),
-and the Workbench page (**`ui/workbench.ts`** — its Conditions/Solve details + the
-`ui/preview.ts` 3D preview); the always-on typeable number box is
+and the Workbench page (**`ui/workbench.ts`** — its Objects/Setup/Solving
+details + the `ui/preview.ts` 3D preview); the always-on typeable number box is
 **`ui/editableValue.ts`** and the labelled row + segmented group are
 **`ui/row.ts`**. The object-mode
 top-bar block (object name + the Simulate button, which routes to the Workbench)
@@ -41,9 +41,12 @@ card-based view router (`overview` / `object` / `conditions` / `solve`) — see
 │                    object OR solved mode)
 ├─ #pages  (only the .active .page is shown)
 │  ├─ #page-gallery    (the gallery card grid — baked + uploaded)
-│  ├─ #page-workbench  (the Workbench: a header + a view — overview cards /
-│  │                    Object detail / Conditions detail (3D preview + config) /
-│  │                    Solve detail (run the batch))
+│  ├─ #page-workbench  (the Workbench: a persistent header — back + the
+│  │                    workbench name (double-click → inline rename) + save
+│  │                    state (red "not saved" / green "saved") … ＋ New / ⤓ Save /
+│  │                    ⊞ archive — + a view: the three-card overview
+│  │                    (OBJECTS → SETUP → SOLVING) / Object detail / Setup detail
+│  │                    (3D preview + per-object + shared config) / Solving detail)
 │  └─ #page-viewer   (the viewer body)
 │     └─ #main (flex row)
 │        ├─ #viewport (the three.js canvas; flex:1)
@@ -178,8 +181,8 @@ typeable number box:
 - **Use the shared helpers, don't hand-build the row.** The `.display-row`
   itself comes from **`ui/row.ts`**: `makeLabelledRow(label)` → `{ row, slot }`
   (a row + an empty control slot; the caller appends the row and fills the slot)
-  — used by the Display panel, the Workbench's conditions panel, and its
-  per-object ⚙ block. `controls.ts` wraps it
+  — used by the Display panel, the Workbench's Setup detail (shared conditions
+  + the per-object settings section). `controls.ts` wraps it
   for sliders: `labelledRow(label, parent)` (builds the row and appends it to
   `parent`), `mkRange(min,max,step,value,title)`;
   `liveSliderRow(label, slider, opts, parent)` (row + slider + box, returns the
@@ -208,13 +211,15 @@ Reuse this class for future action buttons.
 
 For free **text entry** (distinct from the §3d number readout). Three uses today:
 the gallery's inline Rename (a card's title swapped for a text box that commits
-on Enter/blur and reverts on Escape / empty), the Workbench's header name field
-(`.wb-nameinput`), and the Workbench Object detail's object base-name field
-(`.wb-basefield`, prefilled from the file name, editable before the drop). All
-are plain `type="text"` inputs that carry the **shared input skin** (they join
-the same `<style>` skin selector list as the `type="number"` boxes) and are
-capped at `MAX_NAME_LEN` via `maxlength`; committing routes through `cleanName`
-(trimmed, capped).
+on Enter/blur and reverts on Escape / empty), the Workbench's **header name**
+(display text in a `.wb-name` span — **double-click** swaps it for a
+`.gallery-rename-input` text box; the same Enter/blur-commit, Escape/empty-revert
+pattern, committing through `renameWorkbench` + persist), and the Workbench
+Object detail's object base-name field (`.wb-basefield`). All are plain
+`type="text"` inputs that carry the **shared input skin** (they join the same
+`<style>` skin selector list as the `type="number"` boxes) and are capped at
+`MAX_NAME_LEN` via `maxlength`; committing routes through `cleanName` (trimmed,
+capped).
 
 ### 3g. File picker — `.upload-file`
 
@@ -228,14 +233,24 @@ a sibling of the name field above it. Picking a file enables the Upload
 
 ### 3h. Workbench overview card — `.wb-card`
 
-The Workbench page's brief-info navigation cards (Object / Conditions / Solve).
-A `button` (not a `div`) styled as a titled card — `.wb-cardhead` (a `.wb-cardnum`
-chip + `.wb-cardtitle`), then a `.wb-cardmeta` summary line and a `.wb-cardsub`
-hint — inside a `.wb-cards` row. Clicking a card routes to its full-screen detail.
-This is the one sanctioned **card** shape in the app, and it is **page-level only**
-(§7.3's "no bespoke cards" rule applies to the Viewer's `#metrics` aside, not to
-the Workbench's own overview). Its title/heading is small-caps + accent, matching
-the `metrics-section` summary, so the card reads as a sibling of the other panels.
+The Workbench page's step cards: `1 · OBJECTS → 2 · SETUP → 3 · SOLVING`, three
+big rectangles in a row joined by `.wb-arrow` chevrons inside the `.wb-flow`
+row. Each is a `button` (not a `div`) styled as a titled card — `.wb-cardhead`
+(a `.wb-cardnum` chip + `.wb-cardtitle`), then a `.wb-cardmeta` summary line and
+a `.wb-cardsub` hint (either may be omitted). Clicking a card routes to its
+full-screen detail. The cards are a **walkthrough** (`cardGates` in
+`data/workbenchModel.ts` — pure, tested): each card carries a top-left step
+badge (`.wb-badge` = a `.wb-dot` + an optional `.wb-hint` red text) — red dot +
+hint (`"no object loaded"` / `"no setup is configured"`) while the step is
+incomplete, green dot once done — and a not-yet-reached card is a **disabled**
+button (`.wb-card:disabled` — dimmed, `cursor: not-allowed`, no hover). Card 1
+is always clickable; card 2 unlocks on the first object; card 3 unlocks once
+SETUP has been opened.
+This is the one sanctioned **card** shape in the app, and it is **page-level
+only** (§7.3's "no bespoke cards" rule applies to the Viewer's `#metrics` aside,
+not to the Workbench's own overview). Its title/heading is small-caps + accent,
+matching the `metrics-section` summary, so the card reads as a sibling of the
+other panels.
 
 ## 4. The Display panel, row by row
 
@@ -303,7 +318,8 @@ the old "azimuth".
 | accent-hover | `#4db3ff` | hover border/text |
 | text | `#e6edf3` | body |
 | dark-on-accent | `#0b0f13` | text on a filled accent button |
-| danger | `#e66767` | error/failure state (the Solve block's failed status line) — the one non-accent "bad" color, always paired with a "Failed …" text label, never color-alone |
+| danger | `#e66767` | error/failure state (the Solve block's failed status line, the "not saved" header state, the red step badge) — the one non-accent "bad" color, always paired with a text label, never color-alone |
+| success | `#3fb950` | done/ok state (the green step badge, the "saved" header state) — the one non-accent "good" color, always paired with a text label, never color-alone |
 
 - Body `system-ui`; numeric readouts use `font-variant-numeric: tabular-nums`
   so digits don't jitter. Small-caps headers: `text-transform: uppercase`,

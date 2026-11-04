@@ -111,7 +111,7 @@ export function defaultBakeConfig(
     scale: 1,
     ground: true,
     floatHeight: 0,
-    domain: presetOffsets(maxDimM, "medium"),
+    domain: ratioOffsets(maxDimM, DOMAIN_FACTOR.medium), // the Medium preset = ×4
     windSpeed: 10,
     windAzimuth: 0,
     windElevation: 0,
@@ -182,44 +182,21 @@ export function seatHeight(ground: boolean, floatHeight: number): number {
   return ground ? floatHeight : 0;
 }
 
-/** The six clearances a preset implies: the offset `(factor − 1)/2 × maxDim`
+/** The six clearances a domain RATIO implies: the offset `(ratio − 1)/2 × maxDim`
  *  applied to the four horizontal + the top clearances (so the domain spans
- *  `factor × maxDim` across the object, matching the old `presetDomainSide`
- *  sizing), and `nz = 0` when grounded (the floor is the ground) or the same
+ *  `ratio × maxDim` across the object — "the domain is N times the object's own
+ *  size"), and `nz = 0` when grounded (the floor is the ground) or the same
  *  offset when free (a full box around a floating object — the domain then
- *  extends below z=0 by the −z clearance). */
-export function presetOffsets(
+ *  extends below z=0 by the −z clearance). The Workbench's shared `domainRatio`
+ *  (a multiple of each object's own scaled size) drives this; a preset is just
+ *  a named ratio (2/4/8). */
+export function ratioOffsets(
   objectMaxDim: number,
-  preset: DomainPreset,
+  ratio: number,
   ground = true
 ): DomainOffsets {
-  const offset = ((DOMAIN_FACTOR[preset] - 1) / 2) * objectMaxDim;
+  const offset = ((ratio - 1) / 2) * objectMaxDim;
   return { px: offset, nx: offset, py: offset, ny: offset, pz: offset, nz: ground ? 0 : offset };
-}
-
-/** Which preset a set of clearances matches for this object (null when custom):
- *  the five upper clearances + the floor clearance must equal one preset offset —
- *  `nz` is the same offset when `ground` is false, 0 when true — lets the Setup
- *  tab's preset seg reflect the current clearances without a separate "custom"
- *  mode. */
-export function presetForOffsets(
-  objectMaxDim: number,
-  offsets: DomainOffsets,
-  ground = true
-): DomainPreset | null {
-  for (const p of Object.keys(DOMAIN_FACTOR) as DomainPreset[]) {
-    const o = presetOffsets(objectMaxDim, p, ground);
-    if (
-      Math.abs(o.px - offsets.px) < 1e-6 &&
-      Math.abs(o.nx - offsets.nx) < 1e-6 &&
-      Math.abs(o.py - offsets.py) < 1e-6 &&
-      Math.abs(o.ny - offsets.ny) < 1e-6 &&
-      Math.abs(o.pz - offsets.pz) < 1e-6 &&
-      Math.abs(o.nz - offsets.nz) < 1e-6
-    )
-      return p;
-  }
-  return null;
 }
 
 // ---- the flip: 90° quarter-turns about the FOAM axes ----

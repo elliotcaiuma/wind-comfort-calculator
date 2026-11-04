@@ -1,5 +1,14 @@
 # Phase 5 Design — Workbench: card overview + full-screen details (flat batch)
 
+> **2026-11-03 note:** this doc describes the v2 card build (commit `d4a9f71`) as
+> implemented. The **requirements source of truth for the current redesign is
+> `.claude/WORKBENCH-REQUIREMENTS.md`** (ticked as features land): the overview is
+> now three **big rectangles + arrows** (`OBJECTS → SETUP → SOLVING`), the
+> Conditions detail is re-rolled as **SETUP** (restored Setup-page per-object
+> controls + a shared **×N domain ratio** that replaced the S/M/L presets), and
+> **SOLVING is a blank scaffold** — the run + per-object convergence are re-wired
+> in the next step.
+
 ## 1. Goal
 
 The app has a **Workbench** tab (replacing the old Upload + Setup tabs) that runs
@@ -114,9 +123,13 @@ IndexedDB, so no migration.
   file), **Delete** (confirm; removes the registry record — the global objects
   are untouched).
 - **New workbench** — `[＋]` in the header: `{ name: "", objectIds: [],
-  conditions: defaultConditions() }`. If a workbench is already open with unsaved
-  edits, the current one is auto-registered (it always is) and switching is
-  lossless.
+  conditions: defaultConditions() }`. **Guard**: when the current workbench is
+  NOT the untouched default (`isDefaultProject` — it has objects, changed
+  conditions, or `setupDone`) AND has no saved `.wcc` file yet (the red header
+  state), a confirm popup warns that its progress is not saved (it stays in the
+  archive); Cancel keeps the current one. Default and already-saved workbenches
+  switch silently. Every New is auto-registered in the archive at once (§4.3),
+  so switching is lossless either way.
 - **Load** (from registry) — swap the active workbench. **Open file** —
   `showOpenFilePicker({ types: [{ description: "Workbench", accept:
   { "application/json": [".wcc"] } }] })` → parse → `validateProject` (§9) →
@@ -160,11 +173,13 @@ IndexedDB, so no migration.
   `bakeConfigStore.save` ("Saved." status line).
 - `✕` delete (confirm; cascades the `bakeConfigStore` record **and** removes the
   id from the workbench).
-- **Add objects**: a base-name field (`.wb-basefield`, prefilled from the file
-  name) + multi-file `.ply` picker (`.upload-file` skin). Naming on upload =
-  `groupNames(base, n, nextGroupStart(…))` (§7) — the single-no-suffix rule
-  holds per drop. Each file is validated by `parseBuildingPly` (bad → rejected
-  inline); stored via `objectStore.add`; appended to the batch's `objectIds`.
+- **Add objects**: a base-name field (`.wb-basefield`) + multi-file `.ply`
+  picker (`.upload-file` skin). Naming on upload = `dropNames(base, stems,
+  existing)` (§7) — the `group-ply-name` rule (each object takes its own file
+  stem, prefixed by the shared base name); the single-no-suffix rule (one file
+  → the plain base name) holds per drop. Each file is validated by
+  `parseBuildingPly` (bad → rejected inline); stored via `objectStore.add`;
+  appended to the batch's `objectIds`.
 - **Empty states**: no workbench open → hint line + `[＋ New]` pulse; a
   workbench with no objects → "Add an object to start".
 
@@ -202,21 +217,25 @@ workbench's `conditions`** (persisted with the workbench), not the session:
 ## 7. Naming rules (pure — `data/batchConfig.ts`)
 
 ```ts
-groupNames(base: string, n: number, start?: number): string[]
-nextGroupStart(existing: string[], base: string): number  // 1 + highest existing `base-k`
-baseOf(name: string): string                              // the `base` in `base-1…base-N` (add-objects prefill)
+dropNames(base: string, stems: string[], existing: string[]): string[]
 ```
 
-- The caller runs `base` through `cleanName` first (empty → falls back to
-  `defaultName` / `Object`); `groupNames` itself guards an empty base with a
-  plain `"Object"` so it can never return an empty name.
-- **`n === 1` → `[base]`** — single object keeps the plain name, no `-1`.
-- `n > 1` → `[`${base}-1` … `${base}-${n}`]`, `base` truncated so the longest
-  entry fits `MAX_NAME_LEN` (60).
-- `start` (default 1) continues an existing set — a second drop of 2 named
-  `tower` after `tower-1/2/3` → `tower-4/5`. Numbering is per base name across
-  the whole object library (collision-safe); names are labels, never identity
-  (jobs carry `objectId`).
+- The **`group-ply-name` rule**: a drop of `n` files under base `base` names
+  each object after its own file stem (extension already stripped by the
+  caller, via `defaultName`), prefixed by the shared base name — `tower` +
+  `bridge-a.PLY` → `tower-bridge-a`.
+- **`n === 1` + a base → `[base]`** — a single file keeps the plain base name,
+  no suffix (the stem is ignored).
+- **No base typed (empty) → the stems themselves**: one file → its stem,
+  several → each stem. This is the user-picks-files-without-typing flow — the
+  name IS the PLY file name, never `Object` (that fallback survives only for an
+  empty stem with no base).
+- A stem equal to the base (or an empty one, with a base) is the plain base
+  itself — never `tower-tower`.
+- A collision — two dropped files with the same stem, or a name already in
+  `existing` (the object library) — gets a `-2`, `-3`, … suffix.
+- Every name fits `MAX_NAME_LEN` (60).
+- Names are labels, never identity (jobs carry `objectId`).
 
 ## 8. Sweep semantics (pure — `data/batchConfig.ts`, unchanged)
 

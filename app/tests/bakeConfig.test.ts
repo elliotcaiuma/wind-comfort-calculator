@@ -2,12 +2,13 @@
 // math (data/bakeConfig.ts) is pure / node-testable. The flip is discrete 90°
 // quarter-turns per FOAM axis (composed x→y→z); placeFlipped re-orients the
 // object about its bbox centre and re-seats it grounded + centred for a bake;
-// domainBox is a ground-sitting box of the preset side. The browser store
-// (bakeConfigStore) and the Setup page (ui/setup.ts) are scene — fact-checked
-// on :5174, not tested here.
+// domainBox is the clearance box around a placed object. The browser store
+// (bakeConfigStore) and the Workbench's SETUP panel (ui/workbench.ts) are
+// scene — fact-checked on :5174, not tested here.
 import { describe, expect, it } from "vitest";
 import {
   IDENTITY_FLIP,
+  DOMAIN_FACTOR,
   applyFlip,
   bakeTransform,
   coalesceBakeConfig,
@@ -15,8 +16,7 @@ import {
   domainBox,
   objectMaxDim,
   placeFlipped,
-  presetOffsets,
-  presetForOffsets,
+  ratioOffsets,
   scaleBox,
   transformForBake,
   transformThreeVertices,
@@ -62,7 +62,7 @@ describe("applyFlip (90° quarter-turns, composed x→y→z)", () => {
   });
 });
 
-describe("objectMaxDim / scaleBox / preset offsets", () => {
+describe("objectMaxDim / scaleBox / ratio offsets", () => {
   it("returns the largest bbox dimension", () => {
     expect(objectMaxDim(box([0, 0, 0], [2, 3, 4]))).toBe(4);
     expect(objectMaxDim(box([0, 0, 0], [4, 3, 2]))).toBe(4);
@@ -71,27 +71,19 @@ describe("objectMaxDim / scaleBox / preset offsets", () => {
     expect(scaleBox(box([1, 2, 3], [4, 5, 6]), 2)).toEqual(box([2, 4, 6], [8, 10, 12]));
     expect(scaleBox(box([-1, 0, 5], [1, 2, 7]), 0.5)).toEqual(box([-0.5, 0, 2.5], [0.5, 1, 3.5]));
   });
-  it("presetOffsets applies (factor−1)/2 × maxDim to the five upper clearances, nz 0", () => {
-    expect(presetOffsets(2, "small")).toEqual({ px: 1, nx: 1, py: 1, ny: 1, pz: 1, nz: 0 });
-    expect(presetOffsets(2, "medium")).toEqual({ px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 0 });
-    expect(presetOffsets(2, "large")).toEqual({ px: 7, nx: 7, py: 7, ny: 7, pz: 7, nz: 0 });
-  });
-  it("presetForOffsets maps clearances back to a preset, or null when custom", () => {
-    expect(presetForOffsets(2, presetOffsets(2, "small"))).toBe("small");
-    expect(presetForOffsets(2, presetOffsets(2, "medium"))).toBe("medium");
-    expect(presetForOffsets(2, presetOffsets(2, "large"))).toBe("large");
-    expect(presetForOffsets(2, { px: 3, nx: 4, py: 3, ny: 3, pz: 3, nz: 0 })).toBeNull();
-    expect(presetForOffsets(2, { px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 1 })).toBeNull();
+  it("ratioOffsets applies (ratio−1)/2 × maxDim to the five upper clearances, nz 0", () => {
+    // the same formula as the presets, for an arbitrary multiple of the object size:
+    // the domain spans `ratio × maxDim` across the object.
+    expect(ratioOffsets(2, 2)).toEqual({ px: 1, nx: 1, py: 1, ny: 1, pz: 1, nz: 0 });
+    expect(ratioOffsets(2, 4)).toEqual({ px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 0 });
+    expect(ratioOffsets(2, 8)).toEqual({ px: 7, nx: 7, py: 7, ny: 7, pz: 7, nz: 0 });
   });
   it("free air (ground=false) gives the floor the same clearance as the top", () => {
     // a free-air solve has no ground plane, so the domain is a full box around the
-    // object: nz = the preset offset (not 0), and it round-trips through the preset.
-    expect(presetOffsets(2, "medium", false)).toEqual({
+    // object: nz = the offset (not 0).
+    expect(ratioOffsets(2, 4, false)).toEqual({
       px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 3,
     });
-    expect(presetForOffsets(2, presetOffsets(2, "medium", false), false)).toBe("medium");
-    // a grounded nz (0) does not match the free-air preset, and vice-versa
-    expect(presetForOffsets(2, presetOffsets(2, "medium"), false)).toBeNull();
   });
 });
 
@@ -103,7 +95,7 @@ describe("defaultBakeConfig", () => {
     expect(c.scale).toBe(1);
     expect(c.ground).toBe(true);
     expect(c.floatHeight).toBe(0);
-    expect(c.domain).toEqual(presetOffsets(4, "medium")); // offset 3 = (4−1)/2·4
+    expect(c.domain).toEqual(ratioOffsets(4, DOMAIN_FACTOR.medium)); // offset 6 = (4−1)/2·4
     expect(c.windSpeed).toBe(10);
     expect(c.windAzimuth).toBe(0);
     expect(c.windElevation).toBe(0);
@@ -277,7 +269,7 @@ describe("placeFlipped / bakeTransform with a float height", () => {
 describe("domainBox (clearances around a placed object)", () => {
   const off: DomainOffsets = { px: 3, nx: 2, py: 4, ny: 1, pz: 5, nz: 2 };
   it("symmetric offsets expand every upper face by the same clearance", () => {
-    const sym = presetOffsets(2, "medium"); // px=nx=py=ny=pz=3, nz=0
+    const sym = ratioOffsets(2, 4); // px=nx=py=ny=pz=3, nz=0
     const d = domainBox(box([-1, -1, 0], [1, 1, 3]), sym, true);
     expect(d.min).toEqual([-4, -4, 0]); // −1−3, −1−3, floor 0
     expect(d.max).toEqual([4, 4, 6]); // 1+3, 1+3, 3+3

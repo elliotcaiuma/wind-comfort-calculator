@@ -450,6 +450,7 @@
         gap: 0.4rem;
       }
       .wb-header .reset-view {
+        width: auto; /* the shared .reset-view is width:100% — header buttons must not stretch */
         padding: 0.25rem 0.5rem;
         font-size: 0.78rem;
         white-space: nowrap;
@@ -457,11 +458,36 @@
       .wb-back {
         width: auto;
       }
-      .wb-nameinput {
-        flex: 0 1 220px;
-        min-width: 80px;
-        width: auto;
+      .wb-new {
+        margin-left: auto; /* pushes ＋ New, ⤓ Save (and the archive button after it) to the right */
+      }
+      /* The workbench name (top-left): display text, double-click → inline
+         rename (the gallery-rename pattern, .gallery-rename-input). */
+      .wb-name {
+        font-weight: 600;
         font-size: 0.9rem;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 40vw;
+        border-bottom: 1px dashed transparent;
+      }
+      .wb-name:hover {
+        border-bottom-color: #3d4f61;
+      }
+      .wb-header .gallery-rename-input {
+        width: 180px; /* the shared class is width:100% — size it for the header */
+      }
+      /* The save state beside the name: red "not saved" / green "saved"
+         (same success green as the card badges). */
+      .wb-savestate {
+        font-size: 0.72rem;
+        color: #e66767; /* danger — not saved */
+        white-space: nowrap;
+      }
+      .wb-savestate.ok {
+        color: #3fb950; /* success */
       }
       .wb-archivewrap {
         position: relative;
@@ -474,25 +500,29 @@
         min-height: 0;
         min-width: 0;
       }
-      /* ---- Overview: the three clickable brief-info cards ---- */
-      .wb-cards {
+      /* ---- Overview: three big rectangles in a row joined by arrows —
+         1 · OBJECTS → 2 · SETUP → 3 · SOLVING — each a brief summary; click
+         opens the full-screen detail. The row fills the page. ---- */
+      .wb-flow {
         display: flex;
-        gap: 0.6rem;
-        flex-wrap: wrap;
-        align-content: flex-start;
+        align-items: stretch;
+        gap: 0.5rem;
+        flex: 1;
+        min-height: 0;
       }
       .wb-card {
-        flex: 1 1 220px;
-        min-width: 200px;
+        flex: 1 1 0;
+        min-width: 0;
         display: flex;
         flex-direction: column;
-        gap: 0.4rem;
+        justify-content: center;
+        gap: 0.5rem;
         text-align: left;
         background: #1a2027;
         color: #e6edf3;
         border: 1px solid #22303c;
-        border-radius: 6px;
-        padding: 0.7rem 0.8rem;
+        border-radius: 8px;
+        padding: 1.2rem 1.4rem;
         cursor: pointer;
       }
       .wb-card:hover {
@@ -502,25 +532,71 @@
       .wb-cardhead {
         display: flex;
         align-items: baseline;
-        gap: 0.5rem;
+        gap: 0.6rem;
       }
       .wb-cardnum {
-        font-size: 0.72rem;
-        font-weight: 600;
+        font-size: 1.3rem;
+        font-weight: 700;
         color: #2a9df4;
       }
       .wb-cardtitle {
-        font-size: 0.95rem;
-        font-weight: 600;
+        font-size: 1.25rem;
+        font-weight: 700;
+        letter-spacing: 0.02em;
       }
       .wb-cardmeta {
-        font-size: 0.82rem;
+        font-size: 0.95rem;
         font-weight: 600;
         opacity: 0.92;
       }
       .wb-cardsub {
-        font-size: 0.72rem;
+        font-size: 0.78rem;
         opacity: 0.6;
+      }
+      /* Step-gating badge (top-left corner of each card): red dot + hint =
+         the step is incomplete, green dot = done. A locked card (2 & 3 early
+         in the walkthrough) is a disabled button — dimmed, no hover, no click. */
+      .wb-card {
+        position: relative;
+      }
+      .wb-badge {
+        position: absolute;
+        top: 0.55rem;
+        left: 0.7rem;
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        pointer-events: none;
+      }
+      .wb-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #e66767; /* danger — the step is not done yet */
+      }
+      .wb-badge.ok .wb-dot {
+        background: #3fb950; /* success green — the step is complete */
+      }
+      .wb-hint {
+        font-size: 0.72rem;
+        color: #e66767;
+        white-space: nowrap;
+      }
+      .wb-card:disabled {
+        cursor: not-allowed;
+        opacity: 0.55;
+      }
+      .wb-card:disabled:hover {
+        border-color: #22303c;
+        background: #1a2027;
+      }
+      .wb-arrow {
+        flex: 0 0 auto;
+        align-self: center;
+        font-size: 1.6rem;
+        color: #2a9df4;
+        opacity: 0.7;
+        user-select: none;
       }
       /* the archive: a click-toggled slide-out under the header button (the
          gallery hover-panel pattern, minus the hover — it carries actions). */
@@ -597,8 +673,8 @@
         }
       }
       /* ---- Object detail: the full-screen grid of uploaded objects + the
-         multi-file add row. Each card = thumb + name/actions + the lazy ⚙ block
-         (flip/scale/ground — .wb-objcfg below). ---- */
+         multi-file add row. Each card = thumb + name/actions (the per-object
+         settings live in the Setup detail, on the selected object). ---- */
       .wb-objgrid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
@@ -667,14 +743,12 @@
       .wb-iconbtn:hover {
         border-color: #2a9df4;
       }
-      /* the per-object ⚙ block — the same control set the old Setup page had
-         (flip / scale / ground / height), lazy-built inside its row. */
-      .wb-objcfg {
+      /* the per-object settings in the Setup detail (the restored Setup-page
+         controls — flip / scale / ground / height), under the object picker. */
+      .wb-perobj {
         display: flex;
         flex-direction: column;
-        gap: 0.4rem;
-        border-top: 1px solid #22303c;
-        padding-top: 0.45rem;
+        gap: 0.2rem;
       }
       .wb-section {
         margin: 0.15rem 0 0;
