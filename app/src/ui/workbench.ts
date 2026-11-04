@@ -147,7 +147,7 @@ export function makeWorkbench(
   backBtn.type = "button";
   backBtn.className = "reset-view wb-back";
   backBtn.textContent = "← Back to workbench";
-  backBtn.addEventListener("click", () => setView("overview"));
+  backBtn.addEventListener("click", () => navTo("overview"));
 
   const nameEl = document.createElement("span");
   nameEl.className = "wb-name";
@@ -916,6 +916,16 @@ export function makeWorkbench(
   }
 
   // ---- view routing ----
+  /** User navigation between the three views (an overview card or the Back
+   *  button): clears the transient status line ("added 1 object") first, so the
+   *  previous action's feedback doesn't linger on the view you land on. The
+   *  load/save/open messages are set from the header/archive (not here) and are
+   *  relative to their own render, so they're unaffected. */
+  function navTo(v: View): void {
+    status.textContent = "";
+    setView(v);
+  }
+
   function setView(v: View): void {
     view = v;
     for (const k of Object.keys(viewBodies) as View[])
@@ -963,7 +973,7 @@ export function makeWorkbench(
     flow.className = "wb-flow";
     flow.appendChild(
       cardBlock("1", "OBJECTS", `${n} object${n === 1 ? "" : "s"}`, "upload · rename · delete", () =>
-        setView("object")
+        navTo("object")
       , g.objects)
     );
     flow.appendChild(arrow());
@@ -971,7 +981,7 @@ export function makeWorkbench(
       ? `sweep ${c.sweep.startDeg}–${c.sweep.endDeg}° step ${c.sweep.stepDeg}°`
       : "sweep off";
     flow.appendChild(
-      cardBlock("2", "SETUP", sweepLine, "", () => setView("conditions"), g.setup)
+      cardBlock("2", "SETUP", sweepLine, "", () => navTo("conditions"), g.setup)
     );
     flow.appendChild(arrow());
     flow.appendChild(
@@ -980,7 +990,7 @@ export function makeWorkbench(
         "SOLVING",
         `${n * m} job${n * m === 1 ? "" : "s"}`, // the count only — no "n × m =" formula
         "model · run · convergence per object",
-        () => setView("solve"),
+        () => navTo("solve"),
         g.solving
       )
     );
