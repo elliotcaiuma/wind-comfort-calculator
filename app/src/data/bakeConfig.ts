@@ -9,16 +9,6 @@
 // mirroring the objectModel/objectStore split.
 import { foamToThree, threeToFoam, type BBox, type Vec3 } from "../viewer/geometry";
 
-/** Domain-size preset → the domain span as a multiple of the object's largest
- *  dimension, so the obstacle fills 1/f of the domain: small 1/2, medium 1/4,
- *  large 1/8 — standard CFD domain sizing. */
-export type DomainPreset = "small" | "medium" | "large";
-export const DOMAIN_FACTOR: Record<DomainPreset, number> = {
-  small: 2,
-  medium: 4,
-  large: 8,
-};
-
 /** The domain box as six clearances from the placed object's bounding-box faces
  *  (world metres — independent of the object's own `scale`). `nz` (the floor
  *  clearance below the object) is only meaningful when the solve has no ground
@@ -38,6 +28,41 @@ export interface DomainOffsets {
   /** −z: object bottom → domain floor (ground off only). */
   nz: number;
 }
+
+/** The per-object domain size as SIX independent multipliers, one per direction
+ *  — the user's "the domain extends N × the object's own size in this
+ *  direction" control. Each clearance (object face → domain face) is
+ *  `N × the object's dimension along that axis`: +x/−x off the width, +y/−y off
+ *  the depth, +z/−z off the height. Stored per object in
+ *  {@link BakeConfig.domainMult} — every object keeps its OWN six values, never
+ *  shared across a batch (replaces the old single shared `domainRatio`). */
+export interface DomainMultipliers {
+  /** +x clearance = px × width. */
+  px: number;
+  /** −x clearance = nx × width. */
+  nx: number;
+  /** +y clearance = py × depth. */
+  py: number;
+  /** −y clearance = ny × depth. */
+  ny: number;
+  /** +z clearance = pz × height. */
+  pz: number;
+  /** −z clearance = nz × height (ground off only). */
+  nz: number;
+}
+
+/** The default per-axis domain multiplier: a 3× clearance on every face, so the
+ *  domain spans 7× the object along each axis (1 + 2·3), per object and per
+ *  axis. (The old shared `domainRatio` was an 8× SPAN — a different number; the
+ *  default here is the 3× CLEARANCE, not an 8× span.) */
+export const DEFAULT_DOMAIN_MULT: DomainMultipliers = {
+  px: 3,
+  nx: 3,
+  py: 3,
+  ny: 3,
+  pz: 3,
+  nz: 3,
+};
 
 /** A discrete 90° flip: how many quarter-turns to apply about each FOAM axis
  *  (each 0..3; 1 = one 90° right-hand turn). Composed x→y→z. Identity = zero.
@@ -78,8 +103,17 @@ export interface BakeConfig {
   /** elevation of the object's bottom above the ground (metres), only when
    *  `ground`; 0 = seated on the ground. */
   floatHeight: number;
-  /** the domain box as six clearances from the placed object's faces. */
+  /** the domain box as six clearances from the placed object's faces. DERIVED —
+   *  the source of truth is {@link BakeConfig.domainMult} (the six per-axis
+   *  multipliers); the offsets are recomputed from them whenever the config is
+   *  committed (the Setup page) and again at solve time (data/batchConfig.ts
+   *  `bakeConfigForJob`). A freshly created config seeds this best-effort off
+   *  the max dim (see {@link defaultBakeConfig}) — it is NOT read for solving,
+   *  only re-derived. */
   domain: DomainOffsets;
+  /** the six per-axis domain multipliers (the user's control) — see
+   *  {@link DomainMultipliers}. Per object, never shared. */
+  domainMult: DomainMultipliers;
   /** freestream speed, m/s. */
   windSpeed: number;
   windAzimuth: number;
@@ -111,7 +145,14 @@ export function defaultBakeConfig(
     scale: 1,
     ground: true,
     floatHeight: 0,
-    domain: ratioOffsets(maxDimM, DOMAIN_FACTOR.medium), // the Medium preset = ×4
+    // `domain` is DERIVED from `domainMult`; this is a best-effort UNIFORM seed
+    // off the max dim (7 = the 3× clearance span, 1 + 2·3). It matches the real
+    // per-axis offsets only for a cubic object — for anything else it's
+    // re-derived from `domainMult` before the config is ever committed or
+    // solved (see the Workbench commit + `bakeConfigForJob`). Never read for
+    // solving.
+    domain: ratioOffsets(maxDimM, 7),
+    domainMult: { ...DEFAULT_DOMAIN_MULT },
     windSpeed: 10,
     windAzimuth: 0,
     windElevation: 0,
@@ -182,14 +223,13 @@ export function seatHeight(ground: boolean, floatHeight: number): number {
   return ground ? floatHeight : 0;
 }
 
-/** The six clearances a domain RATIO implies: the offset `(ratio − 1)/2 × maxDim`
- *  applied to the four horizontal + the top clearances (so the domain spans
- *  `ratio × maxDim` across the object — "the domain is N times the object's own
- *  size"), and `nz = 0` when grounded (the floor is the ground) or the same
- *  offset when free (a full box around a floating object — the domain then
- *  extends below z=0 by the −z clearance). The Workbench's shared `domainRatio`
- *  (a multiple of each object's own scaled size) drives this; a preset is just
- *  a named ratio (2/4/8). */
+/** The six clearances a UNIFORM domain RATIO implies: the offset
+ *  `(ratio − 1)/2 × maxDim` applied to the four horizontal + the top clearances
+ *  (so the domain spans `ratio × maxDim` across the object), `nz = 0` when
+ *  grounded (the floor is the ground) or the same offset when free. The legacy
+ *  S/M/L presets are just named ratios (2/4/8); this is now only the fallback
+ *  the `defaultBakeConfig` uses to seed `BakeConfig.domain` — the Workbench sizes
+ *  its domain per object and per axis via {@link multiplierOffsets}. */
 export function ratioOffsets(
   objectMaxDim: number,
   ratio: number,
@@ -197,6 +237,31 @@ export function ratioOffsets(
 ): DomainOffsets {
   const offset = ((ratio - 1) / 2) * objectMaxDim;
   return { px: offset, nx: offset, py: offset, ny: offset, pz: offset, nz: ground ? 0 : offset };
+}
+
+/** The six metre clearances a set of per-axis MULTIPLIERS implies, measured off
+ *  the PLACED object's OWN size: +x/−x = N × width, +y/−y = N × depth, +z/−z =
+ *  N × height. This is the per-object, per-axis replacement for `ratioOffsets`
+ *  (a single shared ratio off the max dim): each axis sizes off its OWN
+ *  dimension, and each of the six directions carries its own multiplier.
+ *  `nz` (the −z floor clearance) is `0` when grounded — the floor is the ground
+ *  ({@link domainBox} then floors at z=0) — or `nz × height` when free. */
+export function multiplierOffsets(
+  placed: BBox,
+  m: DomainMultipliers,
+  ground = true
+): DomainOffsets {
+  const w = placed.max[0]! - placed.min[0]!;
+  const d = placed.max[1]! - placed.min[1]!;
+  const h = placed.max[2]! - placed.min[2]!;
+  return {
+    px: m.px * w,
+    nx: m.nx * w,
+    py: m.py * d,
+    ny: m.ny * d,
+    pz: m.pz * h,
+    nz: ground ? 0 : m.nz * h,
+  };
 }
 
 // ---- the flip: 90° quarter-turns about the FOAM axes ----

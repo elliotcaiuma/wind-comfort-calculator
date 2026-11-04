@@ -12,9 +12,9 @@ import * as THREE from "three";
 import {
   bakeTransform,
   domainBox,
+  multiplierOffsets,
   objectMaxDim,
   placeFlipped,
-  ratioOffsets,
   scaleBox,
   seatHeight,
   transformForBake,
@@ -36,14 +36,14 @@ import { buildAxisGizmo, gizmoLocalPosition } from "../viewer/axisGizmo";
 import { arrowSpec } from "../viewer/windIndicator";
 
 /** What the preview needs to draw one object under a batch's shared conditions.
- *  `windSpeed`/`windAzimuth`/`windElevation`/`domainRatio` come from the
- *  workbench's `BatchConditions` (the shared set); `flip`/`scale`/`ground`/
- *  `floatHeight` come from the object's own saved `BakeConfig`. */
+ *  `windSpeed`/`windAzimuth`/`windElevation` come from the workbench's
+ *  `BatchConditions` (the shared set); the domain box is drawn from the object's
+ *  OWN saved `BakeConfig` (`domainMult` + flip/scale/ground/floatHeight) — the
+ *  domain is per-object, not a shared condition. */
 export interface PreviewConditions {
   windSpeed: number;
   windAzimuth: number;
   windElevation: number;
-  domainRatio: number;
 }
 
 export interface PreviewHandle {
@@ -56,8 +56,9 @@ export interface PreviewHandle {
   resume: () => void;
   pause: () => void;
   /** Update the shared conditions without re-parsing the PLY — rebuilds only
-   *  the domain box + wind arrow (the mesh + float/scale are untouched), so a
-   *  condition slider drag stays cheap. No-op until `load` has run once. */
+   *  the wind arrow (the domain box is per-object — `setConfig` owns it — so a
+   *  shared-condition change never touches it), keeping the drag cheap. No-op
+   *  until `load` has run once. */
   setConditions: (conditions: PreviewConditions) => void;
   /** Update the OBJECT's own config (flip / scale / ground / floatHeight)
    *  without re-parsing the PLY — rebuilds the mesh + domain box + arrow from
@@ -177,11 +178,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     handles.scene.add(objMesh);
   }
 
-  // The domain box: a wireframe box at the batch's shared domain RATIO (the box
-  // is N × the object's own scaled size), centred on the placed object in x/y,
-  // floored at z=0 when grounded. Remapped to three via foamToThree (the
-  // min/max are taken over both remapped corners — the remap flips the y-axis
-  // sign).
+  // The domain box: a wireframe box sized by the object's OWN six per-axis
+  // multipliers (`config.domainMult` — each face clears N × the object's
+  // dimension along that axis), centred on the placed object in x/y, floored at
+  // z=0 when grounded. Remapped to three via foamToThree (the min/max are taken
+  // over both remapped corners — the remap flips the y-axis sign).
   function rebuildDomainBox(): void {
     if (!st) return;
     if (domBox) {
@@ -189,8 +190,9 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       disposeLine(domBox);
       domBox = null;
     }
-    const offsets = ratioOffsets(scaledMaxDim(st), st.conditions.domainRatio, st.config.ground);
-    const dom = domainBox(placedBox(st), offsets, st.config.ground);
+    const placed = placedBox(st);
+    const offsets = multiplierOffsets(placed, st.config.domainMult, st.config.ground);
+    const dom = domainBox(placed, offsets, st.config.ground);
     const a = foamToThree(dom.min);
     const b = foamToThree(dom.max);
     const tmin = new THREE.Vector3(
@@ -244,7 +246,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     rebuildWindArrow();
   }
 
-  // Fit the OBJECT to the view (not the domain box): the domain's ratio
+  // Fit the OBJECT to the view (not the domain box): the domain's per-axis
   // clearances grow it to N× the object, so framing on it zooms way out. Frame
   // on the placed object bbox instead. Also scales the ground grid + clip planes
   // to the object's current size (the scale slider spans 0.001–1000×).
@@ -312,13 +314,12 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     setConditions: (conditions) => {
       if (!st) return;
       st.conditions = conditions;
-      rebuildDomainBox();
-      rebuildWindArrow();
+      rebuildWindArrow(); // the domain box is per-object (config.domainMult) — setConfig owns it
     },
     setConfig: (config) => {
       if (!st) return;
       st.config = config;
-      rebuildAll(); // mesh (flip/scale/float) + domain box (ground) + arrow
+      rebuildAll(); // mesh (flip/scale/float) + domain box (multipliers + ground) + arrow
     },
   };
 }

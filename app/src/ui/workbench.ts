@@ -5,10 +5,10 @@
 // clicking one opens its full-screen detail (← Back returns):
 //   objects  → upload (.ply, group-ply-name naming) + manage (rename / delete)
 //   setup    → 3D preview + the per-object settings on the selected object
-//              (flip / scale / ground + elevation — the restored Setup-page
-//              controls, on the object's own BakeConfig) + the shared batch
-//              conditions (domain RATIO — N × the object's own size — wind,
-//              sweep, mesh, solver)
+//              (flip / scale / ground + elevation + the six per-axis domain
+//              multipliers — each N × the object's own dimension along that
+//              axis, on the object's own BakeConfig) + the shared batch
+//              conditions (wind, sweep, mesh, solver)
 //   solving  → scaffold for now (a blank placeholder): model choice + the run
 //              + a convergence plot per object come in the next step
 // A workbench is ONE flat batch — a named .wcc project of `objectIds` (refs
@@ -38,10 +38,12 @@ import { makeLabelledRow, makeSegGroup } from "./row";
 import { makeNumberBox } from "./editableValue";
 import {
   type BakeConfig,
+  type DomainMultipliers,
   type MeshRefinement,
   type TurbulenceModel,
   coalesceBakeConfig,
   defaultBakeConfig,
+  multiplierOffsets,
   bakeTransform,
   placeFlipped,
   seatHeight,
@@ -294,12 +296,6 @@ export function makeWorkbench(
   const endRow = sliderRow("End", 1, 360, 1, "°", 0);
   endRow.row.title = "360 wraps to 0°";
   const stepRow = sliderRow("Step", 1, 180, 1, "°", 0);
-  // The SHARED domain size: N × the object's own (scaled) size — every object
-  // in the batch uses this one N (its six offsets are derived per job from its
-  // own size, data/batchConfig.ts). Replaces the Small/Medium/Large preset.
-  const domainRow = sliderRow("Domain", 1, 50, 0.5, "×", 1);
-  domainRow.row.title =
-    "shared domain size — N × the object's own size (every object uses this one N)";
   const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
   const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
     [
@@ -327,7 +323,6 @@ export function makeWorkbench(
   modelSlot.appendChild(modelSeg);
   const iterRow = sliderRow("Iterations", 100, 3000, 100, "", 0);
   panel.append(
-    domainRow.row,
     speedRow.row,
     thetaRow.row,
     phiRow.row,
@@ -382,7 +377,6 @@ export function makeWorkbench(
     r.slider.addEventListener("change", onCommit);
     r.box.input.addEventListener("change", onCommit);
   }
-  wireSlider(domainRow, (v) => mutateCond({ domainRatio: v }, false), true);
   wireSlider(speedRow, (v) => mutateCond({ windSpeed: v }, false), false);
   wireSlider(thetaRow, (v) => mutateCond({ windTheta: v }, false), true);
   wireSlider(phiRow, (v) => mutateCond({ basePhi: v }, false), true);
@@ -415,7 +409,6 @@ export function makeWorkbench(
       windSpeed: c.windSpeed,
       windAzimuth: anglesFor(c.sweep, c.basePhi)[0]!,
       windElevation: thetaDeg(c.windTheta),
-      domainRatio: c.domainRatio,
     };
   }
 
@@ -496,8 +489,6 @@ export function makeWorkbench(
     stepRow.box.set(c.sweep.stepDeg);
     iterRow.slider.value = String(c.iterations);
     iterRow.box.set(c.iterations);
-    domainRow.slider.value = String(c.domainRatio);
-    domainRow.box.set(c.domainRatio);
     refineBtns.forEach((b, v) => b.classList.toggle("active", v === c.meshRefinement));
     modelBtns.forEach((b, v) => b.classList.toggle("active", v === c.turbulenceModel));
     sweepTgl.classList.toggle("active", c.sweep.enabled);
@@ -743,6 +734,16 @@ export function makeWorkbench(
     const cfg: BakeConfig = coalesceBakeConfig(saved, defaultBakeConfig(o.id, maxDim, Date.now()));
 
     const commit = (): void => {
+      // Re-derive the stored `domain` from the per-axis multipliers so the
+      // saved record is never inconsistent with `domainMult` (the default seed
+      // is uniform off the max dim; the real offsets are per-axis). Nothing
+      // reads the stored `domain` for solving — `bakeConfigForJob` re-derives —
+      // but a persisted config should be self-consistent.
+      cfg.domain = multiplierOffsets(
+        placeFlipped(scaleBox(bbox, cfg.scale), cfg.flip, seatHeight(cfg.ground, cfg.floatHeight)),
+        cfg.domainMult,
+        cfg.ground
+      );
       cfg.updatedAt = Date.now();
       void bakeConfigStore.save(cfg).then(() => refresh());
     };
@@ -785,6 +786,60 @@ export function makeWorkbench(
     dimReadout.className = "wb-flipstate";
     perObjHost.appendChild(dimReadout);
 
+    // The scale / height / domain rows all share one shape: seed slider + box
+    // from the cfg, live-preview on drag, commit on release / box entry.
+    // (syncDims refreshes the object-size readout — a no-op for the domain
+    // multipliers, which don't change the object's own size.)
+    const wireCfgSlider = (
+      r: { slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } },
+      get: () => number,
+      set: (v: number) => void
+    ): void => {
+      r.slider.value = String(get());
+      r.box.set(get()); // a range input reports a stale value until touched — sync the box
+      r.slider.addEventListener("input", () => {
+        set(Number(r.slider.value));
+        r.box.set(get());
+        live();
+        syncDims();
+      });
+      r.slider.addEventListener("change", commit);
+      r.box.input.addEventListener("change", commit);
+    };
+
+    perObjHost.appendChild(section("Domain"));
+    // The six per-axis clearances, each N × the object's OWN dimension along
+    // that axis (+x/−x off the width, +y/−y off the depth, +z/−z off the
+    // height). Stored per object (each object keeps its own six values — never
+    // shared across the batch). Dragging live-redraws the domain box; release
+    // (or box entry) commits to bakeConfigStore. The −z (floor) clearance is
+    // the ground while grounded, so that slider is disabled then. Min 0.5× —
+    // a 0× clearance puts the domain face on the object face (un-meshable).
+    const domainSpec: Record<keyof DomainMultipliers, { label: string; dim: string }> = {
+      px: { label: "+x", dim: "width" },
+      py: { label: "+y", dim: "depth" },
+      pz: { label: "+z", dim: "height" },
+      nx: { label: "−x", dim: "width" },
+      ny: { label: "−y", dim: "depth" },
+      nz: { label: "−z", dim: "height" },
+    };
+    const domainAxes: (keyof DomainMultipliers)[] = ["px", "py", "pz", "nx", "ny", "nz"];
+    let nzSlider: HTMLInputElement | null = null;
+    let nzBox: HTMLInputElement | null = null;
+    for (const axis of domainAxes) {
+      const { label, dim } = domainSpec[axis]!;
+      const r = sliderRow(label, 0.5, 20, 0.5, "×", 1);
+      r.row.title = `${label} clearance = N × the object's ${dim}`;
+      perObjHost.appendChild(r.row);
+      if (axis === "nz") {
+        nzSlider = r.slider;
+        nzBox = r.box.input;
+      }
+      wireCfgSlider(r, () => cfg.domainMult[axis], (v) => {
+        cfg.domainMult = { ...cfg.domainMult, [axis]: v };
+      });
+    }
+
     perObjHost.appendChild(section("Ground & elevation"));
     const { row: groundRow, slot: groundSlot } = makeLabelledRow("Ground");
     const groundTgl = document.createElement("button");
@@ -823,27 +878,14 @@ export function makeWorkbench(
         height.slider.value = "0";
         height.box.set(0);
       }
+      // the −z (floor) domain clearance is the ground while grounded — disable
+      // it then (mirrors the Height rule, inverted: height needs a ground, the
+      // floor clearance doesn't).
+      if (nzSlider) nzSlider.disabled = cfg.ground;
+      if (nzBox) nzBox.disabled = cfg.ground;
       syncDims();
     }
 
-    // The scale + height rows share one shape: seed slider + box from the cfg,
-    // live-preview on drag, commit on release / box entry.
-    const wireCfgSlider = (
-      r: { slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } },
-      get: () => number,
-      set: (v: number) => void
-    ): void => {
-      r.slider.value = String(get());
-      r.box.set(get()); // a range input reports a stale value until touched — sync the box
-      r.slider.addEventListener("input", () => {
-        set(Number(r.slider.value));
-        r.box.set(get());
-        live();
-        syncDims();
-      });
-      r.slider.addEventListener("change", commit);
-      r.box.input.addEventListener("change", commit);
-    };
     wireCfgSlider(scale, () => cfg.scale, (v) => {
       cfg.scale = v;
     });

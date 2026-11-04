@@ -13,6 +13,7 @@ import {
   sweepAngles,
   type SweepConfig,
 } from "../src/data/batchConfig";
+import { type BBox } from "../src/viewer/geometry";
 
 const on = (startDeg: number, endDeg: number, stepDeg: number): SweepConfig => ({
   enabled: true,
@@ -126,27 +127,36 @@ describe("batchJobs", () => {
 describe("bakeConfigForJob", () => {
   it("builds the full BakeConfig the solve POST sends: shared conditions + the object's bake fields + the job's φ", () => {
     const spec = { objectId: "a", objectName: "tower-1", phiDeg: 45 };
+    // raw PLY bbox 10 wide × 6 deep × 20 tall, scaled 2× → placed 20×12×40
+    // (identity flip, seated at floatHeight 2, centred in x/y).
+    const rawBbox: BBox = { min: [0, 0, 0], max: [10, 6, 20] };
     const cfg = bakeConfigForJob(
       spec,
-      { flip: { x: 0, y: 1, z: 0 }, scale: 0.5, ground: true, floatHeight: 2 },
+      {
+        flip: { x: 0, y: 0, z: 0 },
+        scale: 2,
+        ground: true,
+        floatHeight: 2,
+        domainMult: { px: 1, nx: 2, py: 3, ny: 4, pz: 5, nz: 6 },
+      },
       {
         windSpeed: 12,
         windTheta: 90, // horizontal
         basePhi: 0,
         sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-        domainRatio: 8,
         meshRefinement: "fine",
         boundaryLayer: true,
         turbulenceModel: "kOmegaSST",
         iterations: 800,
       },
-      30 // raw PLY max dim (m)
+      rawBbox
     );
     expect(cfg.objectId).toBe("a");
-    expect(cfg.flip).toEqual({ x: 0, y: 1, z: 0 });
-    expect(cfg.scale).toBe(0.5);
+    expect(cfg.flip).toEqual({ x: 0, y: 0, z: 0 });
+    expect(cfg.scale).toBe(2);
     expect(cfg.ground).toBe(true);
     expect(cfg.floatHeight).toBe(2);
+    expect(cfg.domainMult).toEqual({ px: 1, nx: 2, py: 3, ny: 4, pz: 5, nz: 6 });
     expect(cfg.windSpeed).toBe(12);
     expect(cfg.windAzimuth).toBe(45); // the JOB's swept φ, not the base φ
     expect(cfg.windElevation).toBe(0); // θ 90° (polar from up) → elevation 0
@@ -154,37 +164,41 @@ describe("bakeConfigForJob", () => {
     expect(cfg.boundaryLayer).toBe(true);
     expect(cfg.turbulenceModel).toBe("kOmegaSST");
     expect(cfg.iterations).toBe(800);
-    // domain: ratio 8× off the SCALED max dim (30 × 0.5 = 15),
-    // offset (8−1)/2 × 15 = 52.5; grounded → nz 0.
-    expect(cfg.domain.px).toBe(52.5);
-    expect(cfg.domain.pz).toBe(52.5);
-    expect(cfg.domain.nz).toBe(0);
+    // domain: per-axis multipliers off the PLACED size (20×12×40) — +x = 1×20,
+    // −x = 2×20, +y = 3×12, −y = 4×12, +z = 5×40; grounded → nz 0.
+    expect(cfg.domain).toEqual({ px: 20, nx: 40, py: 36, ny: 48, pz: 200, nz: 0 });
   });
 
-  it("free-air derives a full box (nz = the offset) and drops floatHeight", () => {
+  it("free-air derives a full box (nz = the −z multiplier × height) and drops floatHeight", () => {
     const spec = { objectId: "b", objectName: "tower-2", phiDeg: 0 };
+    const rawBbox: BBox = { min: [0, 0, 0], max: [10, 6, 20] };
     const cfg = bakeConfigForJob(
       spec,
-      { flip: { x: 0, y: 0, z: 0 }, scale: 1, ground: false, floatHeight: 7 },
+      {
+        flip: { x: 0, y: 0, z: 0 },
+        scale: 1,
+        ground: false,
+        floatHeight: 7,
+        domainMult: { px: 2, nx: 2, py: 2, ny: 2, pz: 2, nz: 3 },
+      },
       {
         windSpeed: 10,
         windTheta: 60,
         basePhi: 0,
         sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-        domainRatio: 4,
         meshRefinement: "medium",
         boundaryLayer: true,
         turbulenceModel: "kOmegaSST",
         iterations: 500,
       },
-      10
+      rawBbox
     );
     expect(cfg.ground).toBe(false);
     expect(cfg.floatHeight).toBe(0); // "no ground → no elevation"
     expect(cfg.windElevation).toBe(30); // θ 60 → 90−60
-    // ratio 4× off 10 → offset 15; free-air → nz = 15 too.
-    expect(cfg.domain.nx).toBe(15);
-    expect(cfg.domain.nz).toBe(15);
+    // placed 10×6×20 (scale 1, identity); free-air → the floor clears nz×height
+    // (3×20 = 60) too.
+    expect(cfg.domain).toEqual({ px: 20, nx: 20, py: 12, ny: 12, pz: 40, nz: 60 });
   });
 });
 

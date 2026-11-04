@@ -45,7 +45,7 @@
 24. **S** Shared conditions: **Speed** 1–30 m/s (def 10), **θ** 0–180° (def 90 = horizontal), **φ** 0–359° (def 0). ✅
 25. **S** **Sweep = range + step**: toggle + **Start** (def 0°) / **End** (def 315°; 360 ≡ 0, no duplicate) / **Step** (def 45°) — **the batch sweep is set up here**. Example: 0–315 step 45 → 8 angles. ✅
 26. **D** The sweep is over **φ only** — θ and speed stay fixed for the whole run. ✅
-27. **S (2026-11-03)** **Shared domain ratio**: the domain is sized as **a multiple of the object's own dimensions** ("how many times the object size"), and **every object in the batch shares that one ratio** — each object's domain is computed from its own (scaled) size × the shared ratio. (Supersedes the Small/Medium/Large preset as the user-facing control — §9.4.) ✅
+27. **S (2026-11-04, refines the 2026-11-03 shared ratio)** **Per-object domain — six independent multipliers**: the domain is sized **per object**, with **six independent controls, one per direction (+x −x +y −y +z −z)**; each clearance is **N × the object's own dimension along that axis** (+x/−x off the width, +y/−y off the depth, +z/−z off the height). **Each object keeps its OWN six values — never shared across the batch** (this supersedes the single shared "× N" ratio, which itself superseded the S/M/L preset). Range **0.5–20, step 0.5** (0.5 floor — a 0× clearance puts the domain face on the object face, un-meshable); defaults to 3× every face; the −z (floor) control is disabled while the object is grounded. ✅
 28. **D** **Live job count**: `n objects × m angles = J jobs` updates as you edit. ✅
 
 ## 6. Solving (panel 3) — model, run, per-object convergence
@@ -82,7 +82,7 @@
 1. **Groups** — flat batch (current) or named groups you browse between (your original ask)?
 2. **Name** — ~~free-editable (current) or follows the first group (original rule)?~~ **Resolved 2026-11-03:** free-editable — shown in the header, edited by double-click (§3.13).
 3. **Object delete** — from this workbench only (safe), or also from the global library (destructive)?
-4. **Domain ratio** — ~~one shared multiple: uniform "× N" or per axis? replace presets or alongside?~~ **Half answered 2026-11-03:** the uniform **"× N"** (1–50, step 0.5, def 8) is implemented and **replaces** the presets as the user-facing control (the presets survive internally as named ratios 2/4/8; legacy `.wcc` files with a `domainPreset` soft-migrate at load). **Still open:** do you ever want **per-axis** multiples (width / depth / height separately)?
+4. **Domain** — ~~one shared multiple: uniform "× N" or per axis? replace presets or alongside?~~ **Resolved 2026-11-04:** fully per-axis and **per-object** — six independent multipliers (+x/−x off width, +y/−y off depth, +z/−z off height), each N × the object's own dimension along that axis, stored per object (`BakeConfig.domainMult`, def 3×). This supersedes the shared "× N" ratio and the S/M/L presets; legacy files (with `domainRatio`/`domainPreset`) still load (lenient extra-field drop, no version bump) and each object gets the 3× defaults. ✅ (§5.27)
 5. **Solving panel contents** — "choosing model" = turbulence model only, or also refinement / boundary layer / iterations?
 6. **Sweep + per-object plots** — with a sweep, an object has one job per angle. Does its convergence view show **one plot per angle** (listed under the object), or only the base angle?
 7. **Per-object ground/height** — keep the ground toggle + float height per object (current), or drop it from the redesign?

@@ -6,14 +6,19 @@
 // the queue reducer is ui/workbenchQueue.ts (W4), the DOM is ui/workbench.ts.
 // No DOM, no IndexedDB, no three.js.
 import {
-  ratioOffsets,
+  multiplierOffsets,
+  placeFlipped,
+  scaleBox,
+  seatHeight,
   type BakeConfig,
+  type DomainMultipliers,
   type Flip,
   type MeshRefinement,
   type TurbulenceModel,
 } from "./bakeConfig";
 import { thetaDeg } from "./cases";
 import { cleanName, MAX_NAME_LEN } from "./objectModel";
+import { type BBox } from "../viewer/geometry";
 
 /** The shared angle sweep (Panel 2): off → the single base φ is used; on →
  *  step `stepDeg`° from `startDeg`° to `endDeg`° (inclusive). Angles are
@@ -27,18 +32,16 @@ export interface SweepConfig {
 
 /** The shared condition set one batch runs under (Panel 2's state). `windTheta`
  *  is the DISPLAY frame (polar from +z, UI-GUIDE §5); the data frame (elevation)
- *  is derived in {@link jobPayload} via the shared `thetaDeg` conversion.
- *  `domainRatio` is the SHARED domain size: the domain box is N times the
- *  object's own (scaled) size, and every object in the batch uses that one N —
- *  each object's six offsets are derived per job from its own scaled size
- *  ({@link ratioOffsets}). Replaces the Small/Medium/Large preset as the
- *  user-facing control (a preset is just a named ratio: 2/4/8). */
+ *  is derived in {@link jobPayload} via the shared `thetaDeg` conversion. The
+ *  domain is NOT shared: each object carries its own six per-axis multipliers
+ *  on its `BakeConfig` (`domainMult`, data/bakeConfig.ts), derived per job in
+ *  {@link bakeConfigForJob} — so the conditions hold only wind / sweep / mesh /
+ *  solver. */
 export interface BatchConditions {
   windSpeed: number; // m/s
   windTheta: number; // polar from +z, degrees (90 = horizontal)
   basePhi: number; // azimuth used when the sweep is off, degrees
   sweep: SweepConfig;
-  domainRatio: number; // N — the domain box is N × the object's own size
   meshRefinement: MeshRefinement;
   boundaryLayer: boolean;
   turbulenceModel: TurbulenceModel;
@@ -126,37 +129,48 @@ export function batchJobs(
   return out;
 }
 
-/** The per-object bake fields a job carries (the rest of a `BakeConfig`; the
- *  domain offsets are derived per job from the shared preset, not stored here). */
+/** The per-object bake fields a job carries (the rest of a `BakeConfig`). The
+ *  domain OFFSETS are derived per job from the object's own `domainMult` (six
+ *  per-axis multipliers) against its placed size — the multipliers are stored
+ *  per object, not shared. */
 export interface ObjectBakeFields {
   flip: Flip;
   scale: number;
   ground: boolean;
   floatHeight: number;
+  domainMult: DomainMultipliers;
 }
 
 /** Build the full `BakeConfig` the solve POST sends for one job — the server's
  *  `POST /api/jobs` takes `{ ply, config }` where `config` is a complete
  *  `BakeConfig` (the same shape the single-object Setup flow sends). It folds
- *  the object's own bake fields (flip / scale / ground / floatHeight) together
- *  with the batch's shared conditions (speed / θ→elevation / domain ratio /
- *  mesh / solver) and the JOB's swept azimuth, deriving the six domain offsets
- *  from the shared ratio against the object's raw max dimension (`rawMaxDim` —
- *  the un-scaled PLY bbox max dim, multiplied by `scale` inside so the ratio
- *  sizes off the real metre size). `updatedAt` is 0 — the server ignores it. */
+ *  the object's own bake fields (flip / scale / ground / floatHeight /
+ *  domainMult) together with the batch's shared conditions (speed /
+ *  θ→elevation / mesh / solver) and the JOB's swept azimuth. The six domain
+ *  offsets are derived per job from the object's OWN per-axis multipliers
+ *  (`bake.domainMult`) against its PLACED size — `rawBbox` is the un-scaled PLY
+ *  bbox; it's scaled, flipped and re-seated exactly as the preview places it,
+ *  then `multiplierOffsets` sizes each face off that axis's real metre size.
+ *  `updatedAt` is 0 — the server ignores it. */
 export function bakeConfigForJob(
   spec: JobSpec,
   bake: ObjectBakeFields,
   c: BatchConditions,
-  rawMaxDim: number
+  rawBbox: BBox
 ): BakeConfig {
+  const placed = placeFlipped(
+    scaleBox(rawBbox, bake.scale),
+    bake.flip,
+    seatHeight(bake.ground, bake.floatHeight)
+  );
   return {
     objectId: spec.objectId,
     flip: { ...bake.flip },
     scale: bake.scale,
     ground: bake.ground,
     floatHeight: bake.ground ? bake.floatHeight : 0,
-    domain: ratioOffsets(rawMaxDim * bake.scale, c.domainRatio, bake.ground),
+    domain: multiplierOffsets(placed, bake.domainMult, bake.ground),
+    domainMult: { ...bake.domainMult },
     windSpeed: c.windSpeed,
     windAzimuth: spec.phiDeg,
     windElevation: thetaDeg(c.windTheta),

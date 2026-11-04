@@ -8,12 +8,13 @@
 import { describe, expect, it } from "vitest";
 import {
   IDENTITY_FLIP,
-  DOMAIN_FACTOR,
+  DEFAULT_DOMAIN_MULT,
   applyFlip,
   bakeTransform,
   coalesceBakeConfig,
   defaultBakeConfig,
   domainBox,
+  multiplierOffsets,
   objectMaxDim,
   placeFlipped,
   ratioOffsets,
@@ -22,6 +23,7 @@ import {
   transformThreeVertices,
   unsupportedSolveReason,
   type BakeConfig,
+  type DomainMultipliers,
   type DomainOffsets,
   type Flip,
 } from "../src/data/bakeConfig";
@@ -85,6 +87,22 @@ describe("objectMaxDim / scaleBox / ratio offsets", () => {
       px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 3,
     });
   });
+  it("multiplierOffsets sizes each face off its OWN axis's placed dimension", () => {
+    // placed 10 wide × 4 deep × 6 tall; +x/−x off the width, +y/−y off the depth,
+    // +z/−z off the height — each direction carries its own multiplier.
+    const placed = box([0, 0, 0], [10, 4, 6]);
+    const m: DomainMultipliers = { px: 3, nx: 2, py: 1, ny: 1, pz: 0.5, nz: 4 };
+    expect(multiplierOffsets(placed, m)).toEqual({
+      px: 30, nx: 20, py: 4, ny: 4, pz: 3, nz: 0,
+    });
+  });
+  it("multiplierOffsets free air (ground=false) gives the floor nz × height", () => {
+    const placed = box([0, 0, 0], [10, 4, 6]);
+    const m: DomainMultipliers = { px: 1, nx: 1, py: 1, ny: 1, pz: 1, nz: 2 };
+    expect(multiplierOffsets(placed, m, false)).toEqual({
+      px: 10, nx: 10, py: 4, ny: 4, pz: 6, nz: 12,
+    });
+  });
 });
 
 describe("defaultBakeConfig", () => {
@@ -95,7 +113,10 @@ describe("defaultBakeConfig", () => {
     expect(c.scale).toBe(1);
     expect(c.ground).toBe(true);
     expect(c.floatHeight).toBe(0);
-    expect(c.domain).toEqual(ratioOffsets(4, DOMAIN_FACTOR.medium)); // offset 6 = (4−1)/2·4
+    // domain is derived from domainMult at solve time; the default is the
+    // DEFAULT_DOMAIN_MULT (3× every face = a 7× span off the max dim).
+    expect(c.domainMult).toEqual(DEFAULT_DOMAIN_MULT);
+    expect(c.domain).toEqual(ratioOffsets(4, 7)); // offset 12 = (7−1)/2·4 = 3× the max dim
     expect(c.windSpeed).toBe(10);
     expect(c.windAzimuth).toBe(0);
     expect(c.windElevation).toBe(0);
@@ -140,6 +161,7 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.ground).toBe(true);
     expect(c.floatHeight).toBe(0);
     expect(c.domain).toEqual(defaults.domain);
+    expect(c.domainMult).toEqual(DEFAULT_DOMAIN_MULT); // a pre-mult record falls back to 3×
     expect(c.meshRefinement).toBe("medium");
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");

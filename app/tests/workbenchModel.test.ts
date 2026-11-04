@@ -29,7 +29,6 @@ describe("defaultConditions", () => {
       windTheta: 90,
       basePhi: 0,
       sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-      domainRatio: 8,
       meshRefinement: "medium",
       boundaryLayer: true,
       turbulenceModel: "kOmegaSST",
@@ -239,32 +238,19 @@ describe("validateProject — the honest load guard", () => {
     j.conditions.sweep.enabled = "on";
     expect(validateProject(j)).toBeNull();
   });
-  it("rejects: domainRatio out of the 1–50 control range (no legacy preset to fall back to)", () => {
+  it("ignores a legacy shared domain field (domainRatio / domainPreset) — files still load", () => {
+    // The domain is now per-object (each object's BakeConfig.domainMult), so the
+    // old shared conditions.domainRatio (and the older domainPreset) are unknown
+    // extra fields: a file saved before the change loads fine and the field is
+    // dropped from the validated project (no version bump).
     const j = JSON.parse(good());
-    j.conditions.domainRatio = 999;
-    expect(validateProject(j)).toBeNull();
+    j.conditions.domainRatio = 8;
+    const ok = validateProject(j);
+    expect(ok).not.toBeNull();
+    expect("domainRatio" in ok!.conditions).toBe(false);
     const j2 = JSON.parse(good());
-    delete j2.conditions.domainRatio;
-    delete j2.conditions.domainPreset;
-    expect(validateProject(j2)).toBeNull();
-  });
-  it("migrates a legacy v2 file (domainPreset) to domainRatio = the preset factor", () => {
-    // existing workbenches / .wcc files saved before the domain RATIO replaced
-    // the preset keep loading — small/medium/large → 2/4/8.
-    const j = JSON.parse(good());
-    delete j.conditions.domainRatio;
-    j.conditions.domainPreset = "medium";
-    expect(validateProject(j)?.conditions.domainRatio).toBe(4);
-    const j2 = JSON.parse(good());
-    delete j2.conditions.domainRatio;
-    j2.conditions.domainPreset = "small";
-    expect(validateProject(j2)?.conditions.domainRatio).toBe(2);
-  });
-  it("a file with BOTH domainRatio and a legacy domainPreset keeps the ratio", () => {
-    const j = JSON.parse(good());
-    j.conditions.domainPreset = "small";
-    j.conditions.domainRatio = 5;
-    expect(validateProject(j)?.conditions.domainRatio).toBe(5);
+    j2.conditions.domainPreset = "medium";
+    expect(validateProject(j2)?.objectIds).toEqual(["o1"]);
   });
   it("rejects: sweep angles outside the §6 control ranges (0–359 / 1–360 / 1–180)", () => {
     const j = JSON.parse(good());

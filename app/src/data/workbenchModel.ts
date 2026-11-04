@@ -10,12 +10,7 @@
 // Pure (no DOM, no IndexedDB, no crypto) — node-tested; ids are supplied by
 // the caller (the scene uses crypto.randomUUID()) so the functions stay
 // deterministic.
-import {
-  DOMAIN_FACTOR,
-  type DomainPreset,
-  type MeshRefinement,
-  type TurbulenceModel,
-} from "./bakeConfig";
+import { type MeshRefinement, type TurbulenceModel } from "./bakeConfig";
 import { type BatchConditions, type SweepConfig } from "./batchConfig";
 
 /** The project — what a `.wcc` file stores. `name` is user-editable in the
@@ -40,7 +35,6 @@ export function defaultConditions(): BatchConditions {
     windTheta: 90,
     basePhi: 0,
     sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
-    domainRatio: 8, // the old "large" preset factor — the domain is 8× the object size
     meshRefinement: "medium",
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
@@ -160,7 +154,6 @@ export function cardGates(nObjects: number, setupDone: boolean): {
 
 // ---- .wcc JSON (the file body) ----
 
-const PRESETS: readonly string[] = ["small", "medium", "large"];
 const REFINEMENTS: readonly string[] = ["coarse", "medium", "fine"];
 const MODELS: readonly string[] = ["kOmegaSST", "kEpsilon"];
 
@@ -183,20 +176,12 @@ function isValidSweep(v: unknown): v is SweepConfig {
   );
 }
 
-/** The shared domain ratio a conditions object carries — the `domainRatio`
- *  number when present (in the 1–50 control range), else the LEGACY
- *  `domainPreset` migrated to its factor (small/medium/large → 2/4/8). `null`
- *  when neither is valid. Files saved before the ratio replaced the preset
- *  keep loading without a version bump (no migration of anything else is
- *  needed — the rest of the v2 schema is unchanged). */
-function conditionsDomainRatio(v: { domainRatio?: unknown; domainPreset?: unknown }): number | null {
-  if (typeof v.domainRatio === "number" && inRange(v.domainRatio, 1, 50)) return v.domainRatio;
-  if (inSet(v.domainPreset, PRESETS)) return DOMAIN_FACTOR[v.domainPreset as DomainPreset];
-  return null;
-}
-
 /** The §6 row table, as a load-time range guard: a value outside the control
- *  range is a corrupt/foreign file, not a preference to clamp. */
+ *  range is a corrupt/foreign file, not a preference to clamp. The domain is no
+ *  longer a shared conditions field (each object carries its own six per-axis
+ *  multipliers on its BakeConfig), so there's nothing to validate here — and
+ *  any legacy `domainRatio` / `domainPreset` a file carries is an unknown extra
+ *  field, ignored (files saved before the change keep loading). */
 function isValidConditions(v: unknown): v is BatchConditions {
   if (!isObj(v)) return false;
   return (
@@ -204,7 +189,6 @@ function isValidConditions(v: unknown): v is BatchConditions {
     inRange(v.windTheta as number, 0, 180) &&
     inRange(v.basePhi as number, 0, 359) &&
     isValidSweep(v.sweep) &&
-    conditionsDomainRatio(v) !== null &&
     inSet(v.meshRefinement, REFINEMENTS) &&
     typeof v.boundaryLayer === "boolean" &&
     inSet(v.turbulenceModel, MODELS) &&
@@ -238,9 +222,6 @@ export function validateProject(json: unknown): WorkbenchProject | null {
       windTheta: json.conditions.windTheta,
       basePhi: json.conditions.basePhi,
       sweep: { ...json.conditions.sweep },
-      // non-null — isValidConditions (above) already required it; a legacy
-      // domainPreset file is migrated to its factor here, at load.
-      domainRatio: conditionsDomainRatio(json.conditions)!,
       meshRefinement: json.conditions.meshRefinement as MeshRefinement,
       boundaryLayer: json.conditions.boundaryLayer,
       turbulenceModel: json.conditions.turbulenceModel as TurbulenceModel,
