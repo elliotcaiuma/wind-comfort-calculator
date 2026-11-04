@@ -65,6 +65,7 @@
       .coord-control select,
       #metrics select,
       .gallery-cardpanel select,
+      .wb-configpanel select,
       .point-input input,
       .display-val,
       .gallery-rename-input,
@@ -73,6 +74,14 @@
         color: #e6edf3;
         border: 1px solid #3d4f61;
         border-radius: 4px;
+      }
+      /* the SETUP object-switcher dropdown fills its label row (the one-of-N
+         picker for which object the per-object settings + preview target). */
+      .wb-configpanel select {
+        flex: 1;
+        min-width: 0;
+        padding: 0.2rem 0.4rem;
+        font-size: 0.8rem;
       }
       #controls select,
       .coord-control select {
@@ -836,6 +845,17 @@
       }
       .wb-configpanel .display-row {
         min-width: 0;
+      }
+      /* a sweep's Start/End/Step block — indented under its always-visible
+         "Sweep X" toggle row so the base value + its optional sweep read as
+         one group. Shown/hidden (display) by the toggle in workbench.ts. */
+      .wb-sweepsub {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        margin-left: 0.9rem;
+        padding-left: 0.5rem;
+        border-left: 1px solid #22303c;
       }
       .wb-configpanel .seg-btn:disabled,
       .wb-configpanel input:disabled {

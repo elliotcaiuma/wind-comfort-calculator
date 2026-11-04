@@ -21,6 +21,8 @@ import type { SolveEvent } from "../src/solve/contract";
 const spec = (objectId: string, phiDeg: number): JobSpec => ({
   objectId,
   objectName: `obj-${objectId}`,
+  speed: 10,
+  thetaDeg: 90,
   phiDeg,
 });
 const S1 = spec("a", 0);

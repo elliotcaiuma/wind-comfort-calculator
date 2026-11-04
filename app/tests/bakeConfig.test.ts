@@ -288,6 +288,50 @@ describe("placeFlipped / bakeTransform with a float height", () => {
   });
 });
 
+describe("placeFlipped / bakeTransform in free air (ground off — centred on the origin)", () => {
+  it("seats the object's z-midpoint at the origin (no longer measured from z=0)", () => {
+    // a box 3 tall, ground off → z spans -1.5..1.5 (midpoint at 0), still x/y-centred
+    const placed = placeFlipped(box([-1, -1, 0], [1, 1, 3]), IDENTITY_FLIP, 0, false);
+    expect(placed.min).toEqual([-1, -1, -1.5]);
+    expect(placed.max).toEqual([1, 1, 1.5]);
+  });
+  it("floatHeight is ignored in free air (the object still centres on the origin)", () => {
+    // passing a non-zero floatHeight must not lift a free-air object off the origin
+    const placed = placeFlipped(box([-1, -1, 0], [1, 1, 3]), IDENTITY_FLIP, 7, false);
+    expect(placed.min[2]).toBeCloseTo(-1.5, 9);
+    expect(placed.max[2]).toBeCloseTo(1.5, 9);
+  });
+  it("keeps the object x/y-centred regardless of the original offset", () => {
+    // 2 tall, off-origin in x/y → z spans -1..1, x/y re-centred on the origin
+    const placed = placeFlipped(box([5, 7, 2], [6, 9, 4]), IDENTITY_FLIP, 0, false);
+    expect(placed.min[0]! + placed.max[0]!).toBeCloseTo(0, 9);
+    expect(placed.min[1]! + placed.max[1]!).toBeCloseTo(0, 9);
+    expect(placed.min[2]).toBeCloseTo(-1, 9);
+    expect(placed.max[2]).toBeCloseTo(1, 9);
+  });
+  it("bakeTransform's free-air offset centres the mesh at the origin (corners still map)", () => {
+    const bbox = box([3, -1, 2], [9, 4, 11]);
+    const f = { x: 1, y: 2, z: 1 };
+    const t = bakeTransform(bbox, f, 0, false);
+    const placed = placeFlipped(bbox, f, 0, false);
+    const min: Vec3 = [Infinity, Infinity, Infinity];
+    const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+    for (const x of [bbox.min[0]!, bbox.max[0]!])
+      for (const y of [bbox.min[1]!, bbox.max[1]!])
+        for (const z of [bbox.min[2]!, bbox.max[2]!]) {
+          const p = transformForBake([x, y, z], t);
+          for (let a = 0; a < 3; a++) {
+            if (p[a]! < min[a]!) min[a] = p[a]!;
+            if (p[a]! > max[a]!) max[a] = p[a]!;
+          }
+        }
+    expect(min).toEqual(placed.min);
+    expect(max).toEqual(placed.max);
+    // the placed bbox is z-centred on the origin
+    expect(placed.min[2]! + placed.max[2]!).toBeCloseTo(0, 9);
+  });
+});
+
 describe("domainBox (clearances around a placed object)", () => {
   const off: DomainOffsets = { px: 3, nx: 2, py: 4, ny: 1, pz: 5, nz: 2 };
   it("symmetric offsets expand every upper face by the same clearance", () => {

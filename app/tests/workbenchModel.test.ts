@@ -28,7 +28,9 @@ describe("defaultConditions", () => {
       windSpeed: 10,
       windTheta: 90,
       basePhi: 0,
-      sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
+      sweepSpeed: { enabled: false, start: 5, end: 15, step: 5 },
+      sweepTheta: { enabled: false, start: 45, end: 135, step: 45 },
+      sweepPhi: { enabled: false, start: 0, end: 315, step: 45 },
       meshRefinement: "medium",
       boundaryLayer: true,
       turbulenceModel: "kOmegaSST",
@@ -233,10 +235,25 @@ describe("validateProject — the honest load guard", () => {
     j3.conditions.iterations = 5;
     expect(validateProject(j3)).toBeNull();
   });
-  it("rejects: sweep flag not a boolean", () => {
+  it("rejects: a sweep's `enabled` not a boolean", () => {
     const j = JSON.parse(good());
-    j.conditions.sweep.enabled = "on";
+    j.conditions.sweepSpeed.enabled = "on";
     expect(validateProject(j)).toBeNull();
+  });
+  it("migrates a legacy single `sweep` (φ-only) onto sweepPhi; the other two default off", () => {
+    // A file saved before the 3-quantity split carries the old `conditions.sweep`
+    // (startDeg/endDeg/stepDeg). It must still load, mapped onto sweepPhi, with
+    // sweepSpeed + sweepTheta defaulting off (§6 sensible ranges).
+    const j = JSON.parse(good());
+    delete j.conditions.sweepSpeed;
+    delete j.conditions.sweepTheta;
+    delete j.conditions.sweepPhi;
+    j.conditions.sweep = { enabled: true, startDeg: 45, endDeg: 315, stepDeg: 45 };
+    const w = validateProject(j);
+    expect(w).not.toBeNull();
+    expect(w!.conditions.sweepPhi).toEqual({ enabled: true, start: 45, end: 315, step: 45 });
+    expect(w!.conditions.sweepSpeed).toEqual({ enabled: false, start: 5, end: 15, step: 5 });
+    expect(w!.conditions.sweepTheta).toEqual({ enabled: false, start: 45, end: 135, step: 45 });
   });
   it("ignores a legacy shared domain field (domainRatio / domainPreset) — files still load", () => {
     // The domain is now per-object (each object's BakeConfig.domainMult), so the
@@ -252,15 +269,25 @@ describe("validateProject — the honest load guard", () => {
     j2.conditions.domainPreset = "medium";
     expect(validateProject(j2)?.objectIds).toEqual(["o1"]);
   });
-  it("rejects: sweep angles outside the §6 control ranges (0–359 / 1–360 / 1–180)", () => {
+  it("rejects: sweep values outside the per-quantity control ranges", () => {
+    // φ start/end ∈ [0,360]
     const j = JSON.parse(good());
-    j.conditions.sweep.startDeg = 360;
+    j.conditions.sweepPhi.start = 400;
     expect(validateProject(j)).toBeNull();
+    // φ step ∈ [1,180]
     const j2 = JSON.parse(good());
-    j2.conditions.sweep.endDeg = 0;
+    j2.conditions.sweepPhi.step = 360;
     expect(validateProject(j2)).toBeNull();
+    // θ end ∈ [0,180]
     const j3 = JSON.parse(good());
-    j3.conditions.sweep.stepDeg = 360;
+    j3.conditions.sweepTheta.end = 181;
     expect(validateProject(j3)).toBeNull();
+    // speed start/end ∈ [1,30]
+    const j4 = JSON.parse(good());
+    j4.conditions.sweepSpeed.end = 31;
+    expect(validateProject(j4)).toBeNull();
+    const j5 = JSON.parse(good());
+    j5.conditions.sweepSpeed.start = 0;
+    expect(validateProject(j5)).toBeNull();
   });
 });

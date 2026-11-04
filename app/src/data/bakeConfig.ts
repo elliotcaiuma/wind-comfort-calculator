@@ -216,13 +216,6 @@ export function scaleVertices(positions: Float32Array, s: number): Float32Array 
   return out;
 }
 
-/** The elevation an object seats at for a bake: `floatHeight` when the solve has
- *  a ground plane, 0 when it doesn't ("no ground → no elevation"). Centralises
- *  the rule so the Setup preview and the Viewer's load agree. */
-export function seatHeight(ground: boolean, floatHeight: number): number {
-  return ground ? floatHeight : 0;
-}
-
 /** The six clearances a UNIFORM domain RATIO implies: the offset
  *  `(ratio − 1)/2 × maxDim` applied to the four horizontal + the top clearances
  *  (so the domain spans `ratio × maxDim` across the object), `nz = 0` when
@@ -302,11 +295,6 @@ function corners(bbox: BBox): Vec3[] {
   return out;
 }
 
-/** Re-orient the object by `flip` (rotating about its bbox centre) and re-seat
- *  it for a bake: grounded (min z → 0) and centred in x/y on the origin. Returns
- *  the placed (FOAM) bbox. This is the "flip the object so the chosen face is
- *  the ground" operation — the ground condition lands on the placed min z (= 0),
- *  which is what the auto-detected bounding box applies it at. */
 /** Rotate all 8 corners of `bbox` about its centre by `flip`; the not-yet
  *  re-seated corner bbox. Shared by `placeFlipped` and `bakeTransform` so the
  *  previewed mesh and the placed bbox can't drift apart. */
@@ -324,12 +312,31 @@ function orientedCorners(bbox: BBox, flip: Flip): { min: Vec3; max: Vec3 } {
   return { min, max };
 }
 
-export function placeFlipped(bbox: BBox, flip: Flip, floatHeight = 0): BBox {
+/** The z translation that seats an oriented bbox: **grounded** → its base (min z)
+ *  at `floatHeight`; **free-air** → its z-midpoint at the origin (z=0). Shared by
+ *  `placeFlipped` (the placed bbox) and `bakeTransform` (the mesh's re-seat) so
+ *  the two can't drift. */
+function reseatDz(min: Vec3, max: Vec3, floatHeight: number, ground: boolean): number {
+  return ground ? floatHeight - min[2]! : -(min[2]! + max[2]!) / 2;
+}
+
+/** Re-orient + place an object for a bake. Centred in x/y on the origin always;
+ *  the z placement depends on the ground:
+ *   - **grounded** → the object's min z is seated at `floatHeight`
+ *     (0 = on the ground plane, >0 floating above it).
+ *   - **free-air** (`ground` off) → the object's **z-midpoint sits at the origin**
+ *     (z=0), so it's no longer measured from a ground plane; `floatHeight` is
+ *     ignored ("no ground → no elevation").
+ *  Returns the placed (FOAM) bbox. */
+export function placeFlipped(
+  bbox: BBox,
+  flip: Flip,
+  floatHeight = 0,
+  ground = true
+): BBox {
   const { min, max } = orientedCorners(bbox, flip);
-  // re-seat: centred in x/y on the origin, min z seated at `floatHeight`
-  // (0 = grounded, >0 = floating above the ground).
   const rc = center({ min, max });
-  const dz = floatHeight - min[2]!;
+  const dz = reseatDz(min, max, floatHeight, ground);
   return {
     min: [min[0]! - rc[0]!, min[1]! - rc[1]!, min[2]! + dz],
     max: [max[0]! - rc[0]!, max[1]! - rc[1]!, max[2]! + dz],
@@ -349,10 +356,18 @@ export interface FlipTransform {
   offset: Vec3;
 }
 
-export function bakeTransform(bbox: BBox, flip: Flip, floatHeight = 0): FlipTransform {
+export function bakeTransform(
+  bbox: BBox,
+  flip: Flip,
+  floatHeight = 0,
+  ground = true
+): FlipTransform {
   const { min, max } = orientedCorners(bbox, flip);
   const rc = center({ min, max });
-  const offset: Vec3 = [-rc[0]!, -rc[1]!, floatHeight - min[2]!];
+  // the same z re-seat as `placeFlipped` (via `reseatDz`), so the mesh +
+  // placed bbox can't drift.
+  const dz = reseatDz(min, max, floatHeight, ground);
+  const offset: Vec3 = [-rc[0]!, -rc[1]!, dz];
   return { center: center(bbox), flip, offset };
 }
 

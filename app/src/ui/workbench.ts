@@ -8,7 +8,10 @@
 //              (flip / scale / ground + elevation + the six per-axis domain
 //              multipliers — each N × the object's own dimension along that
 //              axis, on the object's own BakeConfig) + the shared batch
-//              conditions (wind, sweep, mesh, solver)
+//              conditions: a Mesh section (refinement + boundary layer) above
+//              a Solving section (the three wind quantities — speed / θ / φ —
+//              each with its own independent sweep, + the turbulence model +
+//              the iteration count). The object switcher is a <select>.
 //   solving  → scaffold for now (a blank placeholder): model choice + the run
 //              + a convergence plot per object come in the next step
 // A workbench is ONE flat batch — a named .wcc project of `objectIds` (refs
@@ -46,7 +49,6 @@ import {
   multiplierOffsets,
   bakeTransform,
   placeFlipped,
-  seatHeight,
   scaleBox,
   objectMaxDim,
   IDENTITY_FLIP,
@@ -76,10 +78,16 @@ import {
   type WorkbenchRecord,
 } from "../data/workbenchStore";
 import {
-  anglesFor,
+  comboCount,
   dropNames,
+  phiValues,
+  speedValues,
+  sweepOf,
+  thetaValues,
+  withSweep,
   type BatchConditions,
-  type SweepConfig,
+  type QuantitySweep,
+  type SweepKey,
 } from "../data/batchConfig";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
 import { renderObjectThumb } from "../viewer/thumb";
@@ -265,14 +273,14 @@ export function makeWorkbench(
   condBody.append(previewWrap, panel);
   const preview = makePreview(previewWrap);
 
-  // The object switcher is a segmented group (like Refinement / Model below) —
-  // the one-of-N choice that picks which object the per-object settings +
-  // preview target. The object set changes as objects are added / removed, so
-  // the segments are rebuilt in syncConditions (syncObjectSeg), not static.
+  // The object switcher is a `<select>` dropdown (the viewer's case/velocity
+  // picker, same shared skin) — the one-of-N choice that picks which object the
+  // per-object settings + preview target. The option set changes as objects are
+  // added / removed, so it's rebuilt in syncConditions (syncObjectSelect), not
+  // static.
   const objectRow = makeLabelledRow("Object");
-  const objectSeg = document.createElement("span");
-  objectSeg.className = "seg";
-  objectRow.slot.appendChild(objectSeg);
+  const objectSel = document.createElement("select");
+  objectRow.slot.appendChild(objectSel);
   panel.appendChild(objectRow.row);
 
   // the per-object settings (flip / scale / ground + elevation) — rebuilt for
@@ -282,20 +290,59 @@ export function makeWorkbench(
   perObjHost.className = "wb-perobj";
   panel.appendChild(perObjHost);
 
+  // The three wind quantities, each with a BASE value (used when its sweep is
+  // off) + an independent sweep (toggle + start + end + step). All live under
+  // the SOLVING section — the old separate Wind section is gone (the wind is
+  // merged into its sweep). Speed is m/s; θ (polar) and φ (azimuth) are degrees.
   const speedRow = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
+  speedRow.row.title = "wind speed — used when the speed sweep is off";
   const thetaRow = sliderRow("θ", 0, 180, 1, "°", 0);
-  thetaRow.row.title = "polar angle from straight up — 90° is horizontal";
+  thetaRow.row.title = "polar angle from straight up — 90° is horizontal (base, used when the θ sweep is off)";
   const phiRow = sliderRow("φ", 0, 359, 1, "°", 0);
-  const { row: sweepRow, slot: sweepSlot } = makeLabelledRow("Sweep");
-  const sweepTgl = document.createElement("button");
-  sweepTgl.type = "button";
-  sweepTgl.className = "tgl";
-  sweepTgl.textContent = "Sweep";
-  sweepSlot.appendChild(sweepTgl);
-  const startRow = sliderRow("Start", 0, 359, 1, "°", 0);
-  const endRow = sliderRow("End", 1, 360, 1, "°", 0);
-  endRow.row.title = "360 wraps to 0°";
-  const stepRow = sliderRow("Step", 1, 180, 1, "°", 0);
+  phiRow.row.title = "azimuth (base, used when the φ sweep is off)";
+  // One sweep sub-group: a toggle row (always visible) + a Start/End/Step block
+  // (`sub`) that shows only while the toggle is on. `range` tuples are [min,max,step].
+  interface SliderRow {
+    row: HTMLElement;
+    slider: HTMLInputElement;
+    box: { input: HTMLInputElement; set: (v: number) => void };
+  }
+  interface SweepGroup {
+    key: SweepKey;
+    toggle: HTMLButtonElement;
+    toggleRow: HTMLElement;
+    start: SliderRow;
+    end: SliderRow;
+    step: SliderRow;
+    sub: HTMLElement; // the Start/End/Step block — hidden while the sweep is off
+  }
+  const sweepGroup = (
+    key: SweepKey,
+    unit: string,
+    decimals: number,
+    start: [number, number, number],
+    end: [number, number, number],
+    step: [number, number, number]
+  ): SweepGroup => {
+    const label = key === "theta" ? "θ" : key === "phi" ? "φ" : "speed";
+    const { row: toggleRow, slot: tslot } = makeLabelledRow(`Sweep ${label}`);
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "tgl";
+    toggle.textContent = "Sweep";
+    tslot.appendChild(toggle);
+    const s = sliderRow("Start", start[0], start[1], start[2], unit, decimals);
+    const e = sliderRow("End", end[0], end[1], end[2], unit, decimals);
+    const st = sliderRow("Step", step[0], step[1], step[2], unit, decimals);
+    const sub = document.createElement("div");
+    sub.className = "wb-sweepsub";
+    sub.append(s.row, e.row, st.row);
+    return { key, toggle, toggleRow, start: s, end: e, step: st, sub };
+  };
+  const speedSweep = sweepGroup("speed", " m/s", 1, [1, 30, 0.5], [1, 30, 0.5], [0.5, 30, 0.5]);
+  const thetaSweep = sweepGroup("theta", "°", 0, [0, 180, 1], [0, 180, 1], [1, 180, 1]);
+  const phiSweep = sweepGroup("phi", "°", 0, [0, 360, 1], [0, 360, 1], [1, 180, 1]);
+  phiSweep.end.row.title = "360 wraps to 0° (full circle)";
   const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
   const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
     [
@@ -323,17 +370,29 @@ export function makeWorkbench(
   modelSlot.appendChild(modelSeg);
   const iterRow = sliderRow("Iterations", 100, 3000, 100, "", 0);
   // The shared batch conditions, grouped into collapsible sections (the
-  // viewer-tab <details> UI). Wind = the freestream; Solving = the swept
-  // angles + the turbulence model + the iteration count; Mesh = refinement +
-  // boundary layer. The object switcher + the per-object groups above stay
-  // always visible (the selector); only these + the per-object settings fold.
-  const windGroup = collapsible("Wind", "cond-wind");
-  windGroup.body.append(speedRow.row, thetaRow.row, phiRow.row);
-  const solvingGroup = collapsible("Solving", "cond-solving");
-  solvingGroup.body.append(sweepRow, startRow.row, endRow.row, stepRow.row, modelRow, iterRow.row);
+  // viewer-tab <details> UI). Mesh = refinement + boundary layer; Solving = the
+  // three base wind values + their independent sweeps + the turbulence model +
+  // the iteration count (the old separate Wind section is gone — its quantities
+  // are merged into their sweeps). Mesh sits ABOVE Solving. The object switcher
+  // + the per-object groups above stay always visible (the selector); only these
+  // + the per-object settings fold.
   const meshGroup = collapsible("Mesh", "cond-mesh");
   meshGroup.body.append(refineRow, blRow);
-  panel.append(windGroup.det, solvingGroup.det, meshGroup.det);
+  const solvingGroup = collapsible("Solving", "cond-solving");
+  solvingGroup.body.append(
+    speedRow.row,
+    speedSweep.toggleRow,
+    speedSweep.sub,
+    thetaRow.row,
+    thetaSweep.toggleRow,
+    thetaSweep.sub,
+    phiRow.row,
+    phiSweep.toggleRow,
+    phiSweep.sub,
+    modelRow,
+    iterRow.row
+  );
+  panel.append(meshGroup.det, solvingGroup.det);
 
   // ---- the shared-condition mutators (flat — no group) ----
   function mutateCond(patch: Partial<BatchConditions>, persistNow: boolean): void {
@@ -342,13 +401,14 @@ export function makeWorkbench(
     a.project = setConditions(a.project, { ...a.project.conditions, ...patch });
     if (persistNow) persistThenRender();
   }
-  function mutateSweep(patch: Partial<SweepConfig>, persistNow: boolean): void {
+  function mutateQuantitySweep(
+    key: SweepKey,
+    patch: Partial<QuantitySweep>,
+    persistNow: boolean
+  ): void {
     const a = active;
     if (!a) return;
-    a.project = setConditions(a.project, {
-      ...a.project.conditions,
-      sweep: { ...a.project.conditions.sweep, ...patch },
-    });
+    a.project = setConditions(a.project, withSweep(a.project.conditions, key, patch));
     syncSweepRows();
     if (persistNow) persistThenRender();
   }
@@ -362,7 +422,7 @@ export function makeWorkbench(
   }
 
   function wireSlider(
-    r: { row: HTMLElement; slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } },
+    r: SliderRow,
     write: (v: number) => void,
     livePreview: boolean
   ): void {
@@ -379,15 +439,25 @@ export function makeWorkbench(
   wireSlider(speedRow, (v) => mutateCond({ windSpeed: v }, false), false);
   wireSlider(thetaRow, (v) => mutateCond({ windTheta: v }, false), true);
   wireSlider(phiRow, (v) => mutateCond({ basePhi: v }, false), true);
-  wireSlider(startRow, (v) => mutateSweep({ startDeg: v }, false), true);
-  wireSlider(endRow, (v) => mutateSweep({ endDeg: v }, false), true);
-  wireSlider(stepRow, (v) => mutateSweep({ stepDeg: v }, false), true);
   wireSlider(iterRow, (v) => mutateCond({ iterations: v }, false), false);
-  sweepTgl.addEventListener("click", () => {
-    const a = active;
-    if (!a) return;
-    mutateSweep({ enabled: !a.project.conditions.sweep.enabled }, true);
-    previewConditionsLive();
+  for (const g of [speedSweep, thetaSweep, phiSweep]) {
+    g.toggle.addEventListener("click", () => {
+      const a = active;
+      if (!a) return;
+      const c = a.project.conditions;
+      const on = sweepOf(c, g.key).enabled;
+      mutateQuantitySweep(g.key, { enabled: !on }, true);
+      previewConditionsLive();
+    });
+    wireSlider(g.start, (v) => mutateQuantitySweep(g.key, { start: v }, false), true);
+    wireSlider(g.end, (v) => mutateQuantitySweep(g.key, { end: v }, false), true);
+    wireSlider(g.step, (v) => mutateQuantitySweep(g.key, { step: v }, false), true);
+  }
+  objectSel.addEventListener("change", () => {
+    selectedId = objectSel.value || null;
+    syncObjectSelect();
+    ensurePerObjectSection();
+    void refreshPreview();
   });
   blTgl.addEventListener("click", () => {
     const a = active;
@@ -395,19 +465,27 @@ export function makeWorkbench(
     mutateCond({ boundaryLayer: !a.project.conditions.boundaryLayer }, true);
   });
 
+  /** Show/hide each sweep's Start/End/Step block + toggle its on-state, from the
+   *  three independent `enabled` flags. */
   function syncSweepRows(): void {
-    const on = active?.project.conditions.sweep.enabled ?? false;
-    for (const r of [startRow.row, endRow.row, stepRow.row])
-      r.style.display = on ? "" : "none";
+    const c = active?.project.conditions;
+    const on: Record<SweepKey, boolean> = c
+      ? { speed: sweepOf(c, "speed").enabled, theta: sweepOf(c, "theta").enabled, phi: sweepOf(c, "phi").enabled }
+      : { speed: false, theta: false, phi: false };
+    for (const g of [speedSweep, thetaSweep, phiSweep]) {
+      g.sub.style.display = on[g.key] ? "" : "none";
+      g.toggle.classList.toggle("active", on[g.key]);
+    }
   }
 
   /** The preview's wind/direction/domain, folded from the shared conditions (the
-   *  preview shows the batch's FIRST angle — the base φ or the sweep's start). */
+   *  preview shows each quantity's FIRST combination — the base value when that
+   *  sweep is off, else the smallest of its swept values). */
   function previewConditions(c: BatchConditions): PreviewConditions {
     return {
-      windSpeed: c.windSpeed,
-      windAzimuth: anglesFor(c.sweep, c.basePhi)[0]!,
-      windElevation: thetaDeg(c.windTheta),
+      windSpeed: speedValues(c)[0]!,
+      windAzimuth: phiValues(c)[0]!,
+      windElevation: thetaDeg(thetaValues(c)[0]!),
     };
   }
 
@@ -433,43 +511,47 @@ export function makeWorkbench(
     await preview.load(id, config, previewConditions(requireActive().project.conditions));
   }
 
-  /** Rebuild the object switcher (the `.seg` in the Object row) from the
-   *  current batch — one segment per object, the selected one highlighted.
-   *  Clicking a segment re-points `selectedId` and refreshes the preview. */
-  function syncObjectSeg(): void {
-    objectSeg.replaceChildren();
+  /** Rebuild the object `<select>` from the current batch — one option per
+   *  object, the selected one marked. The change listener re-points `selectedId`
+   *  and refreshes the preview. */
+  function syncObjectSelect(): void {
+    objectSel.replaceChildren();
     const a = active;
     if (!a) return;
     const sel = previewSelectedId();
     for (const id of a.project.objectIds) {
       const o = objects.find((x) => x.id === id);
       if (!o) continue;
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "seg-btn" + (id === sel ? " active" : "");
-      b.textContent = o.name;
-      b.title = o.name;
-      b.addEventListener("click", () => {
-        selectedId = o.id;
-        syncObjectSeg();
-        ensurePerObjectSection();
-        void refreshPreview();
-      });
-      objectSeg.appendChild(b);
+      const opt = document.createElement("option");
+      opt.value = o.id;
+      opt.textContent = o.name;
+      if (id === sel) opt.selected = true;
+      objectSel.appendChild(opt);
     }
   }
+
+  const setSweepGroup = (g: SweepGroup, s: QuantitySweep): void => {
+    g.start.slider.value = String(s.start);
+    g.start.box.set(s.start);
+    g.end.slider.value = String(s.end);
+    g.end.box.set(s.end);
+    g.step.slider.value = String(s.step);
+    g.step.box.set(s.step);
+  };
 
   function syncConditions(): void {
     const a = active;
     const c = a?.project.conditions;
     if (!a || !c) {
-      objectSeg.replaceChildren();
+      objectSel.replaceChildren();
+      objectSel.disabled = true;
       panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
         el.disabled = true;
       });
       syncSweepRows();
       return;
     }
+    objectSel.disabled = false;
     panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
       el.disabled = false;
     });
@@ -480,21 +562,17 @@ export function makeWorkbench(
     thetaRow.box.set(c.windTheta);
     phiRow.slider.value = String(c.basePhi);
     phiRow.box.set(c.basePhi);
-    startRow.slider.value = String(c.sweep.startDeg);
-    startRow.box.set(c.sweep.startDeg);
-    endRow.slider.value = String(c.sweep.endDeg);
-    endRow.box.set(c.sweep.endDeg);
-    stepRow.slider.value = String(c.sweep.stepDeg);
-    stepRow.box.set(c.sweep.stepDeg);
+    setSweepGroup(speedSweep, c.sweepSpeed);
+    setSweepGroup(thetaSweep, c.sweepTheta);
+    setSweepGroup(phiSweep, c.sweepPhi);
     iterRow.slider.value = String(c.iterations);
     iterRow.box.set(c.iterations);
     refineBtns.forEach((b, v) => b.classList.toggle("active", v === c.meshRefinement));
     modelBtns.forEach((b, v) => b.classList.toggle("active", v === c.turbulenceModel));
-    sweepTgl.classList.toggle("active", c.sweep.enabled);
     blTgl.classList.toggle("active", c.boundaryLayer);
     syncSweepRows();
 
-    syncObjectSeg();
+    syncObjectSelect();
     ensurePerObjectSection();
     void refreshPreview();
   }
@@ -748,7 +826,7 @@ export function makeWorkbench(
       // reads the stored `domain` for solving — `bakeConfigForJob` re-derives —
       // but a persisted config should be self-consistent.
       cfg.domain = multiplierOffsets(
-        placeFlipped(scaleBox(bbox, cfg.scale), cfg.flip, seatHeight(cfg.ground, cfg.floatHeight)),
+        placeFlipped(scaleBox(bbox, cfg.scale), cfg.flip, cfg.floatHeight, cfg.ground),
         cfg.domainMult,
         cfg.ground
       );
@@ -873,7 +951,8 @@ export function makeWorkbench(
       const placed = placeFlipped(
         scaleBox(bbox, cfg.scale),
         cfg.flip,
-        seatHeight(cfg.ground, cfg.floatHeight)
+        cfg.floatHeight,
+        cfg.ground
       );
       const w = placed.max[0]! - placed.min[0]!;
       const d = placed.max[1]! - placed.min[1]!;
@@ -1036,7 +1115,7 @@ export function makeWorkbench(
     }
     const c = a.project.conditions;
     const n = a.project.objectIds.length;
-    const m = anglesFor(c.sweep, c.basePhi).length;
+    const m = comboCount(c); // the speed × θ × φ combinations (1 when nothing swept)
     newBtn.classList.toggle("wb-newpulse", a.record === null && n === 0);
     const g = cardGates(n, a.project.setupDone); // the walkthrough: objects → setup → solving
     const flow = document.createElement("div");
@@ -1047,9 +1126,14 @@ export function makeWorkbench(
       , g.objects)
     );
     flow.appendChild(arrow());
-    const sweepLine = c.sweep.enabled
-      ? `sweep ${c.sweep.startDeg}–${c.sweep.endDeg}° step ${c.sweep.stepDeg}°`
-      : "sweep off";
+    const onSweeps = [
+      c.sweepSpeed.enabled && "speed",
+      c.sweepTheta.enabled && "θ",
+      c.sweepPhi.enabled && "φ",
+    ]
+      .filter(Boolean)
+      .join(" + ");
+    const sweepLine = onSweeps ? `sweep: ${onSweeps}` : "sweep off";
     flow.appendChild(
       cardBlock("2", "SETUP", sweepLine, "", () => navTo("conditions"), g.setup)
     );
@@ -1436,7 +1520,7 @@ export function makeWorkbench(
     step: number,
     unit: string,
     decimals: number
-  ): { row: HTMLElement; slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } } {
+  ): SliderRow {
     const { row, slot } = makeLabelledRow(label);
     const slider = document.createElement("input");
     slider.type = "range";

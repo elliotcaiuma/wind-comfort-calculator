@@ -45,7 +45,6 @@ import {
   placeFlipped,
   scaleBox,
   scaleVertices,
-  seatHeight,
   transformThreeVertices,
   type BakeConfig,
 } from "./data/bakeConfig";
@@ -714,13 +713,14 @@ async function main(): Promise<void> {
     let placed: BBox = bbox;
     if (cfg) {
       const scaled = scaleBox(bbox, cfg.scale);
-      const seat = seatHeight(cfg.ground, cfg.floatHeight); // no ground → no elevation
-      const t = bakeTransform(scaled, cfg.flip, seat);
+      // free-air (ground off) centres the object on the origin; grounded seats
+      // it at floatHeight — `placeFlipped`/`bakeTransform` carry that rule.
+      const t = bakeTransform(scaled, cfg.flip, cfg.floatHeight, cfg.ground);
       const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
       const src = pos.array as Float32Array;
       pos.array.set(transformThreeVertices(scaleVertices(src, cfg.scale), t));
       pos.needsUpdate = true;
-      placed = placeFlipped(scaled, cfg.flip, seat);
+      placed = placeFlipped(scaled, cfg.flip, cfg.floatHeight, cfg.ground);
     }
     return { mesh, placed };
   }

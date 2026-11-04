@@ -16,7 +16,6 @@ import {
   objectMaxDim,
   placeFlipped,
   scaleBox,
-  seatHeight,
   transformForBake,
   type BakeConfig,
 } from "../data/bakeConfig";
@@ -137,7 +136,8 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     placeFlipped(
       scaleBox(s.bbox, s.config.scale),
       s.config.flip,
-      seatHeight(s.config.ground, s.config.floatHeight)
+      s.config.floatHeight,
+      s.config.ground
     );
 
   // Re-orient + re-seat the object mesh for the current flip: map every FOAM
@@ -155,7 +155,8 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     const t = bakeTransform(
       scaleBox(st.bbox, s),
       st.config.flip,
-      seatHeight(st.config.ground, st.config.floatHeight)
+      st.config.floatHeight,
+      st.config.ground
     );
     const n = st.foamSrc.length / 3;
     const pos = new Float32Array(n * 3);

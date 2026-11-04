@@ -11,7 +11,7 @@
 // the caller (the scene uses crypto.randomUUID()) so the functions stay
 // deterministic.
 import { type MeshRefinement, type TurbulenceModel } from "./bakeConfig";
-import { type BatchConditions, type SweepConfig } from "./batchConfig";
+import { type BatchConditions, type QuantitySweep } from "./batchConfig";
 
 /** The project — what a `.wcc` file stores. `name` is user-editable in the
  *  header (double-click → inline rename); a fresh workbench's name stays
@@ -28,13 +28,18 @@ export interface WorkbenchProject {
   setupDone: boolean;
 }
 
-/** The doc §6 defaults for a freshly created workbench. */
+/** The doc §6 defaults for a freshly created workbench. The three sweeps start
+ *  OFF; each carries a sensible range so toggling one on (without touching its
+ *  start/end/step) gives a reasonable sweep — speed 5–15 step 5, θ 45–135
+ *  step 45, φ the full circle 0–315 step 45. */
 export function defaultConditions(): BatchConditions {
   return {
     windSpeed: 10,
     windTheta: 90,
     basePhi: 0,
-    sweep: { enabled: false, startDeg: 0, endDeg: 315, stepDeg: 45 },
+    sweepSpeed: { enabled: false, start: 5, end: 15, step: 5 },
+    sweepTheta: { enabled: false, start: 45, end: 135, step: 45 },
+    sweepPhi: { enabled: false, start: 0, end: 315, step: 45 },
     meshRefinement: "medium",
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
@@ -166,34 +171,104 @@ const inRange = (v: number, lo: number, hi: number): boolean => v >= lo && v <= 
 const inSet = (v: unknown, set: readonly string[]): v is string =>
   typeof v === "string" && set.includes(v);
 
-function isValidSweep(v: unknown): v is SweepConfig {
-  return (
-    isObj(v) &&
-    typeof v.enabled === "boolean" &&
-    inRange(v.startDeg as number, 0, 359) &&
-    inRange(v.endDeg as number, 1, 360) &&
-    inRange(v.stepDeg as number, 1, 180)
-  );
+// Per-quantity sweep control ranges — the §6 row table as a load-time guard
+// (a value outside the control range is a corrupt/foreign file, not a
+// preference to clamp). `lo`/`hi` bound start & end; `stepLo`/`stepHi` the step.
+type SweepRange = { lo: number; hi: number; stepLo: number; stepHi: number };
+const SWEEP_RANGES: Record<"speed" | "theta" | "phi", SweepRange> = {
+  speed: { lo: 1, hi: 30, stepLo: 0.5, stepHi: 30 }, // m/s (the Speed slider)
+  theta: { lo: 0, hi: 180, stepLo: 1, stepHi: 180 }, // polar, degrees
+  phi: { lo: 0, hi: 360, stepLo: 1, stepHi: 180 }, // azimuth, degrees (360 wraps to 0)
+};
+
+/** Validate + rebuild one quantity sweep against its control range. */
+function validSweep(v: unknown, r: SweepRange): QuantitySweep | null {
+  if (
+    !isObj(v) ||
+    typeof v.enabled !== "boolean" ||
+    !inRange(v.start as number, r.lo, r.hi) ||
+    !inRange(v.end as number, r.lo, r.hi) ||
+    !inRange(v.step as number, r.stepLo, r.stepHi)
+  )
+    return null;
+  return { enabled: v.enabled, start: v.start as number, end: v.end as number, step: v.step as number };
 }
 
-/** The §6 row table, as a load-time range guard: a value outside the control
- *  range is a corrupt/foreign file, not a preference to clamp. The domain is no
- *  longer a shared conditions field (each object carries its own six per-axis
- *  multipliers on its BakeConfig), so there's nothing to validate here — and
- *  any legacy `domainRatio` / `domainPreset` a file carries is an unknown extra
- *  field, ignored (files saved before the change keep loading). */
-function isValidConditions(v: unknown): v is BatchConditions {
-  if (!isObj(v)) return false;
-  return (
-    inRange(v.windSpeed as number, 1, 30) &&
-    inRange(v.windTheta as number, 0, 180) &&
-    inRange(v.basePhi as number, 0, 359) &&
-    isValidSweep(v.sweep) &&
-    inSet(v.meshRefinement, REFINEMENTS) &&
-    typeof v.boundaryLayer === "boolean" &&
-    inSet(v.turbulenceModel, MODELS) &&
-    inRange(v.iterations as number, 100, 3000)
-  );
+/** The three quantity sweeps, with soft migration: a file carrying the new
+ *  `sweepSpeed` / `sweepTheta` / `sweepPhi` (all three) is validated strictly; a
+ *  file still carrying the OLD single `sweep` (the pre-change φ-only SweepConfig)
+ *  is mapped onto `sweepPhi` with the other two defaulting off — so a workbench
+ *  saved before the 3-quantity split keeps loading with its φ sweep intact (no
+ *  version bump, no data loss). Neither present → all default off. (A hand-edited
+ *  file carrying only SOME of the three new fields is treated as "none present" —
+ *  all default off — since the app always writes all three together.) */
+function parseSweeps(v: unknown): {
+  sweepSpeed: QuantitySweep;
+  sweepTheta: QuantitySweep;
+  sweepPhi: QuantitySweep;
+} | null {
+  if (!isObj(v)) return null;
+  const def = defaultConditions();
+  if (isObj(v.sweepSpeed) && isObj(v.sweepTheta) && isObj(v.sweepPhi)) {
+    const ss = validSweep(v.sweepSpeed, SWEEP_RANGES.speed);
+    const st = validSweep(v.sweepTheta, SWEEP_RANGES.theta);
+    const sp = validSweep(v.sweepPhi, SWEEP_RANGES.phi);
+    if (!ss || !st || !sp) return null;
+    return { sweepSpeed: ss, sweepTheta: st, sweepPhi: sp };
+  }
+  if (isObj(v.sweep)) {
+    const s = v.sweep;
+    if (
+      typeof s.enabled !== "boolean" ||
+      !inRange(s.startDeg as number, 0, 360) ||
+      !inRange(s.endDeg as number, 0, 360) ||
+      !inRange(s.stepDeg as number, 1, 180)
+    )
+      return null;
+    return {
+      sweepSpeed: def.sweepSpeed,
+      sweepTheta: def.sweepTheta,
+      sweepPhi: {
+        enabled: s.enabled,
+        start: s.startDeg as number,
+        end: s.endDeg as number,
+        step: s.stepDeg as number,
+      },
+    };
+  }
+  return { sweepSpeed: def.sweepSpeed, sweepTheta: def.sweepTheta, sweepPhi: def.sweepPhi };
+}
+
+/** Validate + rebuild the shared conditions block. Strict on known fields
+ *  (shape, enums, control ranges); the three sweeps go through {@link
+ *  parseSweeps} (new fields validated, legacy `sweep` migrated). The domain is
+ *  not a shared field (each object carries its own `domainMult`), so there's
+ *  nothing else to check — a legacy `domainRatio` / `domainPreset` a file
+ *  carries is an unknown extra, ignored (older files keep loading). */
+function parseConditions(v: unknown): BatchConditions | null {
+  if (!isObj(v)) return null;
+  if (
+    !inRange(v.windSpeed as number, 1, 30) ||
+    !inRange(v.windTheta as number, 0, 180) ||
+    !inRange(v.basePhi as number, 0, 359) ||
+    !inSet(v.meshRefinement, REFINEMENTS) ||
+    typeof v.boundaryLayer !== "boolean" ||
+    !inSet(v.turbulenceModel, MODELS) ||
+    !inRange(v.iterations as number, 100, 3000)
+  )
+    return null;
+  const sweeps = parseSweeps(v);
+  if (!sweeps) return null;
+  return {
+    windSpeed: v.windSpeed as number,
+    windTheta: v.windTheta as number,
+    basePhi: v.basePhi as number,
+    ...sweeps,
+    meshRefinement: v.meshRefinement as MeshRefinement,
+    boundaryLayer: v.boundaryLayer,
+    turbulenceModel: v.turbulenceModel as TurbulenceModel,
+    iterations: v.iterations as number,
+  };
 }
 
 /** Parse + validate a `.wcc` body (unknown object / from JSON.parse). Strict
@@ -208,25 +283,17 @@ export function validateProject(json: unknown): WorkbenchProject | null {
     json.version !== 2 ||
     !isStr(json.name) ||
     !Array.isArray(json.objectIds) ||
-    !json.objectIds.every(isStr) ||
-    !isValidConditions(json.conditions)
+    !json.objectIds.every(isStr)
   ) {
     return null;
   }
+  const conditions = parseConditions(json.conditions);
+  if (!conditions) return null;
   return {
     version: 2,
     name: json.name,
     objectIds: [...json.objectIds],
-    conditions: {
-      windSpeed: json.conditions.windSpeed,
-      windTheta: json.conditions.windTheta,
-      basePhi: json.conditions.basePhi,
-      sweep: { ...json.conditions.sweep },
-      meshRefinement: json.conditions.meshRefinement as MeshRefinement,
-      boundaryLayer: json.conditions.boundaryLayer,
-      turbulenceModel: json.conditions.turbulenceModel as TurbulenceModel,
-      iterations: json.conditions.iterations,
-    },
+    conditions,
     // lenient: a file saved before the walkthrough flag existed (or a hand-
     // edited one) loads with the step locked — one SETUP visit re-unlocks it.
     setupDone: typeof json.setupDone === "boolean" ? json.setupDone : false,
