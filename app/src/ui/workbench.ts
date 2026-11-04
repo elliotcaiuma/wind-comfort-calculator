@@ -263,14 +263,14 @@ export function makeWorkbench(
   condBody.append(previewWrap, panel);
   const preview = makePreview(previewWrap);
 
+  // The object switcher is a segmented group (like Refinement / Model below) —
+  // the one-of-N choice that picks which object the per-object settings +
+  // preview target. The object set changes as objects are added / removed, so
+  // the segments are rebuilt in syncConditions (syncObjectSeg), not static.
   const objectRow = makeLabelledRow("Object");
-  const objectSel = document.createElement("select");
-  objectRow.slot.appendChild(objectSel);
-  objectSel.addEventListener("change", () => {
-    selectedId = objectSel.value || null;
-    ensurePerObjectSection();
-    void refreshPreview();
-  });
+  const objectSeg = document.createElement("span");
+  objectSeg.className = "seg";
+  objectRow.slot.appendChild(objectSeg);
   panel.appendChild(objectRow.row);
 
   // the per-object settings (flip / scale / ground + elevation) — rebuilt for
@@ -441,11 +441,37 @@ export function makeWorkbench(
     await preview.load(id, config, previewConditions(requireActive().project.conditions));
   }
 
+  /** Rebuild the object switcher (the `.seg` in the Object row) from the
+   *  current batch — one segment per object, the selected one highlighted.
+   *  Clicking a segment re-points `selectedId` and refreshes the preview. */
+  function syncObjectSeg(): void {
+    objectSeg.replaceChildren();
+    const a = active;
+    if (!a) return;
+    const sel = previewSelectedId();
+    for (const id of a.project.objectIds) {
+      const o = objects.find((x) => x.id === id);
+      if (!o) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "seg-btn" + (id === sel ? " active" : "");
+      b.textContent = o.name;
+      b.title = o.name;
+      b.addEventListener("click", () => {
+        selectedId = o.id;
+        syncObjectSeg();
+        ensurePerObjectSection();
+        void refreshPreview();
+      });
+      objectSeg.appendChild(b);
+    }
+  }
+
   function syncConditions(): void {
     const a = active;
     const c = a?.project.conditions;
     if (!a || !c) {
-      objectSel.replaceChildren();
+      objectSeg.replaceChildren();
       panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
         el.disabled = true;
       });
@@ -478,17 +504,7 @@ export function makeWorkbench(
     blTgl.classList.toggle("active", c.boundaryLayer);
     syncSweepRows();
 
-    objectSel.replaceChildren();
-    for (const id of a.project.objectIds) {
-      const o = objects.find((x) => x.id === id);
-      if (!o) continue;
-      const opt = document.createElement("option");
-      opt.value = o.id;
-      opt.textContent = o.name;
-      objectSel.appendChild(opt);
-    }
-    const sel = previewSelectedId();
-    objectSel.value = sel ?? "";
+    syncObjectSeg();
     ensurePerObjectSection();
     void refreshPreview();
   }
