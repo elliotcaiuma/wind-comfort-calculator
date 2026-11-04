@@ -750,13 +750,17 @@
         flex-direction: column;
         gap: 0.2rem;
       }
-      .wb-section {
-        margin: 0.15rem 0 0;
-        font-size: 0.72rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        opacity: 0.65;
+      /* The Setup panel's collapsible groups — the viewer tab's
+         <details class="metrics-section"> + <summary> (the disclosure arrow),
+         so each logical section expands/collapses the same way. Each group's
+         body reuses the viewer's `.display-panel` in-flow layout (the indented
+         flex column under a summary that the Display panel's own controls sit
+         in), so the SETUP sections read as siblings of the viewer's. The
+         group's bottom margin is zeroed so it doesn't double up with the flex
+         column's gap. */
+      .wb-configpanel details.metrics-section,
+      .wb-perobj details.metrics-section {
+        margin-bottom: 0;
       }
       .wb-fliprow {
         display: flex;

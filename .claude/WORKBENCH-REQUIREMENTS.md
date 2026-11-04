@@ -71,6 +71,7 @@
    - once SETUP has been opened: card 3 goes green (the flag saves with the workbench — a reload doesn't re-lock it);
    - **removing ALL objects resets the walkthrough** — back to the original state (all red, 2 & 3 locked). ✅
 43. **S (2026-11-03)** Card summary lines stay minimal: card 2 shows only the **sweep state** (the wind "10 m/s …" line is removed), card 3 shows only the **job count** (no `0 × 1 =` formula). ✅
+44. **S (2026-11-04)** The SETUP detail's **object config + shared-conditions panel** is grouped into **collapsible sections with a disclosure arrow, the same `<details>` UI as the Viewer tab's metrics sections** (`metrics-section` + `<summary>`). Per-object: **Ground face (flip)**, **Scale**, **Domain**, **Ground & elevation**. Shared: **Wind**, **Solving** (model + iterations + sweep), **Mesh** (refinement + boundary layer). Sections start collapsed; a section's open/closed choice **carries across the object switcher** (the Viewer's `priorOpen` pattern — the last state per section id, not a per-object store). The object switcher itself stays always visible (it is the selector, not a group). ✅
 
 ## 8. Invariants & out of scope
 

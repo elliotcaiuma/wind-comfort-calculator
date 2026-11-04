@@ -322,19 +322,18 @@ export function makeWorkbench(
   );
   modelSlot.appendChild(modelSeg);
   const iterRow = sliderRow("Iterations", 100, 3000, 100, "", 0);
-  panel.append(
-    speedRow.row,
-    thetaRow.row,
-    phiRow.row,
-    sweepRow,
-    startRow.row,
-    endRow.row,
-    stepRow.row,
-    refineRow,
-    blRow,
-    modelRow,
-    iterRow.row
-  );
+  // The shared batch conditions, grouped into collapsible sections (the
+  // viewer-tab <details> UI). Wind = the freestream; Solving = the swept
+  // angles + the turbulence model + the iteration count; Mesh = refinement +
+  // boundary layer. The object switcher + the per-object groups above stay
+  // always visible (the selector); only these + the per-object settings fold.
+  const windGroup = collapsible("Wind", "cond-wind");
+  windGroup.body.append(speedRow.row, thetaRow.row, phiRow.row);
+  const solvingGroup = collapsible("Solving", "cond-solving");
+  solvingGroup.body.append(sweepRow, startRow.row, endRow.row, stepRow.row, modelRow, iterRow.row);
+  const meshGroup = collapsible("Mesh", "cond-mesh");
+  meshGroup.body.append(refineRow, blRow);
+  panel.append(windGroup.det, solvingGroup.det, meshGroup.det);
 
   // ---- the shared-condition mutators (flat — no group) ----
   function mutateCond(patch: Partial<BatchConditions>, persistNow: boolean): void {
@@ -730,6 +729,15 @@ export function makeWorkbench(
     disposeMesh(bm); // only the pure bbox outlives the parse
     const saved = await bakeConfigStore.get(o.id);
     if (sectionFor !== id) return; // a newer selection superseded this build
+    // Preserve the user's open/closed choice per section across an object
+    // switch — the per-object section is rebuilt from scratch on every
+    // selection, so without this an expanded section would snap back to its
+    // default (viewer parity — renderMetricsPanel's priorOpen).
+    const priorOpen = new Map<string, boolean>();
+    for (const d of perObjHost.querySelectorAll<HTMLDetailsElement>("details.metrics-section")) {
+      const did = d.dataset.id;
+      if (did) priorOpen.set(did, d.open);
+    }
     perObjHost.replaceChildren();
     const cfg: BakeConfig = coalesceBakeConfig(saved, defaultBakeConfig(o.id, maxDim, Date.now()));
 
@@ -751,7 +759,8 @@ export function makeWorkbench(
       preview.setConfig(cfg);
     };
 
-    perObjHost.appendChild(section("Ground face (flip)"));
+    const flipGroup = collapsible("Ground face (flip)", "perobj-flip", priorOpen);
+    perObjHost.appendChild(flipGroup.det);
     const flipRow = document.createElement("div");
     flipRow.className = "wb-fliprow";
     (["x", "y", "z"] as const).forEach((axis) => {
@@ -775,16 +784,17 @@ export function makeWorkbench(
     const flipState = document.createElement("span");
     flipState.className = "wb-flipstate";
     flipRow.appendChild(flipState);
-    perObjHost.appendChild(flipRow);
+    flipGroup.body.appendChild(flipRow);
 
-    perObjHost.appendChild(section("Scale"));
+    const scaleGroup = collapsible("Scale", "perobj-scale", priorOpen);
+    perObjHost.appendChild(scaleGroup.det);
     const scale = sliderRow("Scale", 0.001, 1000, 0.001, " ×", 3);
-    perObjHost.appendChild(scale.row);
+    scaleGroup.body.appendChild(scale.row);
     const fmtM = (v: number): string =>
       v >= 100 ? `${Math.round(v)}` : v >= 10 ? `${v.toFixed(1)}` : `${v.toFixed(2)}`;
     const dimReadout = document.createElement("div");
     dimReadout.className = "wb-flipstate";
-    perObjHost.appendChild(dimReadout);
+    scaleGroup.body.appendChild(dimReadout);
 
     // The scale / height / domain rows all share one shape: seed slider + box
     // from the cfg, live-preview on drag, commit on release / box entry.
@@ -807,7 +817,8 @@ export function makeWorkbench(
       r.box.input.addEventListener("change", commit);
     };
 
-    perObjHost.appendChild(section("Domain"));
+    const domainGroup = collapsible("Domain", "perobj-domain", priorOpen);
+    perObjHost.appendChild(domainGroup.det);
     // The six per-axis clearances, each N × the object's OWN dimension along
     // that axis (+x/−x off the width, +y/−y off the depth, +z/−z off the
     // height). Stored per object (each object keeps its own six values — never
@@ -830,7 +841,7 @@ export function makeWorkbench(
       const { label, dim } = domainSpec[axis]!;
       const r = sliderRow(label, 0.5, 20, 0.5, "×", 1);
       r.row.title = `${label} clearance = N × the object's ${dim}`;
-      perObjHost.appendChild(r.row);
+      domainGroup.body.appendChild(r.row);
       if (axis === "nz") {
         nzSlider = r.slider;
         nzBox = r.box.input;
@@ -840,16 +851,17 @@ export function makeWorkbench(
       });
     }
 
-    perObjHost.appendChild(section("Ground & elevation"));
+    const groundGroup = collapsible("Ground & elevation", "perobj-ground", priorOpen);
+    perObjHost.appendChild(groundGroup.det);
     const { row: groundRow, slot: groundSlot } = makeLabelledRow("Ground");
     const groundTgl = document.createElement("button");
     groundTgl.type = "button";
     groundTgl.className = "tgl";
     groundTgl.textContent = "Ground";
     groundSlot.appendChild(groundTgl);
-    perObjHost.appendChild(groundRow);
+    groundGroup.body.appendChild(groundRow);
     const height = sliderRow("Height", 0, maxDim * 10, maxDim / 10 || 1, " m", 2);
-    perObjHost.appendChild(height.row);
+    groundGroup.body.appendChild(height.row);
 
     function syncFlip(): void {
       const f = cfg.flip;
@@ -1380,11 +1392,27 @@ export function makeWorkbench(
     p.textContent = msg;
     return p;
   }
-  function section(label: string): HTMLElement {
-    const h = document.createElement("h3");
-    h.className = "wb-section";
-    h.textContent = label;
-    return h;
+  // A collapsible group — the viewer tab's `<details class="metrics-section">`
+  // + `<summary>` (the disclosure arrow the user clicks to expand/collapse),
+  // reused here so the SETUP panel's logical sections behave identically.
+  // `body` holds the group's controls. `priorOpen` (per-object rebuilds)
+  // restores the user's open/closed choice; otherwise the group starts
+  // collapsed (viewer parity — every section opens on demand).
+  function collapsible(
+    title: string,
+    id: string,
+    priorOpen?: Map<string, boolean>
+  ): { det: HTMLDetailsElement; body: HTMLElement } {
+    const det = document.createElement("details");
+    det.className = "metrics-section";
+    det.dataset.id = id;
+    det.open = priorOpen?.get(id) ?? false;
+    const sum = document.createElement("summary");
+    sum.textContent = title;
+    const body = document.createElement("div");
+    body.className = "display-panel"; // the viewer-tab's metrics-section body layout
+    det.append(sum, body);
+    return { det, body };
   }
   function actionBtn(label: string): HTMLButtonElement {
     const b = document.createElement("button");
