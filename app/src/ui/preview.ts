@@ -34,11 +34,11 @@ import { applyDefaultView, createScene, type SceneHandles } from "../viewer/scen
 import { buildAxisGizmo, gizmoLocalPosition } from "../viewer/axisGizmo";
 import { arrowSpec } from "../viewer/windIndicator";
 
-/** What the preview needs to draw one object under a batch's shared conditions.
- *  `windSpeed`/`windAzimuth`/`windElevation` come from the workbench's
- *  `BatchConditions` (the shared set); the domain box is drawn from the object's
- *  OWN saved `BakeConfig` (`domainMult` + flip/scale/ground/floatHeight) — the
- *  domain is per-object, not a shared condition. */
+/** What the preview needs to draw one object under its OWN base wind — the
+ *  object's own `BakeConfig` wind (per-object Solving, global to the object
+ *  across workbenches). The domain box comes from the SAME config's
+ *  `domainMult` + `domainInc` + flip/scale/ground/floatHeight — the domain is
+ *  per-object too; there is no shared condition set. */
 export interface PreviewConditions {
   windSpeed: number;
   windAzimuth: number;
@@ -197,7 +197,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       domBox = null;
     }
     const placed = placedBox(st);
-    const offsets = multiplierOffsets(placed, st.config.domainMult, st.config.ground);
+    const offsets = multiplierOffsets(placed, st.config.domainMult, st.config.domainInc, st.config.ground);
     const dom = domainBox(placed, offsets, st.config.ground);
     const a = foamToThree(dom.min);
     const b = foamToThree(dom.max);

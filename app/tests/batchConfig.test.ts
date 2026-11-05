@@ -1,12 +1,19 @@
-// Phase 5 W2: the Workbench batch's pure seams (data/batchConfig.ts) — the
-// `group-ply-name` drop naming (single file keeps the plain base name), the
-// three independent per-quantity sweeps (each base → end in N EQUAL parts →
-// N+1 values; speed / θ linear, φ circular), the job-count product, and the
-// batch job expansion (objects outer, the speed × θ × φ combinations inner).
-// Spec: .claude/WORKBENCH-REQUIREMENTS.md §5.
+// Phase 5 W2: the Workbench batch's pure seams (data/batchConfig.ts). A batch
+// runs n objects, EACH under its OWN per-object conditions — wind + the three
+// sweeps + mesh + solver all live on the object's own `BakeConfig` (the `.wcc`
+// stores no shared condition set; the old `BatchConditions` is gone). So the
+// math here is per-object: each object contributes (its speed values) × (its θ
+// values) × (its φ values) jobs, the batch count is the SUM over objects, and
+// `bakeConfigForJob` resolves ONE job into the `BakeConfig` the solver POST
+// sends: the object's own config + the JOB's point in its own sweep. Also: the
+// `group-ply-name` drop naming, the three independent per-quantity sweeps
+// (each base → end in N EQUAL parts → N+1 values; speed / θ linear, φ
+// circular), and the Sync tab's field-copy. Spec:
+// .claude/WORKBENCH-REQUIREMENTS.md §5.
 import { describe, expect, it } from "vitest";
 import { MAX_NAME_LEN } from "../src/data/objectModel";
 import {
+  applySyncFields,
   bakeConfigForJob,
   batchJobs,
   comboCount,
@@ -16,25 +23,19 @@ import {
   sweepAngles,
   sweepValues,
   thetaValues,
-  type BatchConditions,
-  type QuantitySweep,
+  type JobSpec,
+  type SyncKey,
 } from "../src/data/batchConfig";
+import {
+  coalesceBakeConfig,
+  defaultBakeConfig,
+  type BakeConfig,
+} from "../src/data/bakeConfig";
 import { type BBox } from "../src/viewer/geometry";
 
-const offSweep = (): QuantitySweep => ({ enabled: false, end: 315, steps: 7 });
-const conds = (patch: Partial<BatchConditions> = {}): BatchConditions => ({
-  windSpeed: 10,
-  windTheta: 90,
-  basePhi: 0,
-  sweepSpeed: offSweep(),
-  sweepTheta: offSweep(),
-  sweepPhi: offSweep(),
-  meshRefinement: "medium",
-  boundaryLayer: true,
-  turbulenceModel: "kOmegaSST",
-  iterations: 500,
-  ...patch,
-});
+/** A default per-object config with a few fields patched. */
+const cfg = (patch: Partial<BakeConfig> = {}): BakeConfig =>
+  coalesceBakeConfig(patch, defaultBakeConfig("o", 10, 0));
 
 describe("sweepAngles (φ — circular, N equal parts)", () => {
   it("divides base → end into N equal parts (N+1 values, base first)", () => {
@@ -84,27 +85,32 @@ describe("sweepValues (speed / θ — linear, N equal parts)", () => {
   });
 });
 
-describe("per-quantity values + comboCount", () => {
-  it("each quantity: sweep off → the single base value", () => {
-    const c = conds();
-    expect(speedValues(c)).toEqual([10]);
-    expect(thetaValues(c)).toEqual([90]);
-    expect(phiValues(c)).toEqual([0]);
+describe("per-quantity values + comboCount (each object's own BakeConfig)", () => {
+  it("each quantity: sweep off → the single base value (θ = 90 − elevation)", () => {
+    const c = cfg({ windSpeed: 12, windElevation: 30, windAzimuth: 45 });
+    expect(speedValues(c)).toEqual([12]);
+    expect(thetaValues(c)).toEqual([60]);
+    expect(phiValues(c)).toEqual([45]);
   });
   it("a swept quantity → base → end in N equal parts (the base value is the sweep's start)", () => {
-    const c = conds({
+    const c = cfg({
+      windSpeed: 10,
       sweepSpeed: { enabled: true, end: 20, steps: 2 }, // base 10 → [10, 15, 20]
+      windElevation: 0, // base θ 90
       sweepTheta: { enabled: true, end: 135, steps: 1 }, // base 90 → [90, 135]
+      windAzimuth: 0,
       sweepPhi: { enabled: true, end: 315, steps: 7 }, // base 0 → the full circle
     });
     expect(speedValues(c)).toEqual([10, 15, 20]);
     expect(thetaValues(c)).toEqual([90, 135]);
     expect(phiValues(c)).toEqual([0, 45, 90, 135, 180, 225, 270, 315]);
   });
-  it("comboCount = the product of the three per-quantity lists (1 when nothing swept)", () => {
-    expect(comboCount(conds())).toBe(1);
-    const c = conds({
+  it("comboCount = the per-object product of the three lists (1 when nothing swept)", () => {
+    expect(comboCount(cfg())).toBe(1);
+    const c = cfg({
+      windSpeed: 10,
       sweepSpeed: { enabled: true, end: 20, steps: 2 }, // base 10 → [10,15,20] = 3
+      windElevation: 0,
       sweepTheta: { enabled: true, end: 135, steps: 1 }, // base 90 → [90,135] = 2
     });
     expect(comboCount(c)).toBe(3 * 2 * 1); // × 1 φ
@@ -154,100 +160,191 @@ describe("dropNames — the `group-ply-name` drop naming", () => {
   });
 });
 
-describe("batchJobs", () => {
+describe("batchJobs (per-object combos, objects outer)", () => {
+  const a: BakeConfig = cfg({
+    objectId: "a",
+    windSpeed: 10,
+    sweepSpeed: { enabled: true, end: 15, steps: 1 }, // 10, 15
+  });
+  const b: BakeConfig = cfg({ objectId: "b" }); // base only: 10 m/s, θ90, φ0
   const objects = [
-    { id: "a", name: "tower-1" },
-    { id: "b", name: "tower-2" },
+    { id: "a", name: "tower-1", cfg: a },
+    { id: "b", name: "tower-2", cfg: b },
   ];
-  it("expands objects OUTER × (speed × θ × φ) INNER (the first object's whole sweep runs first)", () => {
-    // only φ swept (base 0 → 0/45/90), speed + θ off → 3 combos
-    const c = conds({ sweepPhi: { enabled: true, end: 90, steps: 2 } });
-    expect(batchJobs(objects, c)).toEqual([
+  it("each object contributes its OWN (speed, θ, φ) combos — the first object's whole sweep runs first", () => {
+    expect(batchJobs(objects)).toEqual([
       { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 45 },
-      { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 90 },
+      { objectId: "a", objectName: "tower-1", speed: 15, thetaDeg: 90, phiDeg: 0 },
       { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 45 },
-      { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 90 },
+    ]);
+  });
+  it("an object with nothing swept contributes exactly its base combo", () => {
+    expect(batchJobs([objects[1]!])).toEqual([
+      { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 0 },
     ]);
   });
   it("no objects → no jobs", () => {
-    expect(batchJobs([], conds())).toEqual([]);
+    expect(batchJobs([])).toEqual([]);
   });
-  it("three quantities swept → the cartesian product per object (speed outermost, φ innermost)", () => {
-    const c = conds({
+  it("three quantities swept on one object → that object's cartesian product (speed outermost, φ innermost)", () => {
+    const c = cfg({
+      objectId: "c",
       windSpeed: 5, // the base is the sweep's start
       sweepSpeed: { enabled: true, end: 10, steps: 1 }, // base 5 → [5, 10]
+      windElevation: 0, // base θ 90
       sweepTheta: { enabled: true, end: 90, steps: 1 }, // base 90 → [90] (base = end)
+      windAzimuth: 0,
       sweepPhi: { enabled: true, end: 45, steps: 1 }, // base 0 → [0, 45]
     });
-    expect(batchJobs([objects[0]!], c)).toEqual([
-      { objectId: "a", objectName: "tower-1", speed: 5, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "a", objectName: "tower-1", speed: 5, thetaDeg: 90, phiDeg: 45 },
-      { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 45 },
+    expect(batchJobs([{ id: "c", name: "c", cfg: c }])).toEqual([
+      { objectId: "c", objectName: "c", speed: 5, thetaDeg: 90, phiDeg: 0 },
+      { objectId: "c", objectName: "c", speed: 5, thetaDeg: 90, phiDeg: 45 },
+      { objectId: "c", objectName: "c", speed: 10, thetaDeg: 90, phiDeg: 0 },
+      { objectId: "c", objectName: "c", speed: 10, thetaDeg: 90, phiDeg: 45 },
     ]);
   });
 });
 
-describe("bakeConfigForJob", () => {
-  it("carries the JOB's own (speed, θ, φ) — not the base conditions — into the BakeConfig", () => {
-    // spec speed 12 / θ 60 / φ 45; the base conditions are 10 / 90 / 0 — the job's
-    // own point in the sweep must win.
-    const spec = { objectId: "a", objectName: "tower-1", speed: 12, thetaDeg: 60, phiDeg: 45 };
-    // raw PLY bbox 10 wide × 6 deep × 20 tall, scaled 2× → placed 20×12×40
-    // (identity flip, seated at floatHeight 2, centred in x/y).
-    const rawBbox: BBox = { min: [0, 0, 0], max: [10, 6, 20] };
-    const cfg = bakeConfigForJob(
-      spec,
-      {
-        flip: { x: 0, y: 0, z: 0 },
-        scale: 2,
-        ground: true,
-        floatHeight: 2,
-        domainMult: { px: 1, nx: 2, py: 3, ny: 4, pz: 5, nz: 6 },
-      },
-      conds({ windSpeed: 10, windTheta: 90, basePhi: 0, meshRefinement: "fine", iterations: 800 }),
-      rawBbox
-    );
-    expect(cfg.objectId).toBe("a");
-    expect(cfg.flip).toEqual({ x: 0, y: 0, z: 0 });
-    expect(cfg.scale).toBe(2);
-    expect(cfg.ground).toBe(true);
-    expect(cfg.floatHeight).toBe(2);
-    expect(cfg.domainMult).toEqual({ px: 1, nx: 2, py: 3, ny: 4, pz: 5, nz: 6 });
-    expect(cfg.windSpeed).toBe(12); // the JOB's swept speed, NOT the base 10
-    expect(cfg.windAzimuth).toBe(45); // the JOB's swept φ
-    expect(cfg.windElevation).toBe(30); // θ 60° (polar from up) → 90−60
-    expect(cfg.meshRefinement).toBe("fine");
-    expect(cfg.boundaryLayer).toBe(true);
-    expect(cfg.turbulenceModel).toBe("kOmegaSST");
-    expect(cfg.iterations).toBe(800);
+describe("bakeConfigForJob (one job → the POSTed BakeConfig)", () => {
+  const spec: JobSpec = { objectId: "o", objectName: "o", speed: 12, thetaDeg: 60, phiDeg: 45 };
+  // raw PLY bbox 10 wide × 6 deep × 20 tall, scaled 2× → placed 20×12×40
+  // (identity flip, seated at floatHeight 2, centred in x/y).
+  const rawBbox: BBox = { min: [0, 0, 0], max: [10, 6, 20] };
+  const bake: Partial<BakeConfig> = {
+    scale: 2,
+    ground: true,
+    floatHeight: 2,
+    domainMult: { px: 1, nx: 2, py: 3, ny: 4, pz: 5, nz: 6 },
+  };
+
+  it("folds the JOB's wind over the object's OWN config (grounded)", () => {
+    const c = bakeConfigForJob(spec, cfg(bake), rawBbox);
+    expect(c.objectId).toBe("o");
+    expect(c.flip).toEqual({ x: 0, y: 0, z: 0 });
+    expect(c.scale).toBe(2);
+    expect(c.ground).toBe(true);
+    expect(c.floatHeight).toBe(2);
+    expect(c.domainMult).toEqual({ px: 1, nx: 2, py: 3, ny: 4, pz: 5, nz: 6 });
+    expect(c.windSpeed).toBe(12); // the JOB's swept speed, NOT the object's base 10
+    expect(c.windAzimuth).toBe(45); // the JOB's swept φ
+    expect(c.windElevation).toBe(30); // θ 60° (polar from up) → 90−60
     // domain: per-axis multipliers off the PLACED size (20×12×40) — +x = 1×20,
     // −x = 2×20, +y = 3×12, −y = 4×12, +z = 5×40; grounded → nz 0.
-    expect(cfg.domain).toEqual({ px: 20, nx: 40, py: 36, ny: 48, pz: 200, nz: 0 });
+    expect(c.domain).toEqual({ px: 20, nx: 40, py: 36, ny: 48, pz: 200, nz: 0 });
+    expect(c.updatedAt).toBe(0);
   });
 
   it("free-air derives a full box (nz = the −z multiplier × height) and drops floatHeight", () => {
-    const spec = { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 60, phiDeg: 0 };
-    const rawBbox: BBox = { min: [0, 0, 0], max: [10, 6, 20] };
-    const cfg = bakeConfigForJob(
+    const free: Partial<BakeConfig> = {
+      ...bake,
+      ground: false,
+      floatHeight: 7,
+      domainMult: { px: 2, nx: 2, py: 2, ny: 2, pz: 2, nz: 3 },
+    };
+    const c = bakeConfigForJob({ ...spec, phiDeg: 0 }, cfg(free), rawBbox);
+    expect(c.ground).toBe(false);
+    expect(c.floatHeight).toBe(0); // "no ground → no elevation"
+    expect(c.windElevation).toBe(30); // θ 60 → 90−60
+    // placed 20×12×40 (scale 2); free-air → the floor clears nz×height (3×40 = 120) too.
+    expect(c.domain).toEqual({ px: 40, nx: 40, py: 24, ny: 24, pz: 80, nz: 120 });
+  });
+
+  it("carries the object's OWN mesh + solver detail + sweeps (per object, not shared)", () => {
+    const c = bakeConfigForJob(
       spec,
-      {
-        flip: { x: 0, y: 0, z: 0 },
-        scale: 1,
-        ground: false,
-        floatHeight: 7,
-        domainMult: { px: 2, nx: 2, py: 2, ny: 2, pz: 2, nz: 3 },
-      },
-      conds({ windSpeed: 10, windTheta: 90, basePhi: 0 }),
+      cfg({
+        ...bake,
+        meshRefinement: "fine",
+        boundaryLayer: false,
+        turbulenceModel: "kEpsilon",
+        iterations: 800,
+      }),
       rawBbox
     );
-    expect(cfg.ground).toBe(false);
-    expect(cfg.floatHeight).toBe(0); // "no ground → no elevation"
-    expect(cfg.windElevation).toBe(30); // θ 60 → 90−60
-    // placed 10×6×20 (scale 1, identity, seated at 0); free-air → the floor clears
-    // nz×height (3×20 = 60) too.
-    expect(cfg.domain).toEqual({ px: 20, nx: 20, py: 12, ny: 12, pz: 40, nz: 60 });
+    expect(c.meshRefinement).toBe("fine");
+    expect(c.boundaryLayer).toBe(false);
+    expect(c.turbulenceModel).toBe("kEpsilon");
+    expect(c.iterations).toBe(800);
+    // the object's own sweeps ride along on the record — the server reads only
+    // the known BakeConfig fields, so they are inert there.
+    expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
+    expect(c.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
+  });
+});
+
+describe("applySyncFields (the Sync tab: copy the selected fields from one config to another)", () => {
+  const src = cfg({
+    windSpeed: 12,
+    windElevation: 20,
+    windAzimuth: 75,
+    scale: 4,
+    domainMult: { px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 },
+    meshRefinement: "fine",
+    boundaryLayer: false,
+    sweepSpeed: { enabled: true, end: 20, steps: 2 },
+    sweepTheta: { enabled: true, end: 150, steps: 3 },
+    sweepPhi: { enabled: true, end: 180, steps: 4 },
+    turbulenceModel: "kEpsilon",
+    iterations: 900,
+  });
+  const dst = cfg({}); // fresh defaults
+
+  it("copies exactly the selected fields and nothing else", () => {
+    const out = applySyncFields(dst, src, ["wind", "scale", "domain"]);
+    expect(out.windSpeed).toBe(12);
+    expect(out.windElevation).toBe(20);
+    expect(out.windAzimuth).toBe(75);
+    expect(out.scale).toBe(4);
+    expect(out.domainMult).toEqual({ px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 });
+    // the rest keeps the destination's own values
+    expect(out.meshRefinement).toBe("medium");
+    expect(out.boundaryLayer).toBe(true);
+    expect(out.turbulenceModel).toBe("kOmegaSST");
+    expect(out.iterations).toBe(500);
+    expect(out.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
+    expect(out.ground).toBe(true); // flip / ground / elevation / float are never synced
+    expect(out.floatHeight).toBe(0);
+  });
+
+  it("copies the sweeps deep (editing the copy can't touch the source)", () => {
+    const out = applySyncFields(dst, src, ["sweepSpeed", "sweepTheta", "sweepPhi", "domain"]);
+    expect(out.sweepSpeed).toEqual(src.sweepSpeed);
+    out.sweepSpeed.steps = 9;
+    expect(src.sweepSpeed.steps).toBe(2);
+    out.domainMult.px = 1;
+    expect(src.domainMult.px).toBe(5);
+  });
+
+  it("an empty key list changes nothing (same values, a new object)", () => {
+    const out = applySyncFields(dst, src, []);
+    expect(out).toEqual(dst);
+    expect(out).not.toBe(dst);
+  });
+
+  it("every SyncKey lands on its own field", () => {
+    const all: SyncKey[] = [
+      "wind",
+      "scale",
+      "domain",
+      "refinement",
+      "boundary",
+      "sweepSpeed",
+      "sweepTheta",
+      "sweepPhi",
+      "model",
+      "iterations",
+    ];
+    const out = applySyncFields(dst, src, all);
+    expect(out.windSpeed).toBe(12);
+    expect(out.scale).toBe(4);
+    expect(out.domainMult).toEqual({ px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 });
+    expect(out.meshRefinement).toBe("fine");
+    expect(out.boundaryLayer).toBe(false);
+    expect(out.sweepSpeed).toEqual({ enabled: true, end: 20, steps: 2 });
+    expect(out.sweepTheta).toEqual({ enabled: true, end: 150, steps: 3 });
+    expect(out.sweepPhi).toEqual({ enabled: true, end: 180, steps: 4 });
+    expect(out.turbulenceModel).toBe("kEpsilon");
+    expect(out.iterations).toBe(900);
   });
 });

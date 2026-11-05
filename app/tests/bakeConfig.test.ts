@@ -24,6 +24,7 @@ import {
   transformThreeVertices,
   unsupportedSolveReason,
   DOMAIN_PRESET_FACTOR,
+  ZERO_DOMAIN_INC,
   type BakeConfig,
   type DomainMultipliers,
   type DomainOffsets,
@@ -94,15 +95,25 @@ describe("objectMaxDim / scaleBox / ratio offsets", () => {
     // +z/−z off the height — each direction carries its own multiplier.
     const placed = box([0, 0, 0], [10, 4, 6]);
     const m: DomainMultipliers = { px: 3, nx: 2, py: 1, ny: 1, pz: 0.5, nz: 4 };
-    expect(multiplierOffsets(placed, m)).toEqual({
+    expect(multiplierOffsets(placed, m, ZERO_DOMAIN_INC)).toEqual({
       px: 30, nx: 20, py: 4, ny: 4, pz: 3, nz: 0,
     });
   });
-  it("multiplierOffsets free air (ground=false) gives the floor nz × height", () => {
+  it("multiplierOffsets adds the fixed metre increment on top of each ×-clearance", () => {
+    // clearance = N × own dim + inc — a constant gap whatever the object size.
+    const placed = box([0, 0, 0], [10, 4, 6]);
+    const m: DomainMultipliers = { px: 3, nx: 2, py: 1, ny: 1, pz: 0.5, nz: 4 };
+    const inc: DomainMultipliers = { px: 5, nx: 0, py: 2, ny: 0, pz: 1, nz: 9 };
+    expect(multiplierOffsets(placed, m, inc)).toEqual({
+      px: 35, nx: 20, py: 6, ny: 4, pz: 4, nz: 0, // grounded — the nz inc doesn't apply
+    });
+  });
+  it("multiplierOffsets free air (ground=false) gives the floor nz × height + inc.nz", () => {
     const placed = box([0, 0, 0], [10, 4, 6]);
     const m: DomainMultipliers = { px: 1, nx: 1, py: 1, ny: 1, pz: 1, nz: 2 };
-    expect(multiplierOffsets(placed, m, false)).toEqual({
-      px: 10, nx: 10, py: 4, ny: 4, pz: 6, nz: 12,
+    const inc: DomainMultipliers = { px: 0, nx: 0, py: 0, ny: 0, pz: 0, nz: 3 };
+    expect(multiplierOffsets(placed, m, inc, false)).toEqual({
+      px: 10, nx: 10, py: 4, ny: 4, pz: 6, nz: 15,
     });
   });
 });
@@ -139,6 +150,7 @@ describe("defaultBakeConfig", () => {
     // domain is derived from domainMult at solve time; the default is the
     // DEFAULT_DOMAIN_MULT (3× every face = a 7× span off the max dim).
     expect(c.domainMult).toEqual(DEFAULT_DOMAIN_MULT);
+    expect(c.domainInc).toEqual(ZERO_DOMAIN_INC); // no fixed gap by default — pure ×-clearance
     expect(c.domain).toEqual(ratioOffsets(4, 7)); // offset 12 = (7−1)/2·4 = 3× the max dim
     expect(c.windSpeed).toBe(10);
     expect(c.windAzimuth).toBe(0);
@@ -151,6 +163,15 @@ describe("defaultBakeConfig", () => {
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
     expect(c.iterations).toBe(500);
+  });
+  it("starts with all three wind sweeps OFF (each object runs its base value alone)", () => {
+    // off = the single base value; end/steps are pre-seeded so the first ON run
+    // shows a sensible default range: 10→15 m/s (1 part), θ90→135° (1 part),
+    // φ0→315° in 7 parts = the 8-direction circle.
+    const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
+    expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
+    expect(c.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
   });
 });
 
@@ -185,6 +206,7 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.floatHeight).toBe(0);
     expect(c.domain).toEqual(defaults.domain);
     expect(c.domainMult).toEqual(DEFAULT_DOMAIN_MULT); // a pre-mult record falls back to 3×
+    expect(c.domainInc).toEqual(ZERO_DOMAIN_INC); // a pre-inc record falls back to 0 m
     expect(c.meshRefinement).toBe("medium");
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
@@ -203,6 +225,24 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.boundaryLayer).toBe(false);
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(1500);
+  });
+
+  it("a pre-sweep record back-fills all three wind sweeps from the defaults (off)", () => {
+    // a record written before BakeConfig.sweepSpeed/Theta/Phi existed — the keys
+    // are simply absent, so the object sweeps its base values until turned on.
+    const c = coalesceBakeConfig({ objectId: "obj-9" }, defaults);
+    expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
+    expect(c.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
+  });
+
+  it("a saved sweep keeps its own enabled/end/steps", () => {
+    const c = coalesceBakeConfig(
+      { sweepPhi: { enabled: true, end: 90, steps: 3 } },
+      defaults
+    );
+    expect(c.sweepPhi).toEqual({ enabled: true, end: 90, steps: 3 });
+    expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
   });
 });
 

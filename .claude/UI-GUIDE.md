@@ -261,6 +261,21 @@ not to the Workbench's own overview). Its title/heading is small-caps + accent,
 matching the `metrics-section` summary, so the card reads as a sibling of the
 other panels.
 
+### 3i. Checkbox row — `.wb-syncrow`
+
+The design system's first (and only) checkbox — introduced for the Workbench
+SETUP **Sync** section (`.wb-sync`, under the per-object sections): a list of
+`<label class="wb-syncrow">` rows, each a **native `<input type="checkbox">`**
++ a text span. Skinned to the panel: 0.85rem box, `accent-color: #2a9df4` (the
+accent blue — the one sanctioned "selected/on" hue, §6), 0.8rem label in the
+default text colour, 0.35rem row gap. A disabled row dims to 0.45 +
+`cursor: not-allowed` (via `:has(input:disabled)`, the same disabled state the
+panel's `.seg-btn`/`input` rows use). The Sync action button sits **bottom-right**
+of the section (`.wb-syncbtn` — `justify-content: flex-end`) in the shared
+`.reset-view` skin with `width: auto` (the header-button rule, §3e's
+workbench-override pattern — the base skin is `width: 100%`). Use this row for
+ANY future multi-select tick list; don't invent a second checkbox skin.
+
 ## 4. The Display panel, row by row
 
 `controls.ts` builds it as a `metrics-section` (`"metrics-section display-menu"`)
@@ -341,7 +356,7 @@ the old "azimuth".
 
 1. **Use the primitives** (§3). A new control must be one of: segmented group,
    toggle button, themed dropdown, labelled slider row, action button, text field,
-   file picker, or the Workbench overview card (§3h).
+   file picker, checkbox row (§3i), or the Workbench overview card (§3h).
 2. **Pure state first.** Put new state in a pure, unit-tested module
    (`flowConfig` / `displayConfig` / …); the DOM is a thin adapter. TDD the
    pure seam before wiring the DOM.

@@ -4,24 +4,29 @@
 // `1 · OBJECTS → 2 · SETUP → 3 · SOLVING` — each showing a brief summary;
 // clicking one opens its full-screen detail (← Back returns):
 //   objects  → upload (.ply, group-ply-name naming) + manage (rename / delete)
-//   setup    → 3D preview + the per-object settings on the selected object
-//              (flip / scale / ground + elevation + the six per-axis domain
-//              multipliers — each N × the object's own dimension along that
-//              axis, on the object's own BakeConfig) + the shared batch
-//              conditions: a Mesh section (refinement + boundary layer) above
-//              a Solving section (the three wind quantities — speed / θ / φ —
-//              each with its own independent sweep, + the turbulence model +
-//              the iteration count). The object switcher is a <select>.
-//   solving  → scaffold for now (a blank placeholder): model choice + the run
-//              + a convergence plot per object come in the next step
+//   setup    → 3D preview + EVERY setting per object, on the selected object's
+//              own BakeConfig (global to the object, shared across workbenches):
+//              Object setting (flip / scale / reset) + Domain (ground /
+//              elevation / grid / preset / the six per-axis multipliers — each
+//              N × the object's own dimension along that axis) + Mesh
+//              (refinement + boundary layer) + Solving (the three wind
+//              quantities — speed / θ / φ — each with its own independent
+//              sweep, + the turbulence model + the iteration count). The
+//              object switcher is a <select>. Under the per-object sections a
+//              shared Sync section: tick which settings to copy from the
+//              selected object to every other object in the workbench.
+//   solving  → scaffold for now (a blank placeholder): the run + a convergence
+//              plot per object come in the next step
 // A workbench is ONE flat batch — a named .wcc project of `objectIds` (refs
-// into the global object library) + one shared `BatchConditions`.
+// into the global object library). The .wcc stores NO conditions: every
+// object's wind / sweep / mesh / solver setup lives on its own BakeConfig
+// (data/bakeConfig.ts, in the bakeConfigStore).
 //
 // The page is an internal view router over `#page-workbench`:
 //   overview → header (name + save state + New/Save/archive) + the three
 //              rectangles (a walkthrough — cardGates badges + locks) + arrows
 //   object   → full-screen object grid (multi-file .ply upload, rename/delete)
-//   conditions → 3D preview (ui/preview.ts) + per-object + shared controls
+//   conditions → 3D preview (ui/preview.ts) + the per-object sections + Sync
 //   solve → the placeholder (scaffolding — not wired yet)
 // The header (back / name / save state / New / Save / archive) stays mounted
 // across views.
@@ -44,6 +49,7 @@ import {
   type DomainMultipliers,
   type DomainPreset,
   type MeshRefinement,
+  type QuantitySweep,
   type TurbulenceModel,
   coalesceBakeConfig,
   defaultBakeConfig,
@@ -73,7 +79,6 @@ import {
   removeObject,
   renameWorkbench,
   sanitizeProject,
-  setConditions,
 } from "../data/workbenchModel";
 import {
   projectOfRecord,
@@ -81,18 +86,27 @@ import {
   type WorkbenchRecord,
 } from "../data/workbenchStore";
 import {
+  applySyncFields,
   comboCount,
   dropNames,
-  phiValues,
-  speedValues,
   sweepOf,
-  thetaValues,
   withSweep,
-  type BatchConditions,
-  type QuantitySweep,
   type SweepKey,
+  type SyncKey,
 } from "../data/batchConfig";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
+
+/** The object's OWN base wind, shaped for the preview's conditions input —
+ *  the per-object Solving values (global to the object across workbenches).
+ *  One owner for the shape so the preview's wind can't drift from the config. */
+function baseWind(cfg: BakeConfig): PreviewConditions {
+  return {
+    windSpeed: cfg.windSpeed,
+    windAzimuth: cfg.windAzimuth,
+    windElevation: cfg.windElevation,
+  };
+}
+import { type BBox } from "../viewer/geometry";
 import { renderObjectThumb } from "../viewer/thumb";
 import { makePreview, type PreviewConditions } from "./preview";
 
@@ -308,18 +322,8 @@ export function makeWorkbench(
   perObjHost.className = "wb-perobj";
   panel.appendChild(perObjHost);
 
-  // The three wind quantities, each with a BASE value (the value when its sweep
-  // is OFF, and the START when it's ON) + an independent sweep (toggle + end +
-  // number of equal steps). All live under the SOLVING section — the old
-  // separate Wind section is gone (the wind is merged into its sweep). Speed
-  // is m/s; θ (polar) and φ (azimuth) are degrees.
-  const speedRow = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
-  speedRow.row.title = "wind speed — the base value, and the START of the speed sweep when it's on";
-  const thetaRow = sliderRow("θ", 0, 180, 1, "°", 0);
-  thetaRow.row.title = "polar angle from straight up — 90° is horizontal; the base value and the START of the θ sweep";
-  const phiRow = sliderRow("φ", 0, 359, 1, "°", 0);
-  phiRow.row.title = "azimuth — the base value and the START of the φ sweep";
-  // One sweep sub-group: a toggle row (always visible) + an End / step-count
+  // One sweep sub-group (built PER OBJECT inside buildPerObjectSection): a
+  // toggle row (always visible) + an End / step-count
   // block (`sub`) that shows only while the toggle is on. The sweep STARTS at
   // the base value (the slider directly above this sub-group), so only End +
   // "Number of steps" are needed here — the range base → end is divided into
@@ -359,149 +363,128 @@ export function makeWorkbench(
     sub.append(e.row, stepsRow.row);
     return { key, toggle, toggleRow, end: e, steps: stepsRow, sub };
   };
-  const speedSweep = sweepGroup("speed", " m/s", 1, [1, 30, 0.5], [1, 100, 1]);
-  const thetaSweep = sweepGroup("theta", "°", 0, [0, 180, 1], [1, 180, 1]);
-  const phiSweep = sweepGroup("phi", "°", 0, [0, 360, 1], [1, 360, 1]);
-  phiSweep.end.row.title = "360 wraps to 0° (full circle)";
-  const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
-  const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
-    [
-      ["coarse", "Coarse"],
-      ["medium", "Medium"],
-      ["fine", "Fine"],
-    ],
-    (v) => mutateCond({ meshRefinement: v }, true)
-  );
-  refineSlot.appendChild(refineSeg);
-  const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
-  const { row: modelRow, slot: modelSlot } = makeLabelledRow("Model");
-  const { seg: modelSeg, btns: modelBtns } = makeSegGroup<TurbulenceModel>(
-    [
-      ["kOmegaSST", "k-ω SST"],
-      ["kEpsilon", "k-ε"],
-    ],
-    (v) => mutateCond({ turbulenceModel: v }, true)
-  );
-  modelSlot.appendChild(modelSeg);
-  const iterRow = sliderRow("Iterations", 100, 3000, 100, "", 0);
-  // The shared batch conditions, grouped into collapsible sections (the
-  // viewer-tab <details> UI). Mesh = refinement + boundary layer; Solving = the
-  // three base wind values + their independent sweeps + the turbulence model +
-  // the iteration count (the old separate Wind section is gone — its quantities
-  // are merged into their sweeps). Mesh sits ABOVE Solving. The object switcher
-  // + the per-object groups above stay always visible (the selector); only these
-  // + the per-object settings fold.
-  const meshGroup = collapsible("Mesh", "cond-mesh");
-  meshGroup.body.append(refineRow, blRow);
-  const solvingGroup = collapsible("Solving", "cond-solving");
-  solvingGroup.body.append(
-    speedRow.row,
-    speedSweep.toggleRow,
-    speedSweep.sub,
-    thetaRow.row,
-    thetaSweep.toggleRow,
-    thetaSweep.sub,
-    phiRow.row,
-    phiSweep.toggleRow,
-    phiSweep.sub,
-    modelRow,
-    iterRow.row
-  );
-  panel.append(meshGroup.det, solvingGroup.det);
-
-  // ---- the shared-condition mutators (flat — no group) ----
-  function mutateCond(patch: Partial<BatchConditions>, persistNow: boolean): void {
-    const a = active;
-    if (!a) return;
-    a.project = setConditions(a.project, { ...a.project.conditions, ...patch });
-    if (persistNow) persistThenRender();
-  }
-  function mutateQuantitySweep(
-    key: SweepKey,
-    patch: Partial<QuantitySweep>,
-    persistNow: boolean
-  ): void {
-    const a = active;
-    if (!a) return;
-    a.project = setConditions(a.project, withSweep(a.project.conditions, key, patch));
-    syncSweepRows();
-    if (persistNow) persistThenRender();
-  }
-
-  /** Push the current shared conditions into the preview (lightweight — the
-   *  mesh isn't re-parsed; only the domain box + wind arrow rebuild). */
-  function previewConditionsLive(): void {
-    const a = active;
-    if (!a) return;
-    preview.setConditions(previewConditions(a.project.conditions));
-  }
-
-  function wireSlider(
-    r: SliderRow,
-    write: (v: number) => void,
-    livePreview: boolean
-  ): void {
-    r.slider.addEventListener("input", () => {
-      write(Number(r.slider.value));
-      if (livePreview) previewConditionsLive();
-    });
-    const onCommit = (): void => {
-      if (active) persistThenRender();
-    };
-    r.slider.addEventListener("change", onCommit);
-    r.box.input.addEventListener("change", onCommit);
-  }
-  wireSlider(speedRow, (v) => mutateCond({ windSpeed: v }, false), false);
-  wireSlider(thetaRow, (v) => mutateCond({ windTheta: v }, false), true);
-  wireSlider(phiRow, (v) => mutateCond({ basePhi: v }, false), true);
-  wireSlider(iterRow, (v) => mutateCond({ iterations: v }, false), false);
-  for (const g of [speedSweep, thetaSweep, phiSweep]) {
-    g.toggle.addEventListener("click", () => {
-      const a = active;
-      if (!a) return;
-      const c = a.project.conditions;
-      const on = sweepOf(c, g.key).enabled;
-      mutateQuantitySweep(g.key, { enabled: !on }, true);
-      previewConditionsLive();
-    });
-    wireSlider(g.end, (v) => mutateQuantitySweep(g.key, { end: v }, false), true);
-    wireSlider(g.steps, (v) => mutateQuantitySweep(g.key, { steps: v }, false), true);
-  }
   objectSel.addEventListener("change", () => {
     selectedId = objectSel.value || null;
     syncObjectSelect();
+    syncSyncTab(); // the Sync SOURCE object changed
     ensurePerObjectSection();
     void refreshPreview();
   });
-  blTgl.addEventListener("click", () => {
+
+  // ---- the Sync section (shared, under the per-object sections) ----
+  // Every setting is per-object (each object's own BakeConfig — global to the
+  // object, shared across workbenches). Sync copies the TICKED fields — one
+  // checkbox per group — from the currently selected object to every OTHER
+  // object in this workbench. Built once at panel level, NOT inside the
+  // per-object host (which is rebuilt on every object switch and would lose
+  // the ticked state).
+  const syncItems: { key: SyncKey; label: string }[] = [
+    { key: "wind", label: "Wind (speed / θ / φ)" },
+    { key: "scale", label: "Scale" },
+    { key: "domain", label: "Domain (preset + 6× + inc)" },
+    { key: "refinement", label: "Mesh refinement" },
+    { key: "boundary", label: "Boundary layer" },
+    { key: "sweepSpeed", label: "Sweep speed" },
+    { key: "sweepTheta", label: "Sweep θ" },
+    { key: "sweepPhi", label: "Sweep φ" },
+    { key: "model", label: "Model" },
+    { key: "iterations", label: "Iterations" },
+  ];
+  const syncGroup = collapsible("Sync", "wb-sync-section");
+  const syncHost = document.createElement("div");
+  syncHost.className = "wb-sync";
+  const syncChecks = new Map<SyncKey, HTMLInputElement>();
+  for (const item of syncItems) {
+    const rowEl = document.createElement("label");
+    rowEl.className = "wb-syncrow";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.addEventListener("change", syncSyncTab);
+    const lbl = document.createElement("span");
+    lbl.textContent = item.label;
+    rowEl.append(cb, lbl);
+    syncHost.appendChild(rowEl);
+    syncChecks.set(item.key, cb);
+  }
+  const syncBtnRow = document.createElement("div");
+  syncBtnRow.className = "wb-syncbtn";
+  const syncBtn = actionBtn("Sync");
+  syncBtn.title =
+    "copy the ticked settings from the selected object to every other object in this workbench";
+  syncBtnRow.appendChild(syncBtn);
+  syncHost.appendChild(syncBtnRow);
+  syncGroup.body.appendChild(syncHost);
+  panel.appendChild(syncGroup.det);
+
+  /** Enable the Sync controls only when there's a selected object AND at least
+   *  one other object to copy to; re-applied by syncConditions after its
+   *  blanket re-enable (one owner per control's disabled state — UI-GUIDE §4). */
+  function syncSyncTab(): void {
     const a = active;
-    if (!a) return;
-    mutateCond({ boundaryLayer: !a.project.conditions.boundaryLayer }, true);
+    const sel = a ? previewSelectedId() : null;
+    const others = a ? a.project.objectIds.filter((id) => id !== sel) : [];
+    const disabled = !sel || others.length === 0;
+    for (const cb of syncChecks.values()) cb.disabled = disabled;
+    syncBtn.disabled = disabled;
+  }
+
+  syncBtn.addEventListener("click", () => {
+    void (async () => {
+      const a = active;
+      const srcId = a ? previewSelectedId() : null;
+      if (!a || !srcId) return;
+      const srcObj = objects.find((o) => o.id === srcId);
+      const keys = [...syncChecks.entries()]
+        .filter(([, cb]) => cb.checked)
+        .map(([key]) => key);
+      if (!srcObj || keys.length === 0) return;
+      // the source is read from the store (the section's in-memory config
+      // commits on every edit, so the two agree — the store read is the one
+      // place that can't be mid-drag). An unreadable source PLY rejects the
+      // load — report it honestly instead of failing the click silently.
+      let src: BakeConfig;
+      try {
+        src = (await resolvedObjectConfig(srcObj)).config;
+      } catch {
+        setStatus("source is unreadable — nothing synced");
+        return;
+      }
+      const targets = a.project.objectIds
+        .filter((id) => id !== srcId)
+        .map((id) => objects.find((o) => o.id === id))
+        .filter((o): o is UploadedObject => Boolean(o));
+      if (targets.length === 0) return;
+      let n = 0;
+      for (const t of targets) {
+        try {
+          const { config: dst, bbox } = await resolvedObjectConfig(t);
+          const next = applySyncFields(dst, src, keys);
+          // keep the saved record self-consistent: re-derive the stored domain
+          // from the (possibly new) multipliers/scale against THIS object's own
+          // placed size (the per-object commit's rule, applied to every synced
+          // record — nothing reads the stored domain for solving, but a saved
+          // config should never disagree with its domainMult).
+          next.domain = multiplierOffsets(
+            placeFlipped(scaleBox(bbox, next.scale), next.flip, next.floatHeight, next.ground),
+            next.domainMult,
+            next.domainInc,
+            next.ground
+          );
+          next.updatedAt = Date.now();
+          await bakeConfigStore.save(next);
+          n++;
+        } catch {
+          // an unreadable PLY can't be synced — reported honestly below
+        }
+      }
+      await refresh();
+      setStatus(
+        `synced to ${n} object${n === 1 ? "" : "s"}${
+          n < targets.length ? ` (${targets.length - n} skipped — unreadable)` : ""
+        }`
+      );
+    })();
   });
-
-  /** Show/hide each sweep's End / step-count block + toggle its on-state, from
-   *  the three independent `enabled` flags. */
-  function syncSweepRows(): void {
-    const c = active?.project.conditions;
-    const on: Record<SweepKey, boolean> = c
-      ? { speed: sweepOf(c, "speed").enabled, theta: sweepOf(c, "theta").enabled, phi: sweepOf(c, "phi").enabled }
-      : { speed: false, theta: false, phi: false };
-    for (const g of [speedSweep, thetaSweep, phiSweep]) {
-      g.sub.style.display = on[g.key] ? "" : "none";
-      g.toggle.classList.toggle("active", on[g.key]);
-    }
-  }
-
-  /** The preview's wind/direction/domain, folded from the shared conditions (the
-   *  preview shows each quantity's FIRST combination — the base value when that
-   *  sweep is off, else the smallest of its swept values). */
-  function previewConditions(c: BatchConditions): PreviewConditions {
-    return {
-      windSpeed: speedValues(c)[0]!,
-      windAzimuth: phiValues(c)[0]!,
-      windElevation: thetaDeg(thetaValues(c)[0]!),
-    };
-  }
 
   const previewSelectedId = (): string | null => {
     const a = active;
@@ -522,7 +505,9 @@ export function makeWorkbench(
       return;
     }
     const { config } = await resolvedObjectConfig(obj);
-    await preview.load(id, config, previewConditions(requireActive().project.conditions));
+    // the preview shows the object's OWN base wind (its BakeConfig — the
+    // per-object setup, global to the object across workbenches).
+    await preview.load(id, config, baseWind(config));
   }
 
   /** Rebuild the object `<select>` from the current batch — one option per
@@ -553,36 +538,22 @@ export function makeWorkbench(
 
   function syncConditions(): void {
     const a = active;
-    const c = a?.project.conditions;
-    if (!a || !c) {
+    if (!a) {
       objectSel.replaceChildren();
       objectSel.disabled = true;
       panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
         el.disabled = true;
       });
-      syncSweepRows();
       return;
     }
     objectSel.disabled = false;
+    // blanket re-enable of EVERYTHING, then the per-section owners re-apply
+    // their own disabled state (one owner per control — UI-GUIDE §4):
     panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
       el.disabled = false;
     });
-    syncPerObject?.(); // re-apply the per-object section's own disabled state (ground off → height)
-    speedRow.slider.value = String(c.windSpeed);
-    speedRow.box.set(c.windSpeed);
-    thetaRow.slider.value = String(c.windTheta);
-    thetaRow.box.set(c.windTheta);
-    phiRow.slider.value = String(c.basePhi);
-    phiRow.box.set(c.basePhi);
-    setSweepGroup(speedSweep, c.sweepSpeed);
-    setSweepGroup(thetaSweep, c.sweepTheta);
-    setSweepGroup(phiSweep, c.sweepPhi);
-    iterRow.slider.value = String(c.iterations);
-    iterRow.box.set(c.iterations);
-    refineBtns.forEach((b, v) => b.classList.toggle("active", v === c.meshRefinement));
-    modelBtns.forEach((b, v) => b.classList.toggle("active", v === c.turbulenceModel));
-    blTgl.classList.toggle("active", c.boundaryLayer);
-    syncSweepRows();
+    syncSyncTab();
+    syncPerObject?.(); // the per-object section's own disabled state (ground off → height, −z)
 
     syncObjectSelect();
     ensurePerObjectSection();
@@ -829,7 +800,9 @@ export function makeWorkbench(
       if (did) priorOpen.set(did, d.open);
     }
     perObjHost.replaceChildren();
-    const cfg: BakeConfig = coalesceBakeConfig(saved, defaultBakeConfig(o.id, maxDim, Date.now()));
+    // `let`: the sweep toggles replace the whole config via `withSweep`
+    // (immutable update) — the closures below read the current binding.
+    let cfg: BakeConfig = coalesceBakeConfig(saved, defaultBakeConfig(o.id, maxDim, Date.now()));
 
     const commit = (): void => {
       // Re-derive the stored `domain` from the per-axis multipliers so the
@@ -840,13 +813,19 @@ export function makeWorkbench(
       cfg.domain = multiplierOffsets(
         placeFlipped(scaleBox(bbox, cfg.scale), cfg.flip, cfg.floatHeight, cfg.ground),
         cfg.domainMult,
+        cfg.domainInc,
         cfg.ground
       );
       cfg.updatedAt = Date.now();
       void bakeConfigStore.save(cfg).then(() => refresh());
     };
     const live = (): void => {
+      // The mesh + domain box come from the config; the wind arrow from the
+      // object's OWN base wind (the preview's conditions input, not the
+      // config — the Solving sliders push it here so the arrow follows the
+      // per-object setup while dragging).
       preview.setConfig(cfg);
+      preview.setConditions(baseWind(cfg));
     };
 
     // The object's own orientation + size — ONE "Object setting" section: the
@@ -897,14 +876,17 @@ export function makeWorkbench(
     const wireCfgSlider = (
       r: { slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } },
       get: () => number,
-      set: (v: number) => void
+      set: (v: number) => void,
+      livePreview = true
     ): void => {
       r.slider.value = String(get());
       r.box.set(get()); // a range input reports a stale value until touched — sync the box
       r.slider.addEventListener("input", () => {
         set(Number(r.slider.value));
         r.box.set(get());
-        live();
+        // solver-only knobs (iterations) skip the live re-render — nothing on
+        // the preview changes, and the mesh rebuild is the expensive part.
+        if (livePreview) live();
         syncDims();
       });
       r.slider.addEventListener("change", commit);
@@ -957,11 +939,14 @@ export function makeWorkbench(
     domainGroup.body.appendChild(presetRow);
     // The six per-axis clearances, each N × the object's OWN dimension along
     // that axis (+x/−x off the width, +y/−y off the depth, +z/−z off the
-    // height). Stored per object (each object keeps its own six values — never
-    // shared across the batch). Dragging live-redraws the domain box; release
-    // (or box entry) commits to bakeConfigStore. The −z (floor) clearance is
-    // the ground while grounded, so that slider is disabled then. Min 0.5× —
-    // a 0× clearance puts the domain face on the object face (un-meshable).
+    // height) PLUS a fixed metre increment — a constant gap that doesn't grow
+    // with the object: clearance = N × own-dim + inc (metres). Both stored per
+    // object (each keeps its own six + six — never shared across the batch).
+    // Dragging live-redraws the domain box; release (or box entry) commits to
+    // bakeConfigStore. The −z (floor) clearance + increment are the ground
+    // while grounded, so both rows are disabled then. Multiplier min 0.5× — a
+    // 0× clearance puts the domain face on the object face (un-meshable);
+    // increments are 0–200 m (0 = pure multiplier, no fixed gap).
     const domainSpec: Record<keyof DomainMultipliers, { label: string; dim: string }> = {
       px: { label: "+x", dim: "width" },
       py: { label: "+y", dim: "depth" },
@@ -972,18 +957,28 @@ export function makeWorkbench(
     };
     let nzSlider: HTMLInputElement | null = null;
     let nzBox: HTMLInputElement | null = null;
+    let nzIncSlider: HTMLInputElement | null = null;
+    let nzIncBox: HTMLInputElement | null = null;
     for (const axis of domainAxes) {
       const { label, dim } = domainSpec[axis]!;
       const r = sliderRow(label, 0.5, 20, 0.5, "×", 1);
-      r.row.title = `${label} clearance = N × the object's ${dim}`;
+      r.row.title = `${label} clearance = N × the object's ${dim} (+ the inc below)`;
       domainGroup.body.appendChild(r.row);
       domainRows[axis] = r;
+      const inc = sliderRow(`${label} inc`, 0, 200, 1, " m", 0);
+      inc.row.title = `${label} fixed increment — adds N m on top of the ×-clearance; a constant gap whatever the object size`;
+      domainGroup.body.appendChild(inc.row);
       if (axis === "nz") {
         nzSlider = r.slider;
         nzBox = r.box.input;
+        nzIncSlider = inc.slider;
+        nzIncBox = inc.box.input;
       }
       wireCfgSlider(r, () => cfg.domainMult[axis], (v) => {
         cfg.domainMult = { ...cfg.domainMult, [axis]: v };
+      });
+      wireCfgSlider(inc, () => cfg.domainInc[axis], (v) => {
+        cfg.domainInc = { ...cfg.domainInc, [axis]: v };
       });
     }
 
@@ -1023,11 +1018,13 @@ export function makeWorkbench(
         height.slider.value = "0";
         height.box.set(0);
       }
-      // the −z (floor) domain clearance is the ground while grounded — disable
-      // it then (mirrors the Elevation rule, inverted: elevation needs a ground,
-      // the floor clearance doesn't).
+      // the −z (floor) domain clearance + its increment are the ground while
+      // grounded — disable both then (mirrors the Elevation rule, inverted:
+      // elevation needs a ground, the floor clearance doesn't).
       if (nzSlider) nzSlider.disabled = cfg.ground;
       if (nzBox) nzBox.disabled = cfg.ground;
+      if (nzIncSlider) nzIncSlider.disabled = cfg.ground;
+      if (nzIncBox) nzIncBox.disabled = cfg.ground;
       syncDims();
     }
 
@@ -1043,6 +1040,121 @@ export function makeWorkbench(
       live();
       commit();
     });
+
+    // ---- Mesh (per object) ----
+    // Refinement + boundary layer — the object's OWN bake settings (its
+    // BakeConfig, global to the object across workbenches), committed on
+    // change (no live preview — the mesh display doesn't change).
+    const meshGroup = collapsible("Mesh", "perobj-mesh", priorOpen);
+    perObjHost.appendChild(meshGroup.det);
+    const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
+    const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
+      [
+        ["coarse", "Coarse"],
+        ["medium", "Medium"],
+        ["fine", "Fine"],
+      ],
+      (v) => {
+        cfg.meshRefinement = v;
+        commit();
+      }
+    );
+    refineSlot.appendChild(refineSeg);
+    refineBtns.forEach((b, v) => b.classList.toggle("active", v === cfg.meshRefinement));
+    const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
+    blTgl.classList.toggle("active", cfg.boundaryLayer);
+    blTgl.addEventListener("click", () => {
+      cfg.boundaryLayer = !cfg.boundaryLayer;
+      blTgl.classList.toggle("active", cfg.boundaryLayer);
+      commit();
+    });
+    meshGroup.body.append(refineRow, blRow);
+
+    // ---- Solving (per object) ----
+    // The three wind quantities — speed / θ / φ — each with its OWN base slider
+    // + its own independent sweep, plus the turbulence model + the iteration
+    // count. All on the object's OWN BakeConfig (the base sliders are the
+    // sweeps' starts). θ shows the UI's polar frame (0 = straight down, 90 =
+    // horizontal) and stores `windElevation = 90 − θ` (thetaDeg is its own
+    // inverse). The three sweeps + model + iterations were the old shared
+    // batch conditions — now every object solves under its own.
+    const solvingGroup = collapsible("Solving", "perobj-solving", priorOpen);
+    perObjHost.appendChild(solvingGroup.det);
+    const speed = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
+    const theta = sliderRow("θ", 0, 180, 1, "°", 0);
+    const phi = sliderRow("φ", 0, 360, 1, "°", 0);
+    const oSpeedSweep = sweepGroup("speed", " m/s", 1, [1, 30, 0.5], [1, 100, 1]);
+    const oThetaSweep = sweepGroup("theta", "°", 0, [0, 180, 1], [1, 180, 1]);
+    const oPhiSweep = sweepGroup("phi", "°", 0, [0, 360, 1], [1, 360, 1]);
+    oPhiSweep.end.row.title = "360 wraps to 0° (full circle)";
+    const { row: modelRow, slot: modelSlot } = makeLabelledRow("Model");
+    const { seg: modelSeg, btns: modelBtns } = makeSegGroup<TurbulenceModel>(
+      [
+        ["kOmegaSST", "k-ω SST"],
+        ["kEpsilon", "k-ε"],
+      ],
+      (v) => {
+        cfg.turbulenceModel = v;
+        commit();
+      }
+    );
+    modelSlot.appendChild(modelSeg);
+    modelBtns.forEach((b, v) => b.classList.toggle("active", v === cfg.turbulenceModel));
+    const iter = sliderRow("Iterations", 100, 3000, 100, "", 0);
+    solvingGroup.body.append(
+      speed.row,
+      oSpeedSweep.toggleRow,
+      oSpeedSweep.sub,
+      theta.row,
+      oThetaSweep.toggleRow,
+      oThetaSweep.sub,
+      phi.row,
+      oPhiSweep.toggleRow,
+      oPhiSweep.sub,
+      modelRow,
+      iter.row
+    );
+    wireCfgSlider(speed, () => cfg.windSpeed, (v) => {
+      cfg.windSpeed = v;
+    });
+    wireCfgSlider(theta, () => thetaDeg(cfg.windElevation), (v) => {
+      cfg.windElevation = thetaDeg(v);
+    });
+    wireCfgSlider(phi, () => cfg.windAzimuth, (v) => {
+      cfg.windAzimuth = v;
+    });
+    // iterations never change what the preview draws — no live re-render
+    wireCfgSlider(iter, () => cfg.iterations, (v) => {
+      cfg.iterations = v;
+    }, false);
+    // The three sweeps: toggle flips `enabled` (shows/hides the End/steps
+    // block), the block's sliders edit `end` / `steps` — all on THIS object's
+    // config via the immutable `withSweep` (rebinding `cfg`).
+    const oSweeps = [oSpeedSweep, oThetaSweep, oPhiSweep];
+    const syncSweeps = (): void => {
+      for (const g of oSweeps) {
+        const s = sweepOf(cfg, g.key);
+        g.sub.style.display = s.enabled ? "" : "none";
+        g.toggle.classList.toggle("active", s.enabled);
+        setSweepGroup(g, s);
+      }
+    };
+    for (const g of oSweeps) {
+      g.toggle.addEventListener("click", () => {
+        cfg = withSweep(cfg, g.key, { enabled: !sweepOf(cfg, g.key).enabled });
+        syncSweeps();
+        live();
+        commit();
+      });
+      wireCfgSlider(g.end, () => sweepOf(cfg, g.key).end, (v) => {
+        cfg = withSweep(cfg, g.key, { end: v });
+      });
+      wireCfgSlider(g.steps, () => sweepOf(cfg, g.key).steps, (v) => {
+        cfg = withSweep(cfg, g.key, { steps: v });
+      });
+    }
+    syncSweeps();
+
     syncFlip();
     syncGround();
     syncPerObject = syncGround; // syncConditions re-applies this after its blanket re-enable
@@ -1167,9 +1279,7 @@ export function makeWorkbench(
       newBtn.classList.remove("wb-newpulse");
       return;
     }
-    const c = a.project.conditions;
     const n = a.project.objectIds.length;
-    const m = comboCount(c); // the speed × θ × φ combinations (1 when nothing swept)
     newBtn.classList.toggle("wb-newpulse", a.record === null && n === 0);
     const g = cardGates(n, a.project.setupDone); // the walkthrough: objects → setup → solving
     const flow = document.createElement("div");
@@ -1180,14 +1290,12 @@ export function makeWorkbench(
       , g.objects)
     );
     flow.appendChild(arrow());
-    const onSweeps = [
-      c.sweepSpeed.enabled && "speed",
-      c.sweepTheta.enabled && "θ",
-      c.sweepPhi.enabled && "φ",
-    ]
-      .filter(Boolean)
-      .join(" + ");
-    const sweepLine = onSweeps ? `sweep: ${onSweeps}` : "sweep off";
+    // The sweep line + job count are PER-OBJECT (each object's own BakeConfig):
+    // the batch runs the SUM of each object's own speed × θ × φ combinations,
+    // so resolving them needs each object's config — rendered asynchronously
+    // ("…" first, then filled in).
+    const sweepLine = n === 0 ? "sweep off" : "sweep: …";
+    const jobLine = n === 0 ? "0 jobs" : "… jobs";
     flow.appendChild(
       cardBlock("2", "SETUP", sweepLine, "", () => navTo("conditions"), g.setup)
     );
@@ -1196,13 +1304,42 @@ export function makeWorkbench(
       cardBlock(
         "3",
         "SOLVING",
-        `${n * m} job${n * m === 1 ? "" : "s"}`, // the count only — no "n × m =" formula
+        jobLine, // the count only — no "n × m =" formula
         "model · run · convergence per object",
         () => navTo("solve"),
         g.solving
       )
     );
     overviewBody.appendChild(flow);
+    if (n === 0) return;
+    const token = a.project.objectIds.join(" "); // stale-render guard for the async fill
+    void (async () => {
+      const objs = a.project.objectIds
+        .map((id) => objects.find((o) => o.id === id))
+        .filter((o): o is UploadedObject => Boolean(o));
+      const cfgs = await Promise.all(
+        objs.map(async (o) => {
+          try {
+            return (await resolvedObjectConfig(o)).config;
+          } catch {
+            return null; // an unreadable PLY contributes 0 jobs + no sweeps
+          }
+        })
+      );
+      if (active !== a || a.project.objectIds.join(" ") !== token) return; // superseded
+      const jobs = cfgs.reduce((sum, c) => sum + (c ? comboCount(c) : 0), 0);
+      const parts: string[] = [];
+      for (const key of ["speed", "theta", "phi"] as const) {
+        const cnt = cfgs.filter((c) => c && sweepOf(c, key).enabled).length;
+        if (cnt > 0) {
+          const label = key === "theta" ? "θ" : key === "phi" ? "φ" : "speed";
+          parts.push(cnt === n ? label : `${label} ${cnt}/${n}`);
+        }
+      }
+      const metas = flow.querySelectorAll(".wb-cardmeta");
+      metas[1]!.textContent = parts.length ? `sweep: ${parts.join(" + ")}` : "sweep off";
+      metas[2]!.textContent = `${jobs} job${jobs === 1 ? "" : "s"}`;
+    })();
   }
 
   function arrow(): HTMLElement {
@@ -1661,15 +1798,19 @@ function disposeMesh(bm: BuildingMesh): void {
  *  preview (refreshPreview) needs exactly this — and the solve path will reuse
  *  it when SOLVING is re-wired — so the default/coalesce rules can't drift.
  *  Throws on an unreadable PLY (callers that tolerate that wrap the call). */
-async function resolvedObjectConfig(
-  obj: UploadedObject
-): Promise<{ config: BakeConfig; maxDim: number }> {
+async function resolvedObjectConfig(obj: UploadedObject): Promise<{
+  config: BakeConfig;
+  maxDim: number;
+  bbox: BBox;
+}> {
   const bm = parseBuildingPly(obj.ply);
-  const maxDim = objectMaxDim(bm.bbox);
+  const bbox = bm.bbox;
+  const maxDim = objectMaxDim(bbox);
   disposeMesh(bm);
   const saved = await bakeConfigStore.get(obj.id);
   return {
     config: coalesceBakeConfig(saved, defaultBakeConfig(obj.id, maxDim, Date.now())),
     maxDim,
+    bbox, // the UN-scaled PLY bbox — the domain re-derivation's input
   };
 }

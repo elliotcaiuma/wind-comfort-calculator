@@ -75,6 +75,17 @@ export const DOMAIN_PRESET_FACTOR: Record<DomainPreset, number> = {
   large: 8,
 };
 
+/** The default per-axis domain increment: 0 m — the pure multiplier clearance
+ *  (no fixed gap). `DomainMultipliers` shape, metre units. */
+export const ZERO_DOMAIN_INC: DomainMultipliers = {
+  px: 0,
+  nx: 0,
+  py: 0,
+  ny: 0,
+  pz: 0,
+  nz: 0,
+};
+
 /** Which domain preset (if any) these multipliers match — ALL six values must
  *  equal the preset's factor; `null` = custom (no preset active). This compares
  *  the STORED multipliers; the −z (floor) face is forced to a 0 OFFSET while
@@ -112,6 +123,23 @@ export type MeshRefinement = "coarse" | "medium" | "fine";
  *  default (matches the case_template's k-ω SST solver). */
 export type TurbulenceModel = "kOmegaSST" | "kEpsilon";
 
+/** A single sweepable quantity's sweep, per object (Workbench SETUP): off →
+ *  the object's single BASE value is used; on → divide the range base →
+ *  `end` into `steps` EQUAL parts, sweeping the `steps + 1` resulting values
+ *  (first = base, last = `end`). The base slider above the toggle IS the
+ *  start, so there is no separate start — `end` / `steps` are the only two
+ *  controls. `end` is in the quantity's own units: m/s for wind speed,
+ *  DEGREES for the other two — `sweepTheta.end` in θ (polar from +z, the UI
+ *  display frame; the base θ is the object's `windElevation` through the
+ *  `90 − el` conversion) and `sweepPhi.end` in φ (azimuth, = `windAzimuth`).
+ *  For φ the range is circular — `end = 360` means "full circle back to 0°";
+ *  speed and θ are plain linear ranges. */
+export interface QuantitySweep {
+  enabled: boolean;
+  end: number;
+  steps: number; // N equal parts of base → end → N+1 values (first base, last end)
+}
+
 /** The per-object bake configuration, persisted in the browser (keyed by
  *  objectId). All angles are degrees; wind follows the flowDirection convention
  *  (azimuth = the direction the wind blows TOWARD, 0 = +x; elevation + = up). */
@@ -140,10 +168,23 @@ export interface BakeConfig {
   /** the six per-axis domain multipliers (the user's control) — see
    *  {@link DomainMultipliers}. Per object, never shared. */
   domainMult: DomainMultipliers;
-  /** freestream speed, m/s. */
+  /** the six per-axis FIXED metre increments, added on top of each
+   *  multiplier's clearance (clearance = `domainMult × own dim` + this): a
+   *  constant gap no matter how big the object is. Same per-axis shape as
+   *  {@link DomainMultipliers}; 0 everywhere by default. Per object, never
+   *  shared. */
+  domainInc: DomainMultipliers;
+  /** freestream speed, m/s — the base value, and the START of the speed sweep
+   *  when it's on. */
   windSpeed: number;
-  windAzimuth: number;
-  windElevation: number;
+  windAzimuth: number; // φ — base; also the φ sweep's start
+  windElevation: number; // θ is 90 − el — base; also the θ sweep's start
+  /** the object's own per-quantity wind sweeps (Workbench SETUP) — each OFF
+   *  runs the single base value above; each ON sweeps base → end in equal
+   *  parts. Per object, never shared across a batch. */
+  sweepSpeed: QuantitySweep;
+  sweepTheta: QuantitySweep;
+  sweepPhi: QuantitySweep;
   /** overall mesh density (coarse/medium/fine). */
   meshRefinement: MeshRefinement;
   /** whether the bake adds near-wall (boundary-layer) refinement. */
@@ -179,9 +220,16 @@ export function defaultBakeConfig(
     // solving.
     domain: ratioOffsets(maxDimM, 7),
     domainMult: { ...DEFAULT_DOMAIN_MULT },
+    domainInc: { ...ZERO_DOMAIN_INC },
     windSpeed: 10,
     windAzimuth: 0,
     windElevation: 0,
+    // all three sweeps OFF (the base value runs alone) — end/steps pre-seeded
+    // with sensible defaults so the first ON run is meaningful: 10→15 m/s
+    // (1 part), θ90→135° (1 part), φ0→315° in 7 parts = the 8-direction circle.
+    sweepSpeed: { enabled: false, end: 15, steps: 1 },
+    sweepTheta: { enabled: false, end: 135, steps: 1 },
+    sweepPhi: { enabled: false, end: 315, steps: 7 },
     meshRefinement: "medium",
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
@@ -193,8 +241,9 @@ export function defaultBakeConfig(
 /** Merge a saved config over the defaults, so every field — including ones added
  *  to {@link BakeConfig} after the record was written — has a value. Saved fields
  *  win where present; a field missing from an older record (the four mesh/solver
- *  fields, pre-3C-S3) falls back to the default rather than surfacing as
- *  `undefined` in the Setup controls. */
+ *  fields, pre-3C-S3, and the three wind-sweep fields, pre-per-object-Solving)
+ *  falls back to the default rather than surfacing as `undefined` in the Setup
+ *  controls. */
 export function coalesceBakeConfig(
   saved: Partial<BakeConfig> | undefined,
   defaults: BakeConfig
@@ -258,28 +307,33 @@ export function ratioOffsets(
   return { px: offset, nx: offset, py: offset, ny: offset, pz: offset, nz: ground ? 0 : offset };
 }
 
-/** The six metre clearances a set of per-axis MULTIPLIERS implies, measured off
- *  the PLACED object's OWN size: +x/−x = N × width, +y/−y = N × depth, +z/−z =
- *  N × height. This is the per-object, per-axis replacement for `ratioOffsets`
- *  (a single shared ratio off the max dim): each axis sizes off its OWN
- *  dimension, and each of the six directions carries its own multiplier.
- *  `nz` (the −z floor clearance) is `0` when grounded — the floor is the ground
- *  ({@link domainBox} then floors at z=0) — or `nz × height` when free. */
+/** The six metre clearances a set of per-axis MULTIPLIERS + fixed metre
+ *  INCREMENTS implies, measured off the PLACED object's OWN size: each face's
+ *  clearance = `N × the object's own dimension along that axis` (N = the axis's
+ *  multiplier, +x/−x off the width, +y/−y off the depth, +z/−z off the height)
+ *  **+ the axis's fixed increment (metres)** — a gap that stays constant no
+ *  matter how big the object is. This is the per-object, per-axis replacement
+ *  for `ratioOffsets` (a single shared ratio off the max dim): each axis sizes
+ *  off its OWN dimension, and each of the six directions carries its own
+ *  multiplier and its own increment. `nz` (the −z floor clearance) is `0` when
+ *  grounded — the floor is the ground ({@link domainBox} then floors at z=0) —
+ *  or `nz × height + inc.nz` when free. */
 export function multiplierOffsets(
   placed: BBox,
   m: DomainMultipliers,
+  inc: DomainMultipliers,
   ground = true
 ): DomainOffsets {
   const w = placed.max[0]! - placed.min[0]!;
   const d = placed.max[1]! - placed.min[1]!;
   const h = placed.max[2]! - placed.min[2]!;
   return {
-    px: m.px * w,
-    nx: m.nx * w,
-    py: m.py * d,
-    ny: m.ny * d,
-    pz: m.pz * h,
-    nz: ground ? 0 : m.nz * h,
+    px: m.px * w + inc.px,
+    nx: m.nx * w + inc.nx,
+    py: m.py * d + inc.py,
+    ny: m.ny * d + inc.ny,
+    pz: m.pz * h + inc.pz,
+    nz: ground ? 0 : m.nz * h + inc.nz,
   };
 }
 

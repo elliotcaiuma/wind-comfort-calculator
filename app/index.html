@@ -867,6 +867,47 @@
         opacity: 0.45;
         cursor: not-allowed;
       }
+      /* ---- the Sync section (bottom of the SETUP panel) ----
+         Ticks which of the selected object's settings to copy to EVERY OTHER
+         object in this workbench. The design system has no checkbox primitive
+         yet — a native checkbox + label row, skinned to the panel (UI-GUIDE
+         §3i). The Sync button sits bottom-right (the user's placement). */
+      .wb-sync {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+      }
+      .wb-syncrow {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        font-size: 0.8rem;
+        color: #e6edf3;
+        cursor: pointer;
+        user-select: none;
+      }
+      .wb-syncrow input[type="checkbox"] {
+        width: 0.85rem;
+        height: 0.85rem;
+        margin: 0;
+        accent-color: #2a9df4;
+        cursor: inherit;
+        flex: none;
+      }
+      .wb-syncrow:has(input:disabled) {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .wb-syncbtn {
+        display: flex;
+        justify-content: flex-end; /* the Sync button, bottom-right of the tab */
+        margin-top: 0.2rem;
+      }
+      .wb-syncbtn .reset-view {
+        width: auto; /* the shared .reset-view is width:100% — don't stretch */
+        padding: 0.3rem 0.85rem;
+        font-size: 0.8rem;
+      }
       /* ---- Solve detail: the Run-batch row + a summary line + the job rows,
          each with a status badge + a progress bar + a per-row convergence
          canvas (.wb-jobcanvas). ---- */
