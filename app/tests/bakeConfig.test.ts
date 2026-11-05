@@ -17,11 +17,13 @@ import {
   multiplierOffsets,
   objectMaxDim,
   placeFlipped,
+  presetOf,
   ratioOffsets,
   scaleBox,
   transformForBake,
   transformThreeVertices,
   unsupportedSolveReason,
+  DOMAIN_PRESET_FACTOR,
   type BakeConfig,
   type DomainMultipliers,
   type DomainOffsets,
@@ -102,6 +104,27 @@ describe("objectMaxDim / scaleBox / ratio offsets", () => {
     expect(multiplierOffsets(placed, m, false)).toEqual({
       px: 10, nx: 10, py: 4, ny: 4, pz: 6, nz: 12,
     });
+  });
+});
+
+describe("presetOf (which S/M/L preset the six multipliers match)", () => {
+  const all = (f: number): DomainMultipliers => ({
+    px: f, nx: f, py: f, ny: f, pz: f, nz: f,
+  });
+  it("matches each preset when all six faces equal its factor", () => {
+    expect(presetOf(all(DOMAIN_PRESET_FACTOR.small))).toBe("small");
+    expect(presetOf(all(DOMAIN_PRESET_FACTOR.medium))).toBe("medium");
+    expect(presetOf(all(DOMAIN_PRESET_FACTOR.large))).toBe("large");
+  });
+  it("is null for a custom mix (any one face off the preset)", () => {
+    const m = all(4);
+    m.px = 5; // one face off → no preset active
+    expect(presetOf(m)).toBeNull();
+    // the default 3× (not a preset factor) is custom too
+    expect(presetOf(all(3))).toBeNull();
+  });
+  it("the preset factors are the standard CFD sizing (2×/4×/8×)", () => {
+    expect(DOMAIN_PRESET_FACTOR).toEqual({ small: 2, medium: 4, large: 8 });
   });
 });
 

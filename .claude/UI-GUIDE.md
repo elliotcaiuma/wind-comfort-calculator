@@ -152,6 +152,15 @@ For an **independent ON/OFF** (not mutually exclusive). Used for the overlays
   (dim). Clicking flips the class and state.
 - A toggle can be `disabled` (`.tgl:disabled`, opacity 0.45) — e.g. the Force
   arrows button is disabled when the loaded case has no forces block.
+- **Self-labelled: no redundant left word.** When the toggle's own text already
+  says what it switches, it does NOT also get a `display-rowlabel` to its left
+  ("Ground [Ground]" is wrong). Use `makeTglRow(text)` (ui/row.ts): the button
+  is the row's only child and keeps the shared `.tgl` `width: 100%` skin, so it
+  stretches across the row's full horizontal space — the same full-width skin
+  the Viewer's Display-overlay toggles use. The labelled `makeLabelledRow` shape is for generic
+  controls whose label carries the meaning (a bare slider under "Speed", a
+  Coarse/Medium/Fine seg under "Refinement"). This self-labelling rule applies
+  to **all** buttons, not just toggles (see §7).
 
 ### 3c. Themed dropdown — any `<select>`
 
@@ -340,5 +349,13 @@ the old "azimuth".
    grouped blocks are collapsible `metrics-section`s, not bespoke cards.
 4. **Show/hide via `sync*()`** (§4) on build + every relevant handler + `sync()`.
 5. **Value readouts** go through `editableValue.ts` so they stay typeable.
-6. **Fact-check on :5174** (headless CDP), then `/code-review`, then commit
+6. **Self-labelled buttons take the label slot.** A button (toggle, action, or
+   segmented option) whose own text already names the control gets NO separate
+   label word to its left. A row-level toggle uses `makeTglRow` and keeps the
+   full-width `.tgl` skin; a compact action cluster (the flip X/Y/Z + Reset
+   row) follows the same no-redundant-word rule but keeps its own compact
+   `.reset-view` skin. Only add a `display-rowlabel` when the control is
+   generic and the label supplies the meaning (a bare slider under "Speed").
+   Don't print the same word twice on one row.
+7. **Fact-check on :5174** (headless CDP), then `/code-review`, then commit
    (house per-stage loop — see `CLAUDE.md`).

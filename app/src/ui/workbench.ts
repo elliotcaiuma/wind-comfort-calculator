@@ -37,11 +37,12 @@ import {
   MAX_NAME_LEN,
   type UploadedObject,
 } from "../data/objectModel";
-import { makeLabelledRow, makeSegGroup } from "./row";
+import { makeLabelledRow, makeSegGroup, makeTglRow } from "./row";
 import { makeNumberBox } from "./editableValue";
 import {
   type BakeConfig,
   type DomainMultipliers,
+  type DomainPreset,
   type MeshRefinement,
   type TurbulenceModel,
   coalesceBakeConfig,
@@ -52,6 +53,8 @@ import {
   scaleBox,
   objectMaxDim,
   IDENTITY_FLIP,
+  DOMAIN_PRESET_FACTOR,
+  presetOf,
   transformThreeVertices,
 } from "../data/bakeConfig";
 import { thetaDeg } from "../data/cases";
@@ -273,6 +276,21 @@ export function makeWorkbench(
   condBody.append(previewWrap, panel);
   const preview = makePreview(previewWrap);
 
+  // The preview's ground-grid on/off (UI-GUIDE §3b toggle) — session display
+  // state, NOT part of the BakeConfig or the .wcc (it's a view setting, like the
+  // Viewer's ground-plane overlay): on by default, resets on reload. The row is
+  // created once here (so the toggle survives an object switch, which rebuilds
+  // the per-object sections) but APPENDED at the top of the Domain section's
+  // body in buildPerObjectSection.
+  const { row: gridRow, tgl: gridTgl } = makeTglRow("Grid");
+  gridTgl.classList.add("active"); // the grid starts on
+  let gridOn = true;
+  gridTgl.addEventListener("click", () => {
+    gridOn = !gridOn;
+    gridTgl.classList.toggle("active", gridOn);
+    preview.setGrid(gridOn);
+  });
+
   // The object switcher is a `<select>` dropdown (the viewer's case/velocity
   // picker, same shared skin) — the one-of-N choice that picks which object the
   // per-object settings + preview target. The option set changes as objects are
@@ -290,18 +308,23 @@ export function makeWorkbench(
   perObjHost.className = "wb-perobj";
   panel.appendChild(perObjHost);
 
-  // The three wind quantities, each with a BASE value (used when its sweep is
-  // off) + an independent sweep (toggle + start + end + step). All live under
-  // the SOLVING section — the old separate Wind section is gone (the wind is
-  // merged into its sweep). Speed is m/s; θ (polar) and φ (azimuth) are degrees.
+  // The three wind quantities, each with a BASE value (the value when its sweep
+  // is OFF, and the START when it's ON) + an independent sweep (toggle + end +
+  // number of equal steps). All live under the SOLVING section — the old
+  // separate Wind section is gone (the wind is merged into its sweep). Speed
+  // is m/s; θ (polar) and φ (azimuth) are degrees.
   const speedRow = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
-  speedRow.row.title = "wind speed — used when the speed sweep is off";
+  speedRow.row.title = "wind speed — the base value, and the START of the speed sweep when it's on";
   const thetaRow = sliderRow("θ", 0, 180, 1, "°", 0);
-  thetaRow.row.title = "polar angle from straight up — 90° is horizontal (base, used when the θ sweep is off)";
+  thetaRow.row.title = "polar angle from straight up — 90° is horizontal; the base value and the START of the θ sweep";
   const phiRow = sliderRow("φ", 0, 359, 1, "°", 0);
-  phiRow.row.title = "azimuth (base, used when the φ sweep is off)";
-  // One sweep sub-group: a toggle row (always visible) + a Start/End/Step block
-  // (`sub`) that shows only while the toggle is on. `range` tuples are [min,max,step].
+  phiRow.row.title = "azimuth — the base value and the START of the φ sweep";
+  // One sweep sub-group: a toggle row (always visible) + an End / step-count
+  // block (`sub`) that shows only while the toggle is on. The sweep STARTS at
+  // the base value (the slider directly above this sub-group), so only End +
+  // "Number of steps" are needed here — the range base → end is divided into
+  // N equal parts (N+1 values, first base, last end). `range` tuples are
+  // [min,max,step].
   interface SliderRow {
     row: HTMLElement;
     slider: HTMLInputElement;
@@ -311,37 +334,34 @@ export function makeWorkbench(
     key: SweepKey;
     toggle: HTMLButtonElement;
     toggleRow: HTMLElement;
-    start: SliderRow;
     end: SliderRow;
-    step: SliderRow;
-    sub: HTMLElement; // the Start/End/Step block — hidden while the sweep is off
+    steps: SliderRow; // the "Number of steps" row (integer, no unit)
+    sub: HTMLElement; // the End / step-count block — hidden while the sweep is off
   }
   const sweepGroup = (
     key: SweepKey,
     unit: string,
     decimals: number,
-    start: [number, number, number],
     end: [number, number, number],
-    step: [number, number, number]
+    steps: [number, number, number]
   ): SweepGroup => {
     const label = key === "theta" ? "θ" : key === "phi" ? "φ" : "speed";
-    const { row: toggleRow, slot: tslot } = makeLabelledRow(`Sweep ${label}`);
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "tgl";
-    toggle.textContent = "Sweep";
-    tslot.appendChild(toggle);
-    const s = sliderRow("Start", start[0], start[1], start[2], unit, decimals);
+    // SELF-LABELLED (UI-GUIDE §3b): the button's own text names the quantity
+    // ("Sweep speed" / "Sweep θ" / "Sweep φ"), so there is no left label — the
+    // full-width `.tgl` button is the row's only child (the same full-width
+    // skin the Viewer's Display-overlay toggles use).
+    const { row: toggleRow, tgl: toggle } = makeTglRow(`Sweep ${label}`);
     const e = sliderRow("End", end[0], end[1], end[2], unit, decimals);
-    const st = sliderRow("Step", step[0], step[1], step[2], unit, decimals);
+    const stepsRow = sliderRow("Number of steps", steps[0], steps[1], steps[2], "", 0);
+    stepsRow.row.title = "the range from the value above to End, divided into this many equal parts (parts + 1 values)";
     const sub = document.createElement("div");
     sub.className = "wb-sweepsub";
-    sub.append(s.row, e.row, st.row);
-    return { key, toggle, toggleRow, start: s, end: e, step: st, sub };
+    sub.append(e.row, stepsRow.row);
+    return { key, toggle, toggleRow, end: e, steps: stepsRow, sub };
   };
-  const speedSweep = sweepGroup("speed", " m/s", 1, [1, 30, 0.5], [1, 30, 0.5], [0.5, 30, 0.5]);
-  const thetaSweep = sweepGroup("theta", "°", 0, [0, 180, 1], [0, 180, 1], [1, 180, 1]);
-  const phiSweep = sweepGroup("phi", "°", 0, [0, 360, 1], [0, 360, 1], [1, 180, 1]);
+  const speedSweep = sweepGroup("speed", " m/s", 1, [1, 30, 0.5], [1, 100, 1]);
+  const thetaSweep = sweepGroup("theta", "°", 0, [0, 180, 1], [1, 180, 1]);
+  const phiSweep = sweepGroup("phi", "°", 0, [0, 360, 1], [1, 360, 1]);
   phiSweep.end.row.title = "360 wraps to 0° (full circle)";
   const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
   const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
@@ -353,12 +373,7 @@ export function makeWorkbench(
     (v) => mutateCond({ meshRefinement: v }, true)
   );
   refineSlot.appendChild(refineSeg);
-  const { row: blRow, slot: blSlot } = makeLabelledRow("Boundary layer");
-  const blTgl = document.createElement("button");
-  blTgl.type = "button";
-  blTgl.className = "tgl";
-  blTgl.textContent = "Boundary layer";
-  blSlot.appendChild(blTgl);
+  const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
   const { row: modelRow, slot: modelSlot } = makeLabelledRow("Model");
   const { seg: modelSeg, btns: modelBtns } = makeSegGroup<TurbulenceModel>(
     [
@@ -449,9 +464,8 @@ export function makeWorkbench(
       mutateQuantitySweep(g.key, { enabled: !on }, true);
       previewConditionsLive();
     });
-    wireSlider(g.start, (v) => mutateQuantitySweep(g.key, { start: v }, false), true);
     wireSlider(g.end, (v) => mutateQuantitySweep(g.key, { end: v }, false), true);
-    wireSlider(g.step, (v) => mutateQuantitySweep(g.key, { step: v }, false), true);
+    wireSlider(g.steps, (v) => mutateQuantitySweep(g.key, { steps: v }, false), true);
   }
   objectSel.addEventListener("change", () => {
     selectedId = objectSel.value || null;
@@ -465,8 +479,8 @@ export function makeWorkbench(
     mutateCond({ boundaryLayer: !a.project.conditions.boundaryLayer }, true);
   });
 
-  /** Show/hide each sweep's Start/End/Step block + toggle its on-state, from the
-   *  three independent `enabled` flags. */
+  /** Show/hide each sweep's End / step-count block + toggle its on-state, from
+   *  the three independent `enabled` flags. */
   function syncSweepRows(): void {
     const c = active?.project.conditions;
     const on: Record<SweepKey, boolean> = c
@@ -531,12 +545,10 @@ export function makeWorkbench(
   }
 
   const setSweepGroup = (g: SweepGroup, s: QuantitySweep): void => {
-    g.start.slider.value = String(s.start);
-    g.start.box.set(s.start);
     g.end.slider.value = String(s.end);
     g.end.box.set(s.end);
-    g.step.slider.value = String(s.step);
-    g.step.box.set(s.step);
+    g.steps.slider.value = String(s.steps);
+    g.steps.box.set(s.steps);
   };
 
   function syncConditions(): void {
@@ -837,8 +849,13 @@ export function makeWorkbench(
       preview.setConfig(cfg);
     };
 
-    const flipGroup = collapsible("Ground face (flip)", "perobj-flip", priorOpen);
-    perObjHost.appendChild(flipGroup.det);
+    // The object's own orientation + size — ONE "Object setting" section: the
+    // flip row (which face sits on the ground) + the scale slider + the live
+    // size readout. (Was two sections — "Ground face (flip)" + "Scale" — merged
+    // because they're one thing: how the object is placed in its domain, and
+    // Reset restores both at once.)
+    const objectGroup = collapsible("Object setting", "perobj-object", priorOpen);
+    perObjHost.appendChild(objectGroup.det);
     const flipRow = document.createElement("div");
     flipRow.className = "wb-fliprow";
     (["x", "y", "z"] as const).forEach((axis) => {
@@ -851,10 +868,15 @@ export function makeWorkbench(
       });
       flipRow.appendChild(b);
     });
+    const scale = sliderRow("Scale", 0.001, 1000, 0.001, " ×", 3);
     const resetBtn = actionBtn("Reset");
+    resetBtn.title = "reset the flip AND the scale to their defaults (identity flip, 1×)";
     resetBtn.addEventListener("click", () => {
       cfg.flip = { ...IDENTITY_FLIP };
-      syncFlip();
+      cfg.scale = 1; // the default scale — the raw PLY units are metres
+      scale.slider.value = "1";
+      scale.box.set(1);
+      syncFlip(); // the "flip none" state + the size readout
       live();
       commit();
     });
@@ -862,17 +884,11 @@ export function makeWorkbench(
     const flipState = document.createElement("span");
     flipState.className = "wb-flipstate";
     flipRow.appendChild(flipState);
-    flipGroup.body.appendChild(flipRow);
-
-    const scaleGroup = collapsible("Scale", "perobj-scale", priorOpen);
-    perObjHost.appendChild(scaleGroup.det);
-    const scale = sliderRow("Scale", 0.001, 1000, 0.001, " ×", 3);
-    scaleGroup.body.appendChild(scale.row);
     const fmtM = (v: number): string =>
       v >= 100 ? `${Math.round(v)}` : v >= 10 ? `${v.toFixed(1)}` : `${v.toFixed(2)}`;
     const dimReadout = document.createElement("div");
     dimReadout.className = "wb-flipstate";
-    scaleGroup.body.appendChild(dimReadout);
+    objectGroup.body.append(flipRow, scale.row, dimReadout);
 
     // The scale / height / domain rows all share one shape: seed slider + box
     // from the cfg, live-preview on drag, commit on release / box entry.
@@ -897,6 +913,48 @@ export function makeWorkbench(
 
     const domainGroup = collapsible("Domain", "perobj-domain", priorOpen);
     perObjHost.appendChild(domainGroup.det);
+    // Ground & Elevation live at the top of the domain section (no separate
+    // tab): the ground decides the floor (the −z clearance below), and the
+    // elevation seats the object on it — both shape the domain.
+    const { row: groundRow, tgl: groundTgl } = makeTglRow("Ground");
+    domainGroup.body.appendChild(groundRow);
+    const height = sliderRow("Elevation", 0, maxDim * 10, maxDim / 10 || 1, " m", 2);
+    domainGroup.body.appendChild(height.row);
+    // The Grid toggle (created once at panel level, above) sits below them —
+    // a view setting for the preview, grouped with the domain shape it frames.
+    domainGroup.body.appendChild(gridRow);
+    const domainAxes: (keyof DomainMultipliers)[] = ["px", "py", "pz", "nx", "ny", "nz"];
+    const domainRows: Partial<Record<keyof DomainMultipliers, SliderRow>> = {};
+    // The three size presets (S/M/L — the old domain-preset trio, rebased onto
+    // the per-axis multipliers): Small 2×, Medium 4×, Large 8× the object's
+    // OWN dimension on EVERY face — the object becomes ½ / ¼ / ⅛ of the domain
+    // (standard CFD sizing). Applying one sets all six multipliers. The −z
+    // (floor) multiplier is included: while grounded the floor IS the ground
+    // (multiplierOffsets forces the nz OFFSET to 0, whatever is stored), and
+    // flipping ground off later keeps the floor at the preset's clearance. The
+    // highlight tracks which preset the six current values match — dragging any
+    // slider off it deactivates the group (custom) via syncPreset.
+    const { row: presetRow, slot: presetSlot } = makeLabelledRow("Preset");
+    const { seg: presetSeg, btns: presetBtns } = makeSegGroup<DomainPreset>(
+      [
+        ["small", "Small"],
+        ["medium", "Medium"],
+        ["large", "Large"],
+      ],
+      (v) => {
+        const f = DOMAIN_PRESET_FACTOR[v];
+        cfg.domainMult = { px: f, nx: f, py: f, ny: f, pz: f, nz: f };
+        for (const axis of domainAxes) {
+          domainRows[axis]!.slider.value = String(f);
+          domainRows[axis]!.box.set(f);
+        }
+        syncDims(); // → syncPreset (the highlight) + the size readout
+        live();
+        commit();
+      }
+    );
+    presetSlot.appendChild(presetSeg);
+    domainGroup.body.appendChild(presetRow);
     // The six per-axis clearances, each N × the object's OWN dimension along
     // that axis (+x/−x off the width, +y/−y off the depth, +z/−z off the
     // height). Stored per object (each object keeps its own six values — never
@@ -912,7 +970,6 @@ export function makeWorkbench(
       ny: { label: "−y", dim: "depth" },
       nz: { label: "−z", dim: "height" },
     };
-    const domainAxes: (keyof DomainMultipliers)[] = ["px", "py", "pz", "nx", "ny", "nz"];
     let nzSlider: HTMLInputElement | null = null;
     let nzBox: HTMLInputElement | null = null;
     for (const axis of domainAxes) {
@@ -920,6 +977,7 @@ export function makeWorkbench(
       const r = sliderRow(label, 0.5, 20, 0.5, "×", 1);
       r.row.title = `${label} clearance = N × the object's ${dim}`;
       domainGroup.body.appendChild(r.row);
+      domainRows[axis] = r;
       if (axis === "nz") {
         nzSlider = r.slider;
         nzBox = r.box.input;
@@ -928,18 +986,6 @@ export function makeWorkbench(
         cfg.domainMult = { ...cfg.domainMult, [axis]: v };
       });
     }
-
-    const groundGroup = collapsible("Ground & elevation", "perobj-ground", priorOpen);
-    perObjHost.appendChild(groundGroup.det);
-    const { row: groundRow, slot: groundSlot } = makeLabelledRow("Ground");
-    const groundTgl = document.createElement("button");
-    groundTgl.type = "button";
-    groundTgl.className = "tgl";
-    groundTgl.textContent = "Ground";
-    groundSlot.appendChild(groundTgl);
-    groundGroup.body.appendChild(groundRow);
-    const height = sliderRow("Height", 0, maxDim * 10, maxDim / 10 || 1, " m", 2);
-    groundGroup.body.appendChild(height.row);
 
     function syncFlip(): void {
       const f = cfg.flip;
@@ -958,6 +1004,14 @@ export function makeWorkbench(
       const d = placed.max[1]! - placed.min[1]!;
       const h = placed.max[2]! - placed.min[2]!;
       dimReadout.textContent = `size ${fmtM(w)} × ${fmtM(d)} × ${fmtM(h)} m`;
+      syncPreset();
+    }
+    // Which domain preset (if any) the six multipliers currently match — all
+    // six equal the factor, else the group shows no active button (custom).
+    // Called from syncDims, the one path every per-object edit flows through.
+    function syncPreset(): void {
+      const match = presetOf(cfg.domainMult);
+      presetBtns.forEach((b, v) => b.classList.toggle("active", v === match));
     }
     function syncGround(): void {
       groundTgl.classList.toggle("active", cfg.ground);
@@ -970,8 +1024,8 @@ export function makeWorkbench(
         height.box.set(0);
       }
       // the −z (floor) domain clearance is the ground while grounded — disable
-      // it then (mirrors the Height rule, inverted: height needs a ground, the
-      // floor clearance doesn't).
+      // it then (mirrors the Elevation rule, inverted: elevation needs a ground,
+      // the floor clearance doesn't).
       if (nzSlider) nzSlider.disabled = cfg.ground;
       if (nzBox) nzBox.disabled = cfg.ground;
       syncDims();

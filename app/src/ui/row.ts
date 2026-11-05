@@ -17,6 +17,31 @@ export function makeLabelledRow(
   return { row, slot };
 }
 
+/** A SELF-LABELLED toggle row (UI-GUIDE §3b): the `.tgl` button carries its own
+ *  label, so there is no separate left word — the button is the row's only
+ *  child and keeps the shared `.tgl` `width: 100%` skin, so it stretches across
+ *  the row's full horizontal space, visually the same full-width skin the
+ *  Viewer's Display-overlay toggles use (the Viewer appends its `.tgl` straight
+ *  onto the panel; this wraps the button in a `.display-row`). Use it instead of
+ *  `makeLabelledRow` + a same-text button when the button text already says
+ *  what it toggles ("Ground", "Grid", "Sweep speed", "Boundary layer") — but
+ *  NOT when the control is generic and the label carries the meaning (a bare
+ *  slider under "Speed", a Coarse/Medium/Fine seg under "Refinement" keeps the
+ *  `makeLabelledRow` shape). */
+export function makeTglRow(text: string): {
+  row: HTMLElement;
+  tgl: HTMLButtonElement;
+} {
+  const row = document.createElement("div");
+  row.className = "display-row";
+  const tgl = document.createElement("button");
+  tgl.type = "button";
+  tgl.className = "tgl";
+  tgl.textContent = text;
+  row.appendChild(tgl);
+  return { row, tgl };
+}
+
 /** Build a `.seg` group from `[value, label]` pairs and wire each button to
  *  `onSelect(value)`. The highlight class is the caller's to maintain (toggle it
  *  when re-pointing the group at a state); the buttons are the group's whole

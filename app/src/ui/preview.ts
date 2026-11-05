@@ -65,6 +65,11 @@ export interface PreviewHandle {
    *  re-fit the view (the caller refits on commit via `load`). No-op until
    *  `load` has run once. */
   setConfig: (config: BakeConfig) => void;
+  /** Show / hide the preview's ground grid (the workbench's Grid toggle —
+   *  session display state, not part of the `BakeConfig`, so it never
+   *  persists). `sizeGround` copies the grid's visibility onto any grid it
+   *  recreates, so this one-shot set survives resizes + refits. */
+  setGrid: (visible: boolean) => void;
 }
 
 /** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
@@ -321,6 +326,9 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       if (!st) return;
       st.config = config;
       rebuildAll(); // mesh (flip/scale/float) + domain box (multipliers + ground) + arrow
+    },
+    setGrid: (visible) => {
+      handles.grid.visible = visible; // sizeGround preserves this across recreations
     },
   };
 }

@@ -752,12 +752,16 @@
       .wb-iconbtn:hover {
         border-color: #2a9df4;
       }
-      /* the per-object settings in the Setup detail (the restored Setup-page
-         controls — flip / scale / ground / height), under the object picker. */
+      /* the per-object settings in the Setup detail, under the object picker —
+         two collapsibles: Object setting (flip / scale / reset) + Domain
+         (ground / elevation / grid / preset / the six per-axis multipliers).
+         Gap matches `.wb-configpanel`'s 0.4rem so EVERY section boundary in
+         the panel — object picker → Object setting → Domain → Mesh → Solving —
+         has the same constant space between its tabs. */
       .wb-perobj {
         display: flex;
         flex-direction: column;
-        gap: 0.2rem;
+        gap: 0.4rem;
       }
       /* The Setup panel's collapsible groups — the viewer tab's
          <details class="metrics-section"> + <summary> (the disclosure arrow),
@@ -846,9 +850,10 @@
       .wb-configpanel .display-row {
         min-width: 0;
       }
-      /* a sweep's Start/End/Step block — indented under its always-visible
-         "Sweep X" toggle row so the base value + its optional sweep read as
-         one group. Shown/hidden (display) by the toggle in workbench.ts. */
+      /* a sweep's End + step-count block — indented under its always-visible
+         self-labelled "Sweep X" toggle row so the base value + its optional
+         sweep read as one group. Shown/hidden (display) by the toggle in
+         workbench.ts. */
       .wb-sweepsub {
         display: flex;
         flex-direction: column;

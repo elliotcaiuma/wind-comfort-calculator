@@ -64,6 +64,32 @@ export const DEFAULT_DOMAIN_MULT: DomainMultipliers = {
   nz: 3,
 };
 
+/** The three domain-size presets (S/M/L — the old preset trio, rebased onto the
+ *  per-axis multipliers): every face clears N × the object's OWN dimension
+ *  along that axis, so the object is 1/2, 1/4, 1/8 of the domain — standard CFD
+ *  domain sizing. Small 2×, Medium 4×, Large 8×. */
+export type DomainPreset = "small" | "medium" | "large";
+export const DOMAIN_PRESET_FACTOR: Record<DomainPreset, number> = {
+  small: 2,
+  medium: 4,
+  large: 8,
+};
+
+/** Which domain preset (if any) these multipliers match — ALL six values must
+ *  equal the preset's factor; `null` = custom (no preset active). This compares
+ *  the STORED multipliers; the −z (floor) face is forced to a 0 OFFSET while
+ *  grounded by {@link multiplierOffsets}, so the stored `nz` only takes effect
+ *  in free-air — a preset applied while grounded still sets `nz`, so flipping
+ *  ground off later keeps the floor clearance at the preset's value. */
+export function presetOf(mult: DomainMultipliers): DomainPreset | null {
+  const vals = [mult.px, mult.nx, mult.py, mult.ny, mult.pz, mult.nz];
+  for (const p of ["small", "medium", "large"] as const) {
+    const f = DOMAIN_PRESET_FACTOR[p];
+    if (vals.every((v) => v === f)) return p;
+  }
+  return null;
+}
+
 /** A discrete 90° flip: how many quarter-turns to apply about each FOAM axis
  *  (each 0..3; 1 = one 90° right-hand turn). Composed x→y→z. Identity = zero.
  *  This is how the user picks which face is the ground: each axis flip turns the

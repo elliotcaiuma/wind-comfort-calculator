@@ -28,9 +28,9 @@ describe("defaultConditions", () => {
       windSpeed: 10,
       windTheta: 90,
       basePhi: 0,
-      sweepSpeed: { enabled: false, start: 5, end: 15, step: 5 },
-      sweepTheta: { enabled: false, start: 45, end: 135, step: 45 },
-      sweepPhi: { enabled: false, start: 0, end: 315, step: 45 },
+      sweepSpeed: { enabled: false, end: 15, steps: 1 },
+      sweepTheta: { enabled: false, end: 135, steps: 1 },
+      sweepPhi: { enabled: false, end: 315, steps: 7 },
       meshRefinement: "medium",
       boundaryLayer: true,
       turbulenceModel: "kOmegaSST",
@@ -243,7 +243,9 @@ describe("validateProject — the honest load guard", () => {
   it("migrates a legacy single `sweep` (φ-only) onto sweepPhi; the other two default off", () => {
     // A file saved before the 3-quantity split carries the old `conditions.sweep`
     // (startDeg/endDeg/stepDeg). It must still load, mapped onto sweepPhi, with
-    // sweepSpeed + sweepTheta defaulting off (§6 sensible ranges).
+    // sweepSpeed + sweepTheta defaulting off (§6 sensible ranges). `startDeg` is
+    // dropped — the φ sweep now starts at the file's base φ, not the explicit
+    // start — and stepDeg maps to an equal-part count (315 ÷ 45 = 7 parts).
     const j = JSON.parse(good());
     delete j.conditions.sweepSpeed;
     delete j.conditions.sweepTheta;
@@ -251,9 +253,32 @@ describe("validateProject — the honest load guard", () => {
     j.conditions.sweep = { enabled: true, startDeg: 45, endDeg: 315, stepDeg: 45 };
     const w = validateProject(j);
     expect(w).not.toBeNull();
-    expect(w!.conditions.sweepPhi).toEqual({ enabled: true, start: 45, end: 315, step: 45 });
-    expect(w!.conditions.sweepSpeed).toEqual({ enabled: false, start: 5, end: 15, step: 5 });
-    expect(w!.conditions.sweepTheta).toEqual({ enabled: false, start: 45, end: 135, step: 45 });
+    expect(w!.conditions.sweepPhi).toEqual({ enabled: true, end: 315, steps: 7 });
+    expect(w!.conditions.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
+    expect(w!.conditions.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+  });
+  it("migrates a legacy per-sweep fixed `step` onto a step count (pre-change files) — still loads", () => {
+    // A file saved before the step→step-count change carries an explicit `start`
+    // + fixed `step` per sweep. It must still load: the `start` is dropped (the
+    // sweep now starts at the base value) and the fixed step maps to
+    // N = span ÷ step equal parts (clamped to the control range).
+    const j = JSON.parse(good());
+    j.conditions.sweepSpeed = { enabled: true, start: 10, end: 20, step: 5 }; // base 10, span 10 → N 2
+    j.conditions.sweepTheta = { enabled: true, start: 90, end: 180, step: 45 }; // base 90, span 90 → N 2
+    j.conditions.sweepPhi = { enabled: true, start: 0, end: 315, step: 45 }; // base 0, span 315 → N 7
+    const w = validateProject(j);
+    expect(w).not.toBeNull();
+    expect(w!.conditions.sweepSpeed).toEqual({ enabled: true, end: 20, steps: 2 });
+    expect(w!.conditions.sweepTheta).toEqual({ enabled: true, end: 180, steps: 2 });
+    expect(w!.conditions.sweepPhi).toEqual({ enabled: true, end: 315, steps: 7 });
+  });
+  it("a legacy `step` that can't be derived falls back to the default step count (lenient, not a reject)", () => {
+    const j = JSON.parse(good());
+    j.conditions.sweepSpeed = { enabled: true, end: 15, step: 0 }; // step ≤ 0 → default count
+    const j2 = JSON.parse(good());
+    j2.conditions.sweepPhi = { enabled: true, end: 315, step: 999 }; // N rounds to 0 → clamped to 1
+    expect(validateProject(j)?.conditions.sweepSpeed).toEqual({ enabled: true, end: 15, steps: 1 });
+    expect(validateProject(j2)?.conditions.sweepPhi).toEqual({ enabled: true, end: 315, steps: 1 });
   });
   it("ignores a legacy shared domain field (domainRatio / domainPreset) — files still load", () => {
     // The domain is now per-object (each object's BakeConfig.domainMult), so the
@@ -269,25 +294,22 @@ describe("validateProject — the honest load guard", () => {
     j2.conditions.domainPreset = "medium";
     expect(validateProject(j2)?.objectIds).toEqual(["o1"]);
   });
-  it("rejects: sweep values outside the per-quantity control ranges", () => {
-    // φ start/end ∈ [0,360]
+  it("rejects: a sweep end or step count outside the per-quantity control ranges", () => {
+    // φ steps ∈ [1,360]
     const j = JSON.parse(good());
-    j.conditions.sweepPhi.start = 400;
+    j.conditions.sweepPhi.steps = 361;
     expect(validateProject(j)).toBeNull();
-    // φ step ∈ [1,180]
-    const j2 = JSON.parse(good());
-    j2.conditions.sweepPhi.step = 360;
-    expect(validateProject(j2)).toBeNull();
     // θ end ∈ [0,180]
+    const j2 = JSON.parse(good());
+    j2.conditions.sweepTheta.end = 181;
+    expect(validateProject(j2)).toBeNull();
+    // speed end ∈ [1,30]
     const j3 = JSON.parse(good());
-    j3.conditions.sweepTheta.end = 181;
+    j3.conditions.sweepSpeed.end = 31;
     expect(validateProject(j3)).toBeNull();
-    // speed start/end ∈ [1,30]
+    // a non-integer step count is a corrupt file — not a rounding to do
     const j4 = JSON.parse(good());
-    j4.conditions.sweepSpeed.end = 31;
+    j4.conditions.sweepSpeed.steps = 2.5;
     expect(validateProject(j4)).toBeNull();
-    const j5 = JSON.parse(good());
-    j5.conditions.sweepSpeed.start = 0;
-    expect(validateProject(j5)).toBeNull();
   });
 });

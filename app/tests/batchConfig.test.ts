@@ -1,9 +1,9 @@
 // Phase 5 W2: the Workbench batch's pure seams (data/batchConfig.ts) — the
 // `group-ply-name` drop naming (single file keeps the plain base name), the
-// three independent per-quantity sweeps (speed / θ linear, φ circular), the
-// job-count product, and the batch job expansion (objects outer, the
-// speed × θ × φ combinations inner). Spec:
-// .claude/WORKBENCH-REQUIREMENTS.md §5.
+// three independent per-quantity sweeps (each base → end in N EQUAL parts →
+// N+1 values; speed / θ linear, φ circular), the job-count product, and the
+// batch job expansion (objects outer, the speed × θ × φ combinations inner).
+// Spec: .claude/WORKBENCH-REQUIREMENTS.md §5.
 import { describe, expect, it } from "vitest";
 import { MAX_NAME_LEN } from "../src/data/objectModel";
 import {
@@ -21,7 +21,7 @@ import {
 } from "../src/data/batchConfig";
 import { type BBox } from "../src/viewer/geometry";
 
-const offSweep = (): QuantitySweep => ({ enabled: false, start: 0, end: 315, step: 45 });
+const offSweep = (): QuantitySweep => ({ enabled: false, end: 315, steps: 7 });
 const conds = (patch: Partial<BatchConditions> = {}): BatchConditions => ({
   windSpeed: 10,
   windTheta: 90,
@@ -36,46 +36,51 @@ const conds = (patch: Partial<BatchConditions> = {}): BatchConditions => ({
   ...patch,
 });
 
-describe("sweepAngles (φ — circular)", () => {
-  it("steps an inclusive range from start to end", () => {
-    expect(sweepAngles(0, 315, 45)).toEqual([0, 45, 90, 135, 180, 225, 270, 315]);
+describe("sweepAngles (φ — circular, N equal parts)", () => {
+  it("divides base → end into N equal parts (N+1 values, base first)", () => {
+    expect(sweepAngles(0, 315, 7)).toEqual([0, 45, 90, 135, 180, 225, 270, 315]);
+    expect(sweepAngles(90, 180, 2)).toEqual([90, 135, 180]);
   });
-  it("a step that does not divide the range stops at the last value ≤ end", () => {
-    expect(sweepAngles(0, 100, 30)).toEqual([0, 30, 60, 90]);
+  it("end 360 wraps to 0 — N parts of a full circle give exactly N directions", () => {
+    expect(sweepAngles(0, 360, 8)).toEqual([0, 45, 90, 135, 180, 225, 270, 315]);
+    expect(sweepAngles(0, 360, 4)).toEqual([0, 90, 180, 270]);
   });
-  it("end 360 wraps to 0 — a full circle with no duplicate first angle", () => {
-    expect(sweepAngles(0, 360, 45)).toEqual([0, 45, 90, 135, 180, 225, 270, 315]);
+  it("wraps mid-circle (end < start continues past 360, base first)", () => {
+    expect(sweepAngles(315, 45, 3)).toEqual([315, 345, 15, 45]);
   });
-  it("wraps mid-circle (end < start continues past 360 back to end)", () => {
-    expect(sweepAngles(315, 45, 45)).toEqual([0, 45, 315]);
+  it("rounds uneven divisions to 3 decimals (90° in 7 parts)", () => {
+    expect(sweepAngles(0, 90, 7)).toEqual([0, 12.857, 25.714, 38.571, 51.429, 64.286, 77.143, 90]);
   });
-  it("normalizes off-grid starts to [0, 360) and de-duplicates", () => {
-    expect(sweepAngles(350, 50, 10)).toEqual([0, 10, 20, 30, 40, 50, 350]);
+  it("normalizes an off-grid base to [0, 360)", () => {
+    expect(sweepAngles(370, 50, 4)).toEqual([10, 20, 30, 40, 50]);
   });
-  it("a single-angle range is just that angle", () => {
+  it("a single-angle range (base = end) is just that angle, whatever N", () => {
     expect(sweepAngles(90, 90, 45)).toEqual([90]);
   });
-  it("clamps a sub-degree step to 1 (no infinite loop, ≤ 360 values)", () => {
-    const a = sweepAngles(0, 359, 0.25);
-    expect(a.length).toBe(360);
-    expect(a[0]).toBe(0);
-    expect(a[a.length - 1]).toBe(359);
+  it("clamps a sub-1 part count to 1 (no empty list)", () => {
+    expect(sweepAngles(0, 315, 0)).toEqual([0, 315]);
+    expect(sweepAngles(0, 315, -5)).toEqual([0, 315]);
   });
 });
 
-describe("sweepValues (speed / θ — linear)", () => {
-  it("steps an inclusive range from start to end", () => {
-    expect(sweepValues(5, 15, 5)).toEqual([5, 10, 15]);
+describe("sweepValues (speed / θ — linear, N equal parts)", () => {
+  it("divides base → end into N equal parts (N+1 values, base first)", () => {
+    expect(sweepValues(10, 20, 2)).toEqual([10, 15, 20]);
+    expect(sweepValues(5, 15, 4)).toEqual([5, 7.5, 10, 12.5, 15]);
   });
-  it("keeps fractional values to 3 decimals", () => {
-    expect(sweepValues(5, 8, 0.5)).toEqual([5, 5.5, 6, 6.5, 7, 7.5, 8]);
+  it("rounds uneven divisions to 3 decimals", () => {
+    expect(sweepValues(0, 1, 3)).toEqual([0, 0.333, 0.667, 1]);
+    expect(sweepValues(10, 20, 3)).toEqual([10, 13.333, 16.667, 20]);
   });
-  it("a non-positive step or end < start → the single start value", () => {
-    expect(sweepValues(10, 15, 0)).toEqual([10]);
-    expect(sweepValues(15, 10, 5)).toEqual([15]);
+  it("a single-value range (base = end) is just that value, whatever N", () => {
+    expect(sweepValues(10, 10, 4)).toEqual([10]);
   });
-  it("stops at the last value ≤ end when the step doesn't divide the range", () => {
-    expect(sweepValues(0, 100, 30)).toEqual([0, 30, 60, 90]);
+  it("a downward range divides downward (end < base is not a point)", () => {
+    expect(sweepValues(20, 10, 2)).toEqual([20, 15, 10]);
+  });
+  it("clamps a sub-1 part count to 1 (no empty list)", () => {
+    expect(sweepValues(10, 20, 0)).toEqual([10, 20]);
+    expect(sweepValues(10, 20, -2)).toEqual([10, 20]);
   });
 });
 
@@ -86,21 +91,21 @@ describe("per-quantity values + comboCount", () => {
     expect(thetaValues(c)).toEqual([90]);
     expect(phiValues(c)).toEqual([0]);
   });
-  it("a swept quantity → its range (the base value is ignored)", () => {
+  it("a swept quantity → base → end in N equal parts (the base value is the sweep's start)", () => {
     const c = conds({
-      sweepSpeed: { enabled: true, start: 5, end: 15, step: 5 },
-      sweepTheta: { enabled: true, start: 45, end: 135, step: 45 },
-      sweepPhi: { enabled: true, start: 0, end: 315, step: 45 },
+      sweepSpeed: { enabled: true, end: 20, steps: 2 }, // base 10 → [10, 15, 20]
+      sweepTheta: { enabled: true, end: 135, steps: 1 }, // base 90 → [90, 135]
+      sweepPhi: { enabled: true, end: 315, steps: 7 }, // base 0 → the full circle
     });
-    expect(speedValues(c)).toEqual([5, 10, 15]);
-    expect(thetaValues(c)).toEqual([45, 90, 135]);
+    expect(speedValues(c)).toEqual([10, 15, 20]);
+    expect(thetaValues(c)).toEqual([90, 135]);
     expect(phiValues(c)).toEqual([0, 45, 90, 135, 180, 225, 270, 315]);
   });
   it("comboCount = the product of the three per-quantity lists (1 when nothing swept)", () => {
     expect(comboCount(conds())).toBe(1);
     const c = conds({
-      sweepSpeed: { enabled: true, start: 5, end: 15, step: 5 }, // 3 speeds
-      sweepTheta: { enabled: true, start: 45, end: 90, step: 45 }, // 2 θ
+      sweepSpeed: { enabled: true, end: 20, steps: 2 }, // base 10 → [10,15,20] = 3
+      sweepTheta: { enabled: true, end: 135, steps: 1 }, // base 90 → [90,135] = 2
     });
     expect(comboCount(c)).toBe(3 * 2 * 1); // × 1 φ
   });
@@ -155,8 +160,8 @@ describe("batchJobs", () => {
     { id: "b", name: "tower-2" },
   ];
   it("expands objects OUTER × (speed × θ × φ) INNER (the first object's whole sweep runs first)", () => {
-    // only φ swept (0/45/90), speed + θ off → 3 combos
-    const c = conds({ sweepPhi: { enabled: true, start: 0, end: 90, step: 45 } });
+    // only φ swept (base 0 → 0/45/90), speed + θ off → 3 combos
+    const c = conds({ sweepPhi: { enabled: true, end: 90, steps: 2 } });
     expect(batchJobs(objects, c)).toEqual([
       { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 0 },
       { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 45 },
@@ -171,9 +176,10 @@ describe("batchJobs", () => {
   });
   it("three quantities swept → the cartesian product per object (speed outermost, φ innermost)", () => {
     const c = conds({
-      sweepSpeed: { enabled: true, start: 5, end: 10, step: 5 }, // 2 speeds
-      sweepTheta: { enabled: true, start: 90, end: 90, step: 45 }, // 1 θ
-      sweepPhi: { enabled: true, start: 0, end: 45, step: 45 }, // 2 φ
+      windSpeed: 5, // the base is the sweep's start
+      sweepSpeed: { enabled: true, end: 10, steps: 1 }, // base 5 → [5, 10]
+      sweepTheta: { enabled: true, end: 90, steps: 1 }, // base 90 → [90] (base = end)
+      sweepPhi: { enabled: true, end: 45, steps: 1 }, // base 0 → [0, 45]
     });
     expect(batchJobs([objects[0]!], c)).toEqual([
       { objectId: "a", objectName: "tower-1", speed: 5, thetaDeg: 90, phiDeg: 0 },

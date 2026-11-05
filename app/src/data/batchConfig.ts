@@ -20,16 +20,19 @@ import { thetaDeg } from "./cases";
 import { cleanName, MAX_NAME_LEN } from "./objectModel";
 import { type BBox } from "../viewer/geometry";
 
-/** A single sweepable quantity's sweep (Panel 2): off → the single base value
- *  is used; on → step `step` from `start` to `end` (inclusive). `start` / `end`
- *  / `step` are in the quantity's own units — m/s for wind speed, degrees for
- *  θ (polar) and φ (azimuth). For φ, `end = 360` means "full circle back to
- *  0°" (handled by {@link sweepAngles}); speed and θ are plain linear ranges. */
+/** A single sweepable quantity's sweep (Panel 2): off → the single BASE value
+ *  is used; on → divide the range base → `end` into `steps` EQUAL parts,
+ *  sweeping the `steps + 1` resulting values (first = base, last = `end`).
+ *  The base slider at the top of the quantity IS the start, so there is no
+ *  separate start — `end` / `steps` are the only two controls. `end` is in
+ *  the quantity's own units (m/s for wind speed, degrees for θ (polar) and
+ *  φ (azimuth)); `steps` is a plain count (≥ 1). For φ the range is circular
+ *  — `end = 360` means "full circle back to 0°" (handled by {@link
+ *  sweepAngles}); speed and θ are plain linear ranges. */
 export interface QuantitySweep {
   enabled: boolean;
-  start: number;
   end: number;
-  step: number;
+  steps: number; // N equal parts of base → end → N+1 values (first base, last end)
 }
 
 /** The shared condition set one batch runs under (Panel 2's state). `windTheta`
@@ -40,72 +43,75 @@ export interface QuantitySweep {
  *  {@link bakeConfigForJob} — so the conditions hold only wind / sweep / mesh /
  *  solver. */
 export interface BatchConditions {
-  windSpeed: number; // m/s — base, used when the speed sweep is off
-  windTheta: number; // polar from +z, degrees — base (90 = horizontal)
-  basePhi: number; // azimuth, degrees — base, used when the φ sweep is off
-  sweepSpeed: QuantitySweep; // optional sweep over wind speed (m/s)
-  sweepTheta: QuantitySweep; // optional sweep over θ (polar, degrees)
-  sweepPhi: QuantitySweep; // optional sweep over φ (azimuth, degrees)
+  windSpeed: number; // m/s — the base value, and the START of the speed sweep when it's on
+  windTheta: number; // polar from +z, degrees — base (90 = horizontal); also the θ sweep's start
+  basePhi: number; // azimuth, degrees — base; also the φ sweep's start
+  sweepSpeed: QuantitySweep; // optional speed sweep (m/s), base → end
+  sweepTheta: QuantitySweep; // optional θ sweep (polar, degrees), base → end
+  sweepPhi: QuantitySweep; // optional φ sweep (azimuth, degrees), base → end
   meshRefinement: MeshRefinement;
   boundaryLayer: boolean;
   turbulenceModel: TurbulenceModel;
   iterations: number;
 }
 
-/** The swept φ (azimuth) list: step `step`° from `start`° while ≤ the limit
- *  (inclusive), each value normalized to `[0, 360)`, de-duplicated and sorted
- *  ascending. `end = 360` wraps to 0 (no duplicate first angle); a wrapped
- *  range (`end < start`) continues increasing past 360 to `end + 360` — so
- *  315→45 step 45 is [315, 0, 45], while 45→315 is the full 8-step circle.
- *  A sub-degree step clamps to 1; non-integer steps are rounded. */
-export function sweepAngles(start: number, end: number, step: number): number[] {
-  const st = Math.max(1, Math.round(step));
-  const limit = end >= start ? end : end + 360;
-  const seen = new Set<number>();
-  let raw = start;
-  let guard = 0;
-  while (raw <= limit && guard++ < 1000) {
-    seen.add(((raw % 360) + 360) % 360);
-    raw += st;
-  }
-  return [...seen].sort((a, b) => a - b);
-}
-
-/** A plain (non-wrapping) swept list — for wind speed and θ: step `step` from
- *  `start` to `end` (inclusive), each value rounded to 3 decimals (the
- *  fractional-speed case) to keep float drift out. A non-positive step or
- *  `end < start` is a degenerate range — just the single value `start`. */
-export function sweepValues(start: number, end: number, step: number): number[] {
-  if (step <= 0 || end < start) return [start];
+/** The swept φ (azimuth) list: divide the circular range `start`° → `end`°
+ *  into `parts` EQUAL parts, returning the `parts + 1` resulting angles in
+ *  sweep order (first = `start`, last = `end`), each normalized to
+ *  `[0, 360)` and de-duplicated. `end = 360` means "full circle back to 0°" —
+ *  the final value wraps onto the first, so a full circle yields exactly
+ *  `parts` distinct angles (0→360 in 8 parts is the classic 8 directions).
+ *  A wrapped range (`end < start`) continues increasing past 360 to
+ *  `end + 360` — so 315→45 in 3 parts is [315, 345, 15, 45]. A part count
+ *  below 1 clamps to 1; non-integer counts are rounded; values are rounded to
+ *  3 decimals (e.g. 90° in 7 parts → 12.857°). */
+export function sweepAngles(start: number, end: number, parts: number): number[] {
+  const n = Math.max(1, Math.round(parts));
+  const s = ((start % 360) + 360) % 360;
+  const limit = end >= s ? end : end + 360;
   const out: number[] = [];
-  let raw = start;
-  let guard = 0;
-  while (raw <= end + 1e-9 && guard++ < 10000) {
-    out.push(Number(raw.toFixed(3)));
-    raw += step;
+  for (let i = 0; i <= n; i++) {
+    const v = Number(((((s + (i * (limit - s)) / n) % 360) + 360) % 360).toFixed(3));
+    if (!out.includes(v)) out.push(v);
   }
   return out;
 }
 
-/** The wind speeds a batch sweeps: off → the single base speed; on → the swept
- *  linear list (the base speed is ignored). */
+/** A plain (non-wrapping) swept list — for wind speed and θ: divide the range
+ *  `start` → `end` into `parts` EQUAL parts, returning the `parts + 1`
+ *  resulting values in order (first = `start`, last = `end`), each rounded to
+ *  3 decimals (the fractional case) to keep float drift out. `start = end` is
+ *  a point — just that single value. A part count below 1 clamps to 1;
+ *  non-integer counts are rounded. */
+export function sweepValues(start: number, end: number, parts: number): number[] {
+  const n = Math.max(1, Math.round(parts));
+  const out: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const v = Number((start + (i * (end - start)) / n).toFixed(3));
+    if (!out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+/** The wind speeds a batch sweeps: off → the single base speed; on → the
+ *  base→end range in `steps` equal parts (the base is the first value). */
 export function speedValues(c: BatchConditions): number[] {
   return c.sweepSpeed.enabled
-    ? sweepValues(c.sweepSpeed.start, c.sweepSpeed.end, c.sweepSpeed.step)
+    ? sweepValues(c.windSpeed, c.sweepSpeed.end, c.sweepSpeed.steps)
     : [c.windSpeed];
 }
-/** The θ (polar) values a batch sweeps: off → the single base θ; on → the swept
- *  linear list. */
+/** The θ (polar) values a batch sweeps: off → the single base θ; on → the
+ *  base→end range in `steps` equal parts (the base is the first value). */
 export function thetaValues(c: BatchConditions): number[] {
   return c.sweepTheta.enabled
-    ? sweepValues(c.sweepTheta.start, c.sweepTheta.end, c.sweepTheta.step)
+    ? sweepValues(c.windTheta, c.sweepTheta.end, c.sweepTheta.steps)
     : [c.windTheta];
 }
 /** The φ (azimuth) values a batch sweeps: off → the single base φ; on → the
- *  circular swept list (360→0 wrap, de-dup, sorted). */
+ *  circular base→end range in `steps` equal parts (360→0 wrap, de-dup). */
 export function phiValues(c: BatchConditions): number[] {
   return c.sweepPhi.enabled
-    ? sweepAngles(c.sweepPhi.start, c.sweepPhi.end, c.sweepPhi.step)
+    ? sweepAngles(c.basePhi, c.sweepPhi.end, c.sweepPhi.steps)
     : [c.basePhi];
 }
 

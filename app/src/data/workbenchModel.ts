@@ -29,17 +29,18 @@ export interface WorkbenchProject {
 }
 
 /** The doc §6 defaults for a freshly created workbench. The three sweeps start
- *  OFF; each carries a sensible range so toggling one on (without touching its
- *  start/end/step) gives a reasonable sweep — speed 5–15 step 5, θ 45–135
- *  step 45, φ the full circle 0–315 step 45. */
+ *  OFF; each carries a sensible end + step count so toggling one on (without
+ *  touching them) sweeps from the base value up — speed 10→15 in 1 part,
+ *  θ 90→135 in 1 part, φ 0→315 in 7 parts (the 8-direction full circle).
+ *  The base value IS each sweep's start. */
 export function defaultConditions(): BatchConditions {
   return {
     windSpeed: 10,
     windTheta: 90,
     basePhi: 0,
-    sweepSpeed: { enabled: false, start: 5, end: 15, step: 5 },
-    sweepTheta: { enabled: false, start: 45, end: 135, step: 45 },
-    sweepPhi: { enabled: false, start: 0, end: 315, step: 45 },
+    sweepSpeed: { enabled: false, end: 15, steps: 1 }, // base 10 → [10, 15]
+    sweepTheta: { enabled: false, end: 135, steps: 1 }, // base 90 → [90, 135]
+    sweepPhi: { enabled: false, end: 315, steps: 7 }, // base 0 → the full circle
     meshRefinement: "medium",
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
@@ -173,34 +174,75 @@ const inSet = (v: unknown, set: readonly string[]): v is string =>
 
 // Per-quantity sweep control ranges — the §6 row table as a load-time guard
 // (a value outside the control range is a corrupt/foreign file, not a
-// preference to clamp). `lo`/`hi` bound start & end; `stepLo`/`stepHi` the step.
-type SweepRange = { lo: number; hi: number; stepLo: number; stepHi: number };
+// preference to clamp). `lo`/`hi` bound the END (the sweep starts at the base
+// value, which has its own range); `partsLo`/`partsHi` the step COUNT
+// (N equal parts of base → end). `circular` marks φ (360 wraps to 0).
+type SweepRange = { lo: number; hi: number; partsLo: number; partsHi: number; circular?: boolean };
 const SWEEP_RANGES: Record<"speed" | "theta" | "phi", SweepRange> = {
-  speed: { lo: 1, hi: 30, stepLo: 0.5, stepHi: 30 }, // m/s (the Speed slider)
-  theta: { lo: 0, hi: 180, stepLo: 1, stepHi: 180 }, // polar, degrees
-  phi: { lo: 0, hi: 360, stepLo: 1, stepHi: 180 }, // azimuth, degrees (360 wraps to 0)
+  speed: { lo: 1, hi: 30, partsLo: 1, partsHi: 100 }, // m/s (end ≤ the Speed slider's max)
+  theta: { lo: 0, hi: 180, partsLo: 1, partsHi: 180 }, // polar, degrees
+  phi: { lo: 0, hi: 360, partsLo: 1, partsHi: 360, circular: true }, // azimuth (360 wraps to 0)
 };
 
-/** Validate + rebuild one quantity sweep against its control range. */
-function validSweep(v: unknown, r: SweepRange): QuantitySweep | null {
-  if (
-    !isObj(v) ||
-    typeof v.enabled !== "boolean" ||
-    !inRange(v.start as number, r.lo, r.hi) ||
-    !inRange(v.end as number, r.lo, r.hi) ||
-    !inRange(v.step as number, r.stepLo, r.stepHi)
-  )
-    return null;
-  return { enabled: v.enabled, start: v.start as number, end: v.end as number, step: v.step as number };
+/** The positive span a sweep covers, `end` − `base`; for the circular φ a
+ *  wrapped end (`end < base`) continues past 360. */
+function sweepSpan(end: number, base: number, circular: boolean): number {
+  const s = end - base;
+  return circular && s < 0 ? s + 360 : s;
 }
 
-/** The three quantity sweeps, with soft migration: a file carrying the new
- *  `sweepSpeed` / `sweepTheta` / `sweepPhi` (all three) is validated strictly; a
- *  file still carrying the OLD single `sweep` (the pre-change φ-only SweepConfig)
- *  is mapped onto `sweepPhi` with the other two defaulting off — so a workbench
- *  saved before the 3-quantity split keeps loading with its φ sweep intact (no
- *  version bump, no data loss). Neither present → all default off. (A hand-edited
- *  file carrying only SOME of the three new fields is treated as "none present" —
+/** The equal-part count a legacy fixed-`step` sweep maps to — N = span ÷ step,
+ *  rounded and clamped to the control range, so an old file's swept values are
+ *  preserved as closely as even division allows. Not derivable (non-positive
+ *  step, or a zero/degenerate span) → the quantity's default step count. */
+function legacyStepCount(step: number, span: number, r: SweepRange, def: number): number {
+  if (!(step > 0) || !(span > 0)) return def;
+  return Math.min(r.partsHi, Math.max(r.partsLo, Math.round(span / step)));
+}
+
+/** Validate + rebuild one quantity sweep against its control range. The new
+ *  `steps` field is a strict integer; a legacy `step` field (files saved
+ *  before the step→step-count change) is DERIVED into a step count from the
+ *  base value, or falls back to the default. A `start` field on pre-change
+ *  files is a known extra we DROP (the sweep now starts at the base value),
+ *  so it's ignored rather than validated. */
+function validSweep(
+  v: unknown,
+  r: SweepRange,
+  base: number,
+  defSteps: number
+): QuantitySweep | null {
+  if (!isObj(v) || typeof v.enabled !== "boolean" || !inRange(v.end as number, r.lo, r.hi))
+    return null;
+  const end = v.end as number;
+  let steps: number;
+  if (v.steps !== undefined) {
+    if (!Number.isInteger(v.steps as number) || !inRange(v.steps as number, r.partsLo, r.partsHi))
+      return null;
+    steps = v.steps as number;
+  } else {
+    steps = legacyStepCount(
+      v.step as number,
+      sweepSpan(end, base, Boolean(r.circular)),
+      r,
+      defSteps
+    );
+  }
+  return { enabled: v.enabled, end, steps };
+}
+
+/** The three quantity sweeps, with soft migration (called from {@link
+ *  parseConditions} AFTER the base values are range-validated, so `v.windSpeed`
+ *  / `v.windTheta` / `v.basePhi` are numbers there): a file carrying the new
+ *  `sweepSpeed` / `sweepTheta` / `sweepPhi` (all three) is validated strictly —
+ *  a pre-change `start` field is dropped (the sweep starts at the base value
+ *  now) and a pre-change fixed `step` is derived into a step count (see {@link
+ *  validSweep}); a file still carrying the OLD single `sweep` (the pre-change
+ *  φ-only SweepConfig) is mapped onto `sweepPhi` (its `startDeg` likewise
+ *  dropped, its `stepDeg` derived) with the other two defaulting off — so a
+ *  workbench saved before either change keeps loading with its φ sweep intact
+ *  (no version bump). Neither present → all default off. (A hand-edited file
+ *  carrying only SOME of the three new fields is treated as "none present" —
  *  all default off — since the app always writes all three together.) */
 function parseSweeps(v: unknown): {
   sweepSpeed: QuantitySweep;
@@ -209,10 +251,13 @@ function parseSweeps(v: unknown): {
 } | null {
   if (!isObj(v)) return null;
   const def = defaultConditions();
+  const baseSpeed = v.windSpeed as number;
+  const baseTheta = v.windTheta as number;
+  const basePhi = v.basePhi as number;
   if (isObj(v.sweepSpeed) && isObj(v.sweepTheta) && isObj(v.sweepPhi)) {
-    const ss = validSweep(v.sweepSpeed, SWEEP_RANGES.speed);
-    const st = validSweep(v.sweepTheta, SWEEP_RANGES.theta);
-    const sp = validSweep(v.sweepPhi, SWEEP_RANGES.phi);
+    const ss = validSweep(v.sweepSpeed, SWEEP_RANGES.speed, baseSpeed, def.sweepSpeed.steps);
+    const st = validSweep(v.sweepTheta, SWEEP_RANGES.theta, baseTheta, def.sweepTheta.steps);
+    const sp = validSweep(v.sweepPhi, SWEEP_RANGES.phi, basePhi, def.sweepPhi.steps);
     if (!ss || !st || !sp) return null;
     return { sweepSpeed: ss, sweepTheta: st, sweepPhi: sp };
   }
@@ -225,14 +270,22 @@ function parseSweeps(v: unknown): {
       !inRange(s.stepDeg as number, 1, 180)
     )
       return null;
+    const r = SWEEP_RANGES.phi;
     return {
       sweepSpeed: def.sweepSpeed,
       sweepTheta: def.sweepTheta,
+      // startDeg is dropped — the φ sweep now starts at the file's base φ (0 in
+      // a default file), not the legacy explicit start (still validated above);
+      // stepDeg maps to an equal-part count over that base → end range.
       sweepPhi: {
         enabled: s.enabled,
-        start: s.startDeg as number,
         end: s.endDeg as number,
-        step: s.stepDeg as number,
+        steps: legacyStepCount(
+          s.stepDeg as number,
+          sweepSpan(s.endDeg as number, basePhi, true),
+          r,
+          def.sweepPhi.steps
+        ),
       },
     };
   }
