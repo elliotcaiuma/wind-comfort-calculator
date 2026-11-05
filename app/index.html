@@ -862,45 +862,33 @@
         padding-left: 0.5rem;
         border-left: 1px solid #22303c;
       }
+      /* The sub block's indent eats ~23px off the 300px panel, so the End/Step
+         rows (74px label + 82px slider + 64px box + unit) would overflow
+         horizontally — and the panel's overflow-y:auto silently turns
+         overflow-x into auto (a horizontal scrollbar). 14px narrower keeps the
+         whole row visible at once. */
+      .wb-sweepsub input[type="range"] {
+        width: 68px;
+      }
       .wb-configpanel .seg-btn:disabled,
       .wb-configpanel input:disabled {
         opacity: 0.45;
         cursor: not-allowed;
       }
       /* ---- the Sync section (bottom of the SETUP panel) ----
-         Ticks which of the selected object's settings to copy to EVERY OTHER
-         object in this workbench. The design system has no checkbox primitive
-         yet — a native checkbox + label row, skinned to the panel (UI-GUIDE
-         §3i). The Sync button sits bottom-right (the user's placement). */
+         Toggles which of the selected object's settings to copy to EVERY
+         OTHER object in this workbench. Nine toggle BUTTONS — the shared
+         `.tgl` self-labelled full-width skin (makeTglRow, UI-GUIDE §3b; the
+         design system has no checkbox primitive). The Sync button sits
+         bottom-right (the user's placement). */
       .wb-sync {
         display: flex;
         flex-direction: column;
         gap: 0.35rem;
       }
-      .wb-syncrow {
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-        font-size: 0.8rem;
-        color: #e6edf3;
-        cursor: pointer;
-        user-select: none;
-      }
-      .wb-syncrow input[type="checkbox"] {
-        width: 0.85rem;
-        height: 0.85rem;
-        margin: 0;
-        accent-color: #2a9df4;
-        cursor: inherit;
-        flex: none;
-      }
-      .wb-syncrow:has(input:disabled) {
-        opacity: 0.45;
-        cursor: not-allowed;
-      }
       .wb-syncbtn {
         display: flex;
-        justify-content: flex-end; /* the Sync button, bottom-right of the tab */
+        justify-content: flex-end; /* the Sync button, bottom-right of the section */
         margin-top: 0.2rem;
       }
       .wb-syncbtn .reset-view {

@@ -366,51 +366,52 @@ export function makeWorkbench(
   objectSel.addEventListener("change", () => {
     selectedId = objectSel.value || null;
     syncObjectSelect();
-    syncSyncTab(); // the Sync SOURCE object changed
+    updateSyncEnabled(); // the Sync SOURCE object changed
     ensurePerObjectSection();
     void refreshPreview();
   });
 
   // ---- the Sync section (shared, under the per-object sections) ----
   // Every setting is per-object (each object's own BakeConfig — global to the
-  // object, shared across workbenches). Sync copies the TICKED fields — one
-  // checkbox per group — from the currently selected object to every OTHER
+  // object, shared across workbenches). Sync copies the SELECTED fields — one
+  // toggle per group — from the currently selected object to every OTHER
   // object in this workbench. Built once at panel level, NOT inside the
   // per-object host (which is rebuilt on every object switch and would lose
-  // the ticked state).
+  // the active-toggle state).
+  // The sweep items carry the quantity's BASE value AND its sweep ("+ sweep"
+  // — the base is the sweep's start, so they sync as one; applySyncFields).
   const syncItems: { key: SyncKey; label: string }[] = [
-    { key: "wind", label: "Wind (speed / θ / φ)" },
     { key: "scale", label: "Scale" },
     { key: "domain", label: "Domain (preset + 6× + inc)" },
     { key: "refinement", label: "Mesh refinement" },
     { key: "boundary", label: "Boundary layer" },
-    { key: "sweepSpeed", label: "Sweep speed" },
-    { key: "sweepTheta", label: "Sweep θ" },
-    { key: "sweepPhi", label: "Sweep φ" },
+    { key: "sweepSpeed", label: "Wind speed + sweep" },
+    { key: "sweepTheta", label: "θ + sweep" },
+    { key: "sweepPhi", label: "φ + sweep" },
     { key: "model", label: "Model" },
     { key: "iterations", label: "Iterations" },
   ];
   const syncGroup = collapsible("Sync", "wb-sync-section");
   const syncHost = document.createElement("div");
   syncHost.className = "wb-sync";
-  const syncChecks = new Map<SyncKey, HTMLInputElement>();
+  // Toggle BUTTONS — the shared `.tgl` self-labelled full-width skin
+  // (`makeTglRow`, UI-GUIDE §3b — the same rows as Ground / the sweep
+  // toggles). The user rejected checkboxes; the design system has none.
+  const syncChecks = new Map<SyncKey, HTMLButtonElement>();
   for (const item of syncItems) {
-    const rowEl = document.createElement("label");
-    rowEl.className = "wb-syncrow";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.addEventListener("change", syncSyncTab);
-    const lbl = document.createElement("span");
-    lbl.textContent = item.label;
-    rowEl.append(cb, lbl);
-    syncHost.appendChild(rowEl);
-    syncChecks.set(item.key, cb);
+    const { row, tgl } = makeTglRow(item.label);
+    tgl.addEventListener("click", () => {
+      tgl.classList.toggle("active");
+      updateSyncEnabled();
+    });
+    syncHost.appendChild(row);
+    syncChecks.set(item.key, tgl);
   }
   const syncBtnRow = document.createElement("div");
   syncBtnRow.className = "wb-syncbtn";
   const syncBtn = actionBtn("Sync");
   syncBtn.title =
-    "copy the ticked settings from the selected object to every other object in this workbench";
+    "copy the selected settings from the selected object to every other object in this workbench";
   syncBtnRow.appendChild(syncBtn);
   syncHost.appendChild(syncBtnRow);
   syncGroup.body.appendChild(syncHost);
@@ -419,12 +420,12 @@ export function makeWorkbench(
   /** Enable the Sync controls only when there's a selected object AND at least
    *  one other object to copy to; re-applied by syncConditions after its
    *  blanket re-enable (one owner per control's disabled state — UI-GUIDE §4). */
-  function syncSyncTab(): void {
+  function updateSyncEnabled(): void {
     const a = active;
     const sel = a ? previewSelectedId() : null;
     const others = a ? a.project.objectIds.filter((id) => id !== sel) : [];
     const disabled = !sel || others.length === 0;
-    for (const cb of syncChecks.values()) cb.disabled = disabled;
+    for (const tgl of syncChecks.values()) tgl.disabled = disabled;
     syncBtn.disabled = disabled;
   }
 
@@ -435,7 +436,7 @@ export function makeWorkbench(
       if (!a || !srcId) return;
       const srcObj = objects.find((o) => o.id === srcId);
       const keys = [...syncChecks.entries()]
-        .filter(([, cb]) => cb.checked)
+        .filter(([, tgl]) => tgl.classList.contains("active"))
         .map(([key]) => key);
       if (!srcObj || keys.length === 0) return;
       // the source is read from the store (the section's in-memory config
@@ -552,7 +553,7 @@ export function makeWorkbench(
     panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button").forEach((el) => {
       el.disabled = false;
     });
-    syncSyncTab();
+    updateSyncEnabled();
     syncPerObject?.(); // the per-object section's own disabled state (ground off → height, −z)
 
     syncObjectSelect();
@@ -905,7 +906,9 @@ export function makeWorkbench(
     // The Grid toggle (created once at panel level, above) sits below them —
     // a view setting for the preview, grouped with the domain shape it frames.
     domainGroup.body.appendChild(gridRow);
-    const domainAxes: (keyof DomainMultipliers)[] = ["px", "py", "pz", "nx", "ny", "nz"];
+    // paired per axis (+x −x, +y −y, +z −z) — the user reads a clearance pair
+    // as one axis, not all six positive faces then all six negative
+    const domainAxes: (keyof DomainMultipliers)[] = ["px", "nx", "py", "ny", "pz", "nz"];
     const domainRows: Partial<Record<keyof DomainMultipliers, SliderRow>> = {};
     // The three size presets (S/M/L — the old domain-preset trio, rebased onto
     // the per-axis multipliers): Small 2×, Medium 4×, Large 8× the object's
@@ -1056,6 +1059,7 @@ export function makeWorkbench(
       ],
       (v) => {
         cfg.meshRefinement = v;
+        refineBtns.forEach((b, k) => b.classList.toggle("active", k === v));
         commit();
       }
     );
@@ -1095,6 +1099,7 @@ export function makeWorkbench(
       ],
       (v) => {
         cfg.turbulenceModel = v;
+        modelBtns.forEach((b, k) => b.classList.toggle("active", k === v));
         commit();
       }
     );
@@ -1294,10 +1299,14 @@ export function makeWorkbench(
     // the batch runs the SUM of each object's own speed × θ × φ combinations,
     // so resolving them needs each object's config — rendered asynchronously
     // ("…" first, then filled in).
-    const sweepLine = n === 0 ? "sweep off" : "sweep: …";
+    // Card 2 = "sweep: off" (no quantity swept on any object) / "sweep: on"
+    // (at least one object sweeps something) on the main line, and the
+    // per-quantity OBJECT counts on the small sub line (the same small text
+    // as card 1's "upload · rename · delete"). The JOB count stays on card 3.
+    const sweepLine = n === 0 ? "sweep: off" : "sweep: …";
     const jobLine = n === 0 ? "0 jobs" : "… jobs";
     flow.appendChild(
-      cardBlock("2", "SETUP", sweepLine, "", () => navTo("conditions"), g.setup)
+      cardBlock("2", "SETUP", sweepLine, n === 0 ? "" : "…", () => navTo("conditions"), g.setup)
     );
     flow.appendChild(arrow());
     flow.appendChild(
@@ -1328,16 +1337,24 @@ export function makeWorkbench(
       );
       if (active !== a || a.project.objectIds.join(" ") !== token) return; // superseded
       const jobs = cfgs.reduce((sum, c) => sum + (c ? comboCount(c) : 0), 0);
-      const parts: string[] = [];
-      for (const key of ["speed", "theta", "phi"] as const) {
-        const cnt = cfgs.filter((c) => c && sweepOf(c, key).enabled).length;
-        if (cnt > 0) {
-          const label = key === "theta" ? "θ" : key === "phi" ? "φ" : "speed";
-          parts.push(cnt === n ? label : `${label} ${cnt}/${n}`);
-        }
-      }
+      // card 2's small sub line: the per-quantity object counts
+      // ("speed: 1 object · θ: 0 objects · φ: 1 object") — each object counts
+      // if ITS OWN sweep for that quantity is on.
+      const sweepQtys: { key: SweepKey; label: string }[] = [
+        { key: "speed", label: "speed" },
+        { key: "theta", label: "θ" },
+        { key: "phi", label: "φ" },
+      ];
+      const sweepCounts = sweepQtys.map(({ key, label }) => {
+        const c = cfgs.filter((cfg) => cfg && sweepOf(cfg, key).enabled).length;
+        return { c, text: `${label}: ${c} object${c === 1 ? "" : "s"}` };
+      });
       const metas = flow.querySelectorAll(".wb-cardmeta");
-      metas[1]!.textContent = parts.length ? `sweep: ${parts.join(" + ")}` : "sweep off";
+      const cardSubs = flow.querySelectorAll(".wb-cardsub");
+      metas[1]!.textContent = sweepCounts.some(({ c }) => c > 0) ? "sweep: on" : "sweep: off";
+      // card 2's sub is the 2nd `.wb-cardsub` (card 1's is the static
+      // "upload · rename · delete"); it exists because we render "…" first
+      cardSubs[1]!.textContent = sweepCounts.map(({ text }) => text).join(" · ");
       metas[2]!.textContent = `${jobs} job${jobs === 1 ? "" : "s"}`;
     })();
   }

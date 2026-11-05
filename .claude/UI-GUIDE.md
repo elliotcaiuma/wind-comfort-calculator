@@ -261,20 +261,17 @@ not to the Workbench's own overview). Its title/heading is small-caps + accent,
 matching the `metrics-section` summary, so the card reads as a sibling of the
 other panels.
 
-### 3i. Checkbox row — `.wb-syncrow`
-
-The design system's first (and only) checkbox — introduced for the Workbench
-SETUP **Sync** section (`.wb-sync`, under the per-object sections): a list of
-`<label class="wb-syncrow">` rows, each a **native `<input type="checkbox">`**
-+ a text span. Skinned to the panel: 0.85rem box, `accent-color: #2a9df4` (the
-accent blue — the one sanctioned "selected/on" hue, §6), 0.8rem label in the
-default text colour, 0.35rem row gap. A disabled row dims to 0.45 +
-`cursor: not-allowed` (via `:has(input:disabled)`, the same disabled state the
-panel's `.seg-btn`/`input` rows use). The Sync action button sits **bottom-right**
-of the section (`.wb-syncbtn` — `justify-content: flex-end`) in the shared
-`.reset-view` skin with `width: auto` (the header-button rule, §3e's
-workbench-override pattern — the base skin is `width: 100%`). Use this row for
-ANY future multi-select tick list; don't invent a second checkbox skin.
+The card text carries the step's live state, one fact per line: a **bold
+`.wb-cardmeta` main line** (the headline number/state) + an optional **small
+`.wb-cardsub` sub line** (detail, 0.78rem/0.6 opacity — use it for anything
+secondary; don't cram it into the meta line). The Workbench's own convention:
+card 1 `2 objects` + sub `upload · rename · delete`; card 2 `sweep: off` /
+`sweep: on` (off = no quantity swept on ANY object) + sub `speed: 1 object ·
+θ: 0 objects · φ: 1 object` (the per-quantity object counts — each object
+counts when its OWN sweep for that quantity is on); card 3 `17 jobs` (the SUM
+of each object's own speed×θ×φ combos) + sub `model · run · convergence per
+object`. While the per-object configs are being resolved the lines read
+`…` (never a stale number).
 
 ## 4. The Display panel, row by row
 
@@ -356,7 +353,7 @@ the old "azimuth".
 
 1. **Use the primitives** (§3). A new control must be one of: segmented group,
    toggle button, themed dropdown, labelled slider row, action button, text field,
-   file picker, checkbox row (§3i), or the Workbench overview card (§3h).
+   file picker, or the Workbench overview card (§3h).
 2. **Pure state first.** Put new state in a pure, unit-tested module
    (`flowConfig` / `displayConfig` / …); the DOM is a thin adapter. TDD the
    pure seam before wiring the DOM.

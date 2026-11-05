@@ -8,7 +8,7 @@
 // sends: the object's own config + the JOB's point in its own sweep. Also: the
 // `group-ply-name` drop naming, the three independent per-quantity sweeps
 // (each base → end in N EQUAL parts → N+1 values; speed / θ linear, φ
-// circular), and the Sync tab's field-copy. Spec:
+// circular), and the Sync section's field-copy. Spec:
 // .claude/WORKBENCH-REQUIREMENTS.md §5.
 import { describe, expect, it } from "vitest";
 import { MAX_NAME_LEN } from "../src/data/objectModel";
@@ -273,7 +273,7 @@ describe("bakeConfigForJob (one job → the POSTed BakeConfig)", () => {
   });
 });
 
-describe("applySyncFields (the Sync tab: copy the selected fields from one config to another)", () => {
+describe("applySyncFields (the Sync section: copy the selected fields from one config to another)", () => {
   const src = cfg({
     windSpeed: 12,
     windElevation: 20,
@@ -291,10 +291,11 @@ describe("applySyncFields (the Sync tab: copy the selected fields from one confi
   const dst = cfg({}); // fresh defaults
 
   it("copies exactly the selected fields and nothing else", () => {
-    const out = applySyncFields(dst, src, ["wind", "scale", "domain"]);
-    expect(out.windSpeed).toBe(12);
-    expect(out.windElevation).toBe(20);
-    expect(out.windAzimuth).toBe(75);
+    const out = applySyncFields(dst, src, ["scale", "domain"]);
+    // no wind key in play — the wind bases keep the destination's own values
+    expect(out.windSpeed).toBe(10);
+    expect(out.windElevation).toBe(0);
+    expect(out.windAzimuth).toBe(0);
     expect(out.scale).toBe(4);
     expect(out.domainMult).toEqual({ px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 });
     // the rest keeps the destination's own values
@@ -316,6 +317,24 @@ describe("applySyncFields (the Sync tab: copy the selected fields from one confi
     expect(src.domainMult.px).toBe(5);
   });
 
+  it("a sweep key copies the quantity's BASE value AND its sweep together", () => {
+    const out = applySyncFields(dst, src, ["sweepSpeed", "sweepTheta", "sweepPhi"]);
+    expect(out.windSpeed).toBe(12);
+    expect(out.sweepSpeed).toEqual({ enabled: true, end: 20, steps: 2 });
+    expect(out.windElevation).toBe(20);
+    expect(out.sweepTheta).toEqual({ enabled: true, end: 150, steps: 3 });
+    expect(out.windAzimuth).toBe(75);
+    expect(out.sweepPhi).toEqual({ enabled: true, end: 180, steps: 4 });
+    // each quantity travels with its own base only — no cross-copying
+    const speedOnly = applySyncFields(dst, src, ["sweepSpeed"]);
+    expect(speedOnly.windSpeed).toBe(12);
+    expect(speedOnly.windElevation).toBe(0);
+    expect(speedOnly.windAzimuth).toBe(0);
+    expect(speedOnly.sweepSpeed).toEqual({ enabled: true, end: 20, steps: 2 });
+    expect(speedOnly.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(speedOnly.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
+  });
+
   it("an empty key list changes nothing (same values, a new object)", () => {
     const out = applySyncFields(dst, src, []);
     expect(out).toEqual(dst);
@@ -324,7 +343,6 @@ describe("applySyncFields (the Sync tab: copy the selected fields from one confi
 
   it("every SyncKey lands on its own field", () => {
     const all: SyncKey[] = [
-      "wind",
       "scale",
       "domain",
       "refinement",

@@ -212,14 +212,13 @@ export function bakeConfigForJob(
 }
 
 /** What the Workbench's Sync section can copy from one object's config to the
- *  others, as one named group per checkbox (ten checkboxes). "wind" is the
- *  three base values (speed + θ via elevation + φ); "domain" is the six
- *  per-axis multipliers + their fixed metre increments (the derived offsets
- *  are re-derived by the caller).
+ *  others, as one named group per toggle button (nine). The three "sweep" keys
+ *  each carry their quantity's base value together with the sweep (see
+ *  `applySyncFields`); "domain" is the six per-axis multipliers + their fixed
+ *  metre increments (the derived offsets are re-derived by the caller).
  *  The object-placement fields (flip / ground / floatHeight) are NEVER synced
  *  — they are each object's own seating. */
 export type SyncKey =
-  | "wind"
   | "scale"
   | "domain"
   | "refinement"
@@ -232,10 +231,12 @@ export type SyncKey =
 
 /** Apply a Sync: return a copy of `dst` with exactly the `keys` fields taken
  *  from `src` (the selected source object's config); every other field keeps
- *  the destination's own value. Compound values (`domainMult`, the three
- *  sweeps) are copied deep — editing the copy can't reach the source. Pure:
- *  no store, no DOM (the Workbench loop resolves each target's saved config
- *  and persists the result). */
+ *  the destination's own value. The three sweep keys copy the quantity's BASE
+ *  value AND its sweep together ("Wind speed + sweep" / "θ + sweep" /
+ *  "φ + sweep" — the base is the sweep's start, so the two travel as one).
+ *  Compound values (`domainMult`, the three sweeps) are copied deep — editing
+ *  the copy can't reach the source. Pure: no store, no DOM (the Workbench
+ *  loop resolves each target's saved config and persists the result). */
 export function applySyncFields(
   dst: BakeConfig,
   src: BakeConfig,
@@ -244,11 +245,6 @@ export function applySyncFields(
   const out: BakeConfig = { ...dst };
   for (const key of keys) {
     switch (key) {
-      case "wind":
-        out.windSpeed = src.windSpeed;
-        out.windElevation = src.windElevation;
-        out.windAzimuth = src.windAzimuth;
-        break;
       case "scale":
         out.scale = src.scale;
         break;
@@ -263,12 +259,15 @@ export function applySyncFields(
         out.boundaryLayer = src.boundaryLayer;
         break;
       case "sweepSpeed":
+        out.windSpeed = src.windSpeed;
         out.sweepSpeed = { ...src.sweepSpeed };
         break;
       case "sweepTheta":
+        out.windElevation = src.windElevation;
         out.sweepTheta = { ...src.sweepTheta };
         break;
       case "sweepPhi":
+        out.windAzimuth = src.windAzimuth;
         out.sweepPhi = { ...src.sweepPhi };
         break;
       case "model":
