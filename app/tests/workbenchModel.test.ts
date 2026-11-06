@@ -271,6 +271,75 @@ describe("results (finished solve jobs — saved into the workbench; SOLVING-REQ
     expect(w.results[0]!).toEqual(rec({ cd: 3.1, at: 2000 }));
   });
 
+  it("a FAILED re-solve KEEPS the stored DONE record (a crash is not a value — §7.4)", () => {
+    const base = addResults(p(), [rec()]); // done, Cd 3.0
+    const w = addResults(base, [rec({ status: "failed", cd: null, resultKey: null, error: "simpleFoam FPE", at: 2000 })]);
+    expect(w).toBe(base); // nothing replaced — the same project comes back
+    expect(w.results[0]!).toEqual(rec()); // the done record + its Cd survive
+  });
+
+  it("a successful re-solve replaces a stored FAILED record (a retry that works wins)", () => {
+    const w = addResults(
+      addResults(p(), [rec({ status: "failed", cd: null, resultKey: null, error: "boom" })]),
+      [rec()]
+    );
+    expect(w.results).toEqual([rec()]);
+  });
+
+  it("a failed re-solve of a stored FAILED record updates it (newest failure text)", () => {
+    const w = addResults(
+      addResults(p(), [rec({ status: "failed", cd: null, resultKey: null, error: "boom" })]),
+      [rec({ status: "failed", cd: null, resultKey: null, error: "boom again", at: 2000 })]
+    );
+    expect(w.results).toEqual([rec({ status: "failed", cd: null, resultKey: null, error: "boom again", at: 2000 })]);
+  });
+
+  it("a failed FIRST solve is still recorded (there is no done record to keep)", () => {
+    const w = addResults(p(), [rec({ status: "failed", cd: null, resultKey: null, error: "boom" })]);
+    expect(w.results).toHaveLength(1);
+  });
+
+  it("round-trips a record WITH its convergence series (the post-run plot data — §3.9a)", () => {
+    const series = [
+      { iter: 1, residuals: { U: 0.42, p: 0.1, k: 0.3, omega: 1.2 } },
+      { iter: 2, residuals: { U: 0.2, p: 0.05, k: 0.1, omega: 0.8 }, cd: 0.581 },
+    ];
+    const w = addResults(addObjects(p(), ["o1"]), [rec({ series })]);
+    expect(projectFromJSON(projectToJSON(w))?.results[0]?.series).toEqual(series);
+  });
+
+  it("a record WITHOUT a series serializes without the field (old records stay byte-stable)", () => {
+    const w = addResults(addObjects(p(), ["o1"]), [rec()]);
+    expect(projectToJSON(w)).not.toContain('"series"');
+  });
+
+  it("drops malformed series points on load (lenient); an empty series loads as absent", () => {
+    const mk = (results: unknown): unknown => ({
+      version: 2,
+      name: "w",
+      objectIds: ["o1"],
+      setupDone: true,
+      results: [rec({ series: results as SolvedJob["series"] })],
+    });
+    const w = validateProject(mk([
+      { iter: 1, residuals: { U: 0.4, bogus: 9 } }, // unknown key dropped, point kept
+      { iter: "x", residuals: { U: 1 } }, // bad iter → point dropped
+      { iter: 2, residuals: { U: "nope" } }, // no finite residual → dataless, dropped
+      "nope",
+    ]));
+    expect(w?.results[0]?.series).toEqual([{ iter: 1, residuals: { U: 0.4 } }]);
+    expect(validateProject(mk([]))?.results[0]?.series).toBeUndefined();
+    expect(validateProject(mk("nope"))?.results[0]?.series).toBeUndefined();
+  });
+
+  it("round-trips a failed record's stage (the reload re-classifies the same as live); a missing stage loads absent", () => {
+    const w = addResults(addObjects(p(), ["o1"]), [
+      rec({ status: "failed", cd: null, resultKey: null, error: "exited on signal 8 (Floating point exception)", stage: "solving" }),
+    ]);
+    expect(projectFromJSON(projectToJSON(w))?.results[0]?.stage).toBe("solving");
+    expect(projectFromJSON(projectToJSON(addResults(addObjects(p(), ["o1"]), [rec()])))?.results[0]?.stage).toBeUndefined();
+  });
+
   it("each swept combo is a separate record (any one of speed/θ/φ differs); other objects are independent", () => {
     let w = addResults(p(), [rec()]);
     w = addResults(w, [rec({ phiDeg: 45 }), rec({ speed: 15 }), rec({ thetaDeg: 45 }), rec({ objectId: "o2" })]);

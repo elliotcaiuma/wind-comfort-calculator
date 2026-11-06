@@ -18,7 +18,10 @@
 //
 // Pure (no DOM, no IndexedDB, no crypto) — node-tested; ids are supplied by
 // the caller (the scene uses crypto.randomUUID()) so the functions stay
-// deterministic.
+// deterministic. (The `solve/contract` import is types + the EQ_KEYS const —
+// the stored `series` field keeps the plot's exact data unit.)
+
+import { EQ_KEYS, type SolvePoint } from "../solve/contract";
 
 /** One FINISHED solve job, stored so the SOLVING tab's job list survives a
  *  reload (.claude/SOLVING-REQUIREMENTS.md §6). It carries a `JobSpec`'s
@@ -30,7 +33,12 @@
  *  hashes the full config), so a row's View opens the right field even if
  *  the object's setup changed afterwards; null when the conversion never
  *  ran. `error` carries the failed job's text. `at` is the finish
- *  timestamp (the scene stamps `Date.now()`). */
+ *  timestamp (the scene stamps `Date.now()`). `series` is the job's
+ *  convergence points (the plot's data) — stored so the SOLVING tab can
+ *  redraw a finished job's convergence after a reload / workbench switch
+ *  (SOLVING-REQUIREMENTS.md §3.9a); it is absent when the job never iterated
+ *  (a pre-solve / client-blocked failure) or the record predates the field
+ *  (loads leniently, no version bump). */
 export interface SolvedJob {
   objectId: string;
   speed: number; // m/s
@@ -41,6 +49,11 @@ export interface SolvedJob {
   resultKey: string | null;
   error: string | null;
   at: number;
+  series?: SolvePoint[];
+  /** The stage a FAILED job died in ("meshing" / "solving" / "client") —
+   *  persisted so a reloaded failed row classifies the same as the live one
+   *  (failure.ts's stage-wide mesh bucket needs it). Absent for done jobs. */
+  stage?: string;
 }
 
 /** The project — what a `.wcc` file stores. `name` is user-editable in the
@@ -133,11 +146,17 @@ export function comboKey(r: {
 
 /** Record finished solve jobs on the project — the SOLVING tab persists each
  *  finished job here (SOLVING-REQUIREMENTS.md §6). A record for the same
- *  (objectId, speed, θ, φ) is SUPERSEDED in place (a re-solve replaces the
- *  old result — one row per combo); new records append, in the given order.
- *  Within one call, records that share a key are last-wins. Like the other
- *  edits here, a no-op (every record is the same reference already stored)
- *  returns `p` unchanged. */
+ *  (objectId, speed, θ, φ) is SUPERSEDED in place by a SUCCESSFUL re-solve
+ *  (one row per combo); new records append, in the given order. Within one
+ *  call, records that share a key are last-wins. Like the other edits here, a
+ *  no-op (every record is the same reference already stored, or a failed
+ *  re-solve of a stored done) returns `p` unchanged.
+ *
+ *  A FAILED re-solve KEEPS a stored DONE record (SOLVING-REQUIREMENTS §7.4,
+ *  decided 2026-11-06): a crash is not a *value* — an intermittent solver FPE
+ *  must not wipe the stored Cd + result key. A failed record still replaces a
+ *  stored FAILED one (the newest failure text wins), and a first solve with no
+ *  record is recorded whatever its status. */
 export function addResults(p: WorkbenchProject, records: SolvedJob[]): WorkbenchProject {
   if (records.length === 0) return p;
   const next = [...p.results];
@@ -149,6 +168,8 @@ export function addResults(p: WorkbenchProject, records: SolvedJob[]): Workbench
       idx.set(comboKey(r), next.length);
       next.push(r);
       changed = true;
+    } else if (next[i]!.status === "done" && r.status === "failed") {
+      continue; // a failed re-solve keeps the stored done result (§7.4)
     } else if (next[i] !== r) {
       next[i] = r;
       changed = true;
@@ -255,7 +276,8 @@ export function validateProject(json: unknown): WorkbenchProject | null {
 /** One stored finished job, parsed leniently — a malformed record (wrong
  *  types, unknown status) returns null and is dropped by the caller, never
  *  rejects the file (the same lenient-load stance as the rest of the
- *  schema). */
+ *  schema). The `series` field is optional and parsed the same way: a
+ *  missing field loads as absent, malformed points are dropped. */
 function parseSolvedJob(v: unknown): SolvedJob | null {
   if (
     !isObj(v) ||
@@ -267,6 +289,7 @@ function parseSolvedJob(v: unknown): SolvedJob | null {
   ) {
     return null;
   }
+  const series = parseSeries(v.series);
   return {
     objectId: v.objectId,
     speed: v.speed,
@@ -277,7 +300,39 @@ function parseSolvedJob(v: unknown): SolvedJob | null {
     resultKey: typeof v.resultKey === "string" ? v.resultKey : null,
     error: typeof v.error === "string" ? v.error : null,
     at: typeof v.at === "number" ? v.at : 0,
+    ...(series !== undefined ? { series } : {}),
+    ...(typeof v.stage === "string" && v.stage !== "" ? { stage: v.stage } : {}),
   };
+}
+
+/** The stored `series` field, parsed leniently — one convergence point per
+ *  entry; malformed points (wrong types) are dropped, and an empty result is
+ *  treated as absent (a record with `series: []` serializes back without the
+ *  field, byte-identical to one that never had it). */
+function parseSeries(v: unknown): SolvePoint[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const pts = v
+    .map(parseSolvedPoint)
+    .filter((x): x is SolvePoint => x !== null);
+  return pts.length > 0 ? pts : undefined;
+}
+
+/** One stored convergence point — `iter` a finite number, `residuals` the
+ *  (subset of the) known equations at finite values. Unknown residual keys
+ *  are dropped (the plot's data unit is the contract's EQ_KEYS); a point
+ *  left with NO residual is dataless and drops as well. */
+function parseSolvedPoint(v: unknown): SolvePoint | null {
+  if (!isObj(v) || typeof v.iter !== "number" || !Number.isFinite(v.iter) || !isObj(v.residuals))
+    return null;
+  const residuals: Partial<Record<(typeof EQ_KEYS)[number], number>> = {};
+  for (const k of EQ_KEYS) {
+    const x = v.residuals[k];
+    if (typeof x === "number" && Number.isFinite(x)) residuals[k] = x;
+  }
+  if (Object.keys(residuals).length === 0) return null;
+  const pt: SolvePoint = { iter: v.iter, residuals };
+  if (typeof v.cd === "number" && Number.isFinite(v.cd)) pt.cd = v.cd;
+  return pt;
 }
 
 export function projectToJSON(p: WorkbenchProject): string {
