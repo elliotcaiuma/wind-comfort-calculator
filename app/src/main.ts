@@ -782,6 +782,7 @@ async function main(): Promise<void> {
     const nameEl = document.createElement("span");
     nameEl.className = "obj-name";
     nameEl.textContent = name;
+    nameEl.title = name; // full name on hover — the span ellipsises when narrow
     const sim = document.createElement("button");
     sim.type = "button";
     sim.className = "reset-view";

@@ -45,10 +45,19 @@
         align-items: center;
         gap: 0.5rem;
         font-size: 0.85rem;
+        /* takes the top bar's remaining width and shrinks with it (the name
+           ellipsises) instead of forcing the bar to wrap on long names. */
+        flex: 1;
+        min-width: 0;
       }
       #object-mode .obj-name {
         font-weight: 600;
-        overflow-wrap: anywhere;
+        /* ellipsis, not wrap: a long object name truncates (full name on
+           hover, .obj-name's title) so the block stays on one top-bar row. */
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       #object-mode .obj-viewing {
         opacity: 0.7;
@@ -56,6 +65,8 @@
       #object-mode .reset-view {
         width: auto;
         padding: 0.2rem 0.6rem;
+        white-space: nowrap; /* "Re-solve" must not wrap to two lines when the
+                                block is squeezed (it stretched the top bar) */
       }
       /* the solved-mode wind-configuration pickers (Speed / φ / θ selects,
          built by ui/solvedPickers.ts): the same cascade the baked top-bar and
@@ -1065,13 +1076,61 @@
         color: #e66767;
         opacity: 1;
       }
-      /* the done row's "View" action (open the solved result) — a .reset-view
-         button shrunk to its label instead of the 100% width the class defaults to. */
-      .wb-jobview {
+      /* a .reset-view button shrunk to its label (the done row's View; the
+         failed row's Re-run / Fix in SETUP) instead of the 100% width the
+         class defaults to. */
+      .wb-jobview,
+      .wb-jobacts .reset-view {
         align-self: flex-start;
         width: auto;
         padding: 0.2rem 0.6rem;
         font-size: 0.76rem;
+      }
+      /* the FAILED row's actionable block (SOLVING §8): the classifier's hint
+         line + the collapsible raw log + the Re-run / Fix-in-SETUP actions. */
+      .wb-jobhint {
+        font-size: 0.78rem;
+        color: #e8b45a; /* warning amber — actionable, not an alarm */
+      }
+      .wb-joblog {
+        font-size: 0.72rem;
+      }
+      .wb-joblog summary {
+        cursor: pointer;
+        opacity: 0.7;
+      }
+      .wb-joblog pre {
+        margin: 0.3rem 0 0;
+        padding: 0.4rem 0.5rem;
+        background: #10151a;
+        border: 1px solid #22303c;
+        border-radius: 4px;
+        font-size: 0.72rem;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 180px;
+        overflow-y: auto;
+      }
+      .wb-jobacts {
+        display: flex;
+        gap: 0.4rem;
+      }
+      /* the Mesh section's pre-solve estimate — the number the server's
+         MAX_CELLS guard refuses; `.over` = the job would be blocked. */
+      .wb-estcells {
+        font-size: 0.78rem;
+        opacity: 0.85;
+        font-variant-numeric: tabular-nums;
+      }
+      .wb-estcells.over {
+        color: #e66767;
+        opacity: 1;
+      }
+      /* the scale-sanity line under the size readout (a ≥1000 m object is
+         almost certainly a mm-PLY at Scale 1.0) — empty when sane. */
+      .wb-scalewarn {
+        font-size: 0.78rem;
+        color: #e8b45a;
       }
       .wb-jobcanvas {
         width: 100%;
