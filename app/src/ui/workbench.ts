@@ -53,6 +53,7 @@ import { makeNumberBox } from "./editableValue";
 import {
   type BakeConfig,
   type DomainMultipliers,
+  type DomainOffsets,
   type DomainPreset,
   type MeshRefinement,
   type QuantitySweep,
@@ -71,6 +72,12 @@ import {
   unsupportedSolveReason,
 } from "../data/bakeConfig";
 import { thetaDeg } from "../data/cases";
+import {
+  estimateMeshCells,
+  MAX_MESH_CELLS,
+  scaleSanityWarning,
+  triangleSurfaceArea,
+} from "../data/meshEstimate";
 import { objectStore } from "../data/objectStore";
 import { bakeConfigStore } from "../data/bakeConfigStore";
 import {
@@ -108,7 +115,9 @@ import {
   type SyncKey,
 } from "../data/batchConfig";
 import { plyBytesToBase64 } from "../data/plyBase64";
+import type * as THREE from "three";
 import type { SolveEvent } from "../solve/contract";
+import { classifySolveFailure } from "../solve/failure";
 import {
   initialSolveState,
   isTerminalPhase,
@@ -136,6 +145,21 @@ function baseWind(cfg: BakeConfig): PreviewConditions {
     windAzimuth: cfg.windAzimuth,
     windElevation: cfg.windElevation,
   };
+}
+
+/** A parsed PLY's own triangle area (file units, pre-scale) — the estimate's
+ *  shell term. Both the SETUP Mesh readout (its `baseSA`) and the per-job
+ *  pre-solve estimate (`rawSaMemo`) read it off the same geometry; the caller
+ *  disposes the mesh after. `parseBuildingPly` throws on a vertex-less
+ *  buffer, so a parsed mesh always has positions — 0 is only the type's
+ *  honest "no positions" value. */
+function meshSurfaceArea(bm: BuildingMesh): number {
+  const geo = bm.mesh.geometry as THREE.BufferGeometry;
+  const posArr = geo.attributes.position
+    ? (geo.attributes.position.array as ArrayLike<number>)
+    : null;
+  const idxArr = geo.index ? (geo.index.array as ArrayLike<number>) : null;
+  return posArr ? triangleSurfaceArea(posArr, idxArr) : 0;
 }
 import { type BBox } from "../viewer/geometry";
 import { renderObjectThumb } from "../viewer/thumb";
@@ -313,6 +337,8 @@ export function makeWorkbench(
     queue = initialQueue();
     solveSelId = null;
     plotJobId = null;
+    plotCombo = null;
+    plotRecord = null;
     plotCanvas = null;
     pngBtn = null;
     liveFill = null;
@@ -390,6 +416,9 @@ export function makeWorkbench(
   let queue: QueueState = initialQueue();
   let solveSelId: string | null = null; // the SOLVING dropdown's object
   let plotJobId: string | null = null; // the job the big plot is bound to
+  let plotCombo: string | null = null; // the clicked row's combo (routes a
+  // stored-only row to its record's series — SOLVING-REQUIREMENTS §3.9a)
+  let plotRecord: SolvedJob | null = null; // the stored record a plot shows
   const terminalWaiters = new Map<string, () => void>(); // jobId → resolve
   // live-update handles, set by renderSolve for the active row
   let plotCanvas: HTMLCanvasElement | null = null; // the big plot's canvas
@@ -877,6 +906,11 @@ export function makeWorkbench(
   // persists to bakeConfigStore and resyncs through refresh() (whose
   // refreshPreview re-loads + refits).
   let sectionFor: string | null = null; // object id the current section was built for
+  // "Fix in SETUP" asked for a section open, but the per-object section may not
+  // be BUILT yet (it is lazy + async — rendered after an IDB read), so the
+  // handler can't just set `details.open`. The build consumes this one-shot
+  // intent when it renders (applied only for the object it was set for).
+  let pendingOpen: { objectId: string; section: string } | null = null;
   // The per-object section's own disabled-state owner (ground off → height
   // disabled) — syncConditions re-applies it AFTER its blanket re-enable, so the
   // two can't fight over the same controls (UI-GUIDE §4: state set in one place).
@@ -907,7 +941,10 @@ export function makeWorkbench(
     }
     const bbox = bm.bbox;
     const maxDim = objectMaxDim(bbox);
-    disposeMesh(bm); // only the pure bbox outlives the parse
+    // The PLY's own triangle area (file units, pre-scale) — the estimate's
+    // shell term; syncMeshEstimate scales it by cfg.scale².
+    const baseSA = meshSurfaceArea(bm);
+    disposeMesh(bm); // only the pure bbox + area outlive the parse
     const saved = await bakeConfigStore.get(o.id);
     if (sectionFor !== id) return; // a newer selection superseded this build
     // Preserve the user's open/closed choice per section across an object
@@ -918,6 +955,12 @@ export function makeWorkbench(
     for (const d of perObjHost.querySelectorAll<HTMLDetailsElement>("details.metrics-section")) {
       const did = d.dataset.id;
       if (did) priorOpen.set(did, d.open);
+    }
+    // "Fix in SETUP" pre-open, requested before this build existed (the
+    // handler couldn't open a detail that wasn't rendered yet).
+    if (pendingOpen && pendingOpen.objectId === id) {
+      priorOpen.set(pendingOpen.section, true);
+      pendingOpen = null;
     }
     perObjHost.replaceChildren();
     // `let`: the sweep toggles replace the whole config via `withSweep`
@@ -987,7 +1030,12 @@ export function makeWorkbench(
       v >= 100 ? `${Math.round(v)}` : v >= 10 ? `${v.toFixed(1)}` : `${v.toFixed(2)}`;
     const dimReadout = document.createElement("div");
     dimReadout.className = "wb-flipstate";
-    objectGroup.body.append(flipRow, scale.row, dimReadout);
+    // The scale-sanity warning (a ≥1000 m object is almost certainly a
+    // mm-PLY at Scale 1.0 — the 2026-11-06 divergence's cause; the mesh is
+    // size-agnostic, so this is the ONLY pre-solve signal for it).
+    const scaleWarn = document.createElement("div");
+    scaleWarn.className = "wb-scalewarn";
+    objectGroup.body.append(flipRow, scale.row, dimReadout, scaleWarn);
 
     // The scale / height / domain rows all share one shape: seed slider + box
     // from the cfg, live-preview on drag, commit on release / box entry.
@@ -1121,7 +1169,9 @@ export function makeWorkbench(
       const d = placed.max[1]! - placed.min[1]!;
       const h = placed.max[2]! - placed.min[2]!;
       dimReadout.textContent = `size ${fmtM(w)} × ${fmtM(d)} × ${fmtM(h)} m`;
+      scaleWarn.textContent = scaleSanityWarning(Math.max(w, d, h)) ?? "";
       syncPreset();
+      syncMeshEstimate(); // scale / flip / ground / elevation all change the estimate
     }
     // Which domain preset (if any) the six multipliers currently match — all
     // six equal the factor, else the group shows no active button (custom).
@@ -1180,6 +1230,7 @@ export function makeWorkbench(
         cfg.meshRefinement = v;
         refineBtns.forEach((b, k) => b.classList.toggle("active", k === v));
         commit();
+        syncMeshEstimate(); // the shell term is level-dependent
       }
     );
     refineSlot.appendChild(refineSeg);
@@ -1191,7 +1242,34 @@ export function makeWorkbench(
       blTgl.classList.toggle("active", cfg.boundaryLayer);
       commit();
     });
-    meshGroup.body.append(refineRow, blRow);
+    // The pre-solve mesh estimate (~N cells) — mirrors make_case.py's recipe
+    // (meshEstimate.ts, calibrated against a real medium solve). This is the
+    // number the server's MAX_CELLS guard refuses; over the cap it turns red
+    // here and runOne refuses the job before POSTing.
+    const estReadout = document.createElement("div");
+    estReadout.className = "wb-estcells";
+    function syncMeshEstimate(): void {
+      const placed = placeFlipped(
+        scaleBox(bbox, cfg.scale),
+        cfg.flip,
+        cfg.floatHeight,
+        cfg.ground
+      );
+      const off = multiplierOffsets(placed, cfg.domainMult, cfg.domainInc, cfg.ground);
+      const est = meshCellsFor(
+        placed,
+        off,
+        baseSA * cfg.scale * cfg.scale,
+        cfg.meshRefinement
+      );
+      estReadout.textContent =
+        `~${est.toLocaleString("en-US")} cells` +
+        (est > MAX_MESH_CELLS
+          ? ` — over the ${MAX_MESH_CELLS.toLocaleString("en-US")}-cell solver cap`
+          : "");
+      estReadout.classList.toggle("over", est > MAX_MESH_CELLS);
+    }
+    meshGroup.body.append(refineRow, blRow, estReadout);
 
     // ---- Solving (per object) ----
     // The three wind quantities — speed / θ / φ — each with its OWN base slider
@@ -1696,7 +1774,9 @@ export function makeWorkbench(
       case "done":
         return `done${cdText(st.cd)}`;
       case "failed":
-        return st.error ?? "failed";
+        // classified, not raw — "exited on signal 8 (Floating point
+        // exception)" becomes an actionable line (failure.ts §8)
+        return classifySolveFailure(st.stage, st.error).summary;
       default:
         return active ? "waiting for the solver" : "queued";
     }
@@ -1707,7 +1787,7 @@ export function makeWorkbench(
     if (m.record)
       return m.record.status === "done"
         ? `done${cdText(m.record.cd)}`
-        : m.record.error ?? "failed";
+        : classifySolveFailure(m.record.stage ?? null, m.record.error).summary;
     return "queued";
   }
 
@@ -1734,6 +1814,62 @@ export function makeWorkbench(
     st.textContent = rowStatusText(m);
     row.appendChild(st);
 
+    // A FAILED job (live, or restored from the workbench after a reload) gets
+    // the actionable treatment (SOLVING §8): the status line above is the
+    // classifier's summary, here come its hint, the raw log (when the summary
+    // compressed something away), and the two escapes — Re-run as-is (it
+    // re-resolves the CURRENT setup, so a SETUP fix is picked up) or jump to
+    // SETUP with this object's Mesh section open.
+    if (failed) {
+      const err = m.live ? (m.live.error ?? null) : (m.record?.error ?? null);
+      const cls = classifySolveFailure(
+        m.live ? (m.live.stage ?? null) : (m.record?.stage ?? null),
+        err
+      );
+      const hint = document.createElement("div");
+      hint.className = "wb-jobhint";
+      hint.textContent = cls.hint;
+      row.appendChild(hint);
+      if (err && err !== cls.summary) {
+        const log = document.createElement("details");
+        log.className = "wb-joblog";
+        const sum = document.createElement("summary");
+        sum.textContent = "raw log";
+        const pre = document.createElement("pre");
+        pre.textContent = err;
+        log.append(sum, pre);
+        row.appendChild(log);
+      }
+      const acts = document.createElement("div");
+      acts.className = "wb-jobacts";
+      const rerun = actionBtn("Re-run");
+      rerun.title = "run this job again, with its CURRENT setup";
+      rerun.disabled = runInProgress();
+      rerun.addEventListener("click", (e) => {
+        e.stopPropagation(); // not a plot selection
+        void runSpecsList([m.spec]);
+      });
+      const fix = actionBtn("Fix in SETUP");
+      fix.title = "open SETUP on this object, Mesh section open";
+      fix.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectedId = m.spec.objectId;
+        // the rebuild carries priorOpen across — pre-opening it now means the
+        // estimate readout is visible the moment SETUP lands. When the section
+        // isn't built yet (first SETUP visit after a reload), there is no
+        // detail to open — record the intent and let the lazy build apply it.
+        const meshDet = perObjHost.querySelector<HTMLDetailsElement>('details[data-id="perobj-mesh"]');
+        if (meshDet) meshDet.open = true;
+        else pendingOpen = { objectId: m.spec.objectId, section: "perobj-mesh" };
+        setView("conditions");
+        syncObjectSelect();
+        ensurePerObjectSection();
+        void refreshPreview();
+      });
+      acts.append(rerun, fix);
+      row.appendChild(acts);
+    }
+
     // The ACTIVE (running-slot) row keeps live handles so `updateSolveLive`
     // can drive its badge / status / progress bar on every SSE event — from
     // the "starting" phase onward (before the first `iter` event lands).
@@ -1758,9 +1894,15 @@ export function makeWorkbench(
       }
     }
     // the done row's View (open that job's actual solved field) — the key
-    // pins the exact config that was solved (§5.18).
+    // pins the exact config that was solved (§5.18). A FAILED live job whose
+    // combo has a stored done keeps that View too (§7.4: the failed re-solve
+    // kept the stored result, so it stays reachable without a reload).
     const key = m.live?.key ?? m.record?.resultKey ?? null;
-    if (key && (m.live ? m.live.phase === "done" : m.record?.status === "done")) {
+    const viewDone = m.live
+      ? m.live.phase === "done" ||
+        (m.live.phase === "failed" && m.record?.status === "done")
+      : m.record?.status === "done";
+    if (key && viewDone) {
       const v = actionBtn("View");
       v.classList.add("wb-jobview");
       v.title = "open this job's solved field in the Viewer";
@@ -1772,8 +1914,10 @@ export function makeWorkbench(
     }
 
     row.addEventListener("click", () => {
-      // stored-only rows have no live job → null → plotJobState falls back to
-      // the running (or last live) job; see plotJobState's doc
+      // the clicked row's combo routes plotJobState: a live job for it (this
+      // run), else — after a reload / workbench switch, when no live job
+      // exists — its stored record's persisted series (SOLVING §3.9a)
+      plotCombo = m.key;
       plotJobId = jobIdForCombo(m.key);
       renderSolve();
     });
@@ -1817,30 +1961,84 @@ export function makeWorkbench(
     return rec?.resultKey ?? null;
   }
 
+  /** A stored record as a plot-ready state (SOLVING-REQUIREMENTS §3.9a):
+   *  after a reload / workbench switch the in-memory points are gone, so the
+   *  plot draws the record's persisted `series` instead. `iters` = the last
+   *  stored iter — only the plot + PNG read this state (they plot points,
+   *  they do not draw a progress bar from it). */
+  function stateFromRecord(rec: SolvedJob): SolveUiState {
+    const last = rec.series?.[rec.series.length - 1];
+    return {
+      phase: rec.status,
+      iters: last?.iter ?? 0,
+      iter: last?.iter ?? 0,
+      stage: null,
+      points: rec.series ?? [],
+      cd: rec.cd,
+      error: rec.error,
+      key: rec.resultKey ?? undefined,
+    };
+  }
+
   /** Which job the big plot shows — validate/choose `plotJobId`, then its
-   *  SolveUiState (null only when the object has no live job at all → the
-   *  canvas shows "no data yet"). The running job is the default; a row click
-   *  picks another LIVE job. A stored-only row has no residuals of its own,
-   *  so `jobIdForCombo` returns null and the plot deliberately falls back to
-   *  the running job (or the object's last live job) rather than go blank. */
+   *  SolveUiState. A LIVE job (this run's queue) wins for an EMPTY selection:
+   *  the running job is the default, a row click picks another job of the
+   *  run. An explicit click on a row whose combo has NO live job goes to the
+   *  stored path — the generic live fallbacks are guarded by `!plotCombo`,
+   *  so after a run finishes in-session the clicked stored row's persisted
+   *  `series` is drawn, not the run's terminal job. Otherwise, when the
+   *  selected object has NO live job at all (a reload / workbench switch
+   *  cleared the in-memory points), a stored record with a persisted `series`
+   *  draws its convergence (SOLVING-REQUIREMENTS §3.9a) — the clicked row's
+   *  combo, else the object's newest finished one. Null → the canvas shows
+   *  "no data yet". A click on a stored row whose combo never iterated (no
+   *  series) honestly goes "no data yet" rather than falling back to another
+   *  job's plot. */
   function plotJobState(): SolveUiState | null {
     const sel = solveSelectedId();
     if (plotJobId) {
       const s = queue.specs.get(plotJobId);
       if (!s || s.objectId !== sel) plotJobId = null;
     }
-    if (!plotJobId && queue.activeJobId) {
+    if (!plotJobId && plotCombo) {
+      plotJobId = jobIdForCombo(plotCombo); // the clicked row's live job, if any
+    }
+    // The generic live fallbacks only fill an EMPTY selection — an explicit
+    // row click (plotCombo set) whose combo has no live job must fall to the
+    // stored-record path below, not be hijacked by the run's terminal job
+    // (which keeps its active slot after the batch drains, §4 drainQueue).
+    if (!plotJobId && !plotCombo && queue.activeJobId) {
       const s = queue.specs.get(queue.activeJobId);
       if (s && s.objectId === sel) plotJobId = queue.activeJobId;
     }
-    if (!plotJobId && sel) {
+    if (!plotJobId && !plotCombo && sel) {
       for (const [jobId, s] of queue.specs)
         if (s.objectId === sel) {
           plotJobId = jobId;
           break;
         }
     }
-    return plotJobId ? queue.results.get(plotJobId) ?? null : null;
+    if (plotJobId) {
+      plotRecord = null; // the plot shows live data
+      return queue.results.get(plotJobId) ?? null;
+    }
+    // no live job for this object — a stored record with a persisted series
+    // (SOLVING §3.9a): the clicked row's combo first, else the newest one
+    const a = active;
+    if (a && sel) {
+      const withSeries = a.project.results.filter(
+        (r) => r.objectId === sel && (r.series?.length ?? 0) > 0
+      );
+      const rec = plotCombo
+        ? withSeries.find((r) => comboKey(r) === plotCombo)
+        : withSeries.sort((x, y) => y.at - x.at)[0];
+      if (rec) {
+        plotRecord = rec;
+        return stateFromRecord(rec);
+      }
+    }
+    plotRecord = null;
+    return null;
   }
 
   function renderSolve(): void {
@@ -1877,6 +2075,8 @@ export function makeWorkbench(
     selEl.addEventListener("change", () => {
       solveSelId = selEl.value || null;
       plotJobId = null; // the plot follows the new selection's jobs
+      plotCombo = null;
+      plotRecord = null;
       renderSolve();
     });
     const solveBtn = actionBtn("Solve individual");
@@ -1906,10 +2106,21 @@ export function makeWorkbench(
     pngBtn.addEventListener("click", () => {
       const st = plotJobState();
       if (!plotCanvas || !st || st.points.length === 0) return;
+      const labelOf = (name: string, sp: number, th: number, ph: number) =>
+        `convergence-${name}-${sp}m-θ${th}-φ${ph}`;
       const spec = plotJobId ? queue.specs.get(plotJobId) : undefined;
+      const rec = plotRecord;
+      // a stored-row plot (§3.9a) has no live spec — the label from the record
       const base = spec
-        ? `convergence-${spec.objectName}-${spec.speed}m-θ${spec.thetaDeg}-φ${spec.phiDeg}`
-        : "convergence";
+        ? labelOf(spec.objectName, spec.speed, spec.thetaDeg, spec.phiDeg)
+        : rec
+          ? labelOf(
+              objects.find((o) => o.id === rec.objectId)?.name ?? rec.objectId,
+              rec.speed,
+              rec.thetaDeg,
+              rec.phiDeg
+            )
+          : "convergence";
       plotCanvas.toBlob((b) => {
         if (!b) return;
         const url = URL.createObjectURL(b);
@@ -1996,12 +2207,22 @@ export function makeWorkbench(
       setStatus("no solvable objects");
       return;
     }
-    // A job whose (object, speed, θ, φ) already has a DONE result would
-    // REPLACE that stored value — warn before running (§4.15). The combo
-    // identity is speed/θ/φ only: mesh / domain / iteration differences are
-    // irrelevant (and a stored FAILED record is not a solved value — a retry
-    // of a failed job asks nothing). OK = run everything (replace the listed
-    // values); Cancel = keep the listed values, run the rest.
+    await runSpecsList(specs);
+  }
+
+  /** Enqueue + run a list of specs to completion — the run tail, shared by
+   *  Solve / Solve all (via startRunFor) and a single failed row's Re-run.
+   *  A job whose (object, speed, θ, φ) already has a DONE result would
+   *  REPLACE that stored value — warn before running (§4.15; a Re-run of a
+   *  failed job that kept a stored done hits the same warning, which is
+   *  right: that re-run would replace the value). The combo identity is
+   *  speed/θ/φ only: mesh / domain / iteration differences are irrelevant
+   *  (and a stored FAILED record is not a solved value — a retry of a failed
+   *  job asks nothing). OK = run everything (replace the listed values);
+   *  Cancel = keep the listed values, run the rest. */
+  async function runSpecsList(specs: JobSpec[]): Promise<void> {
+    const a = active;
+    if (!a || runInProgress()) return;
     const isSupersede = (sp: JobSpec) =>
       a.project.results.some((r) => r.status === "done" && comboKey(r) === comboKey(sp));
     let runSpecs = specs;
@@ -2012,7 +2233,7 @@ export function makeWorkbench(
         .join("\n");
       if (
         !window.confirm(
-          `These jobs already have a solved value — re-solving replaces it:\n${list}\n\nOK = run everything (replaces the listed values)\nCancel = keep the listed values, run the rest`
+          `These jobs already have a solved value — re-solving replaces it:\n${list}\n\nOK = run everything (a finished re-solve replaces the listed values; a failed one keeps them)\nCancel = keep the listed values, run the rest`
         )
       ) {
         runSpecs = specs.filter((sp) => !isSupersede(sp));
@@ -2020,6 +2241,8 @@ export function makeWorkbench(
       }
     }
     plotJobId = null; // a fresh run — the plot follows the first job
+    plotCombo = null;
+    plotRecord = null;
     queue = enqueue(queue, runSpecs);
     renderSolve();
     syncRunChip(); // the header chip appears the moment the run starts
@@ -2029,17 +2252,92 @@ export function makeWorkbench(
   }
 
   /** Take specs into the active slot one at a time until the queue drains —
-   *  the batch loop. `advance` keeps the last terminal job in the slot, so a
-   *  no-op advance (same spec before/after) is the drained signal. */
+   *  the batch loop. The drained signal is an EMPTY `pending`, not "advance
+   *  left the active spec alone": a Re-run of a live failed row re-enqueues
+   *  the SAME spec reference that already sits in the active slot (the row's
+   *  `m.spec` IS `queue.activeSpec`), so an identity compare would read the
+   *  re-advance as a no-op and strand the queue pre-bindJob (activeSpec set,
+   *  activeJobId null — "running" forever, buttons locked). `advance` only
+   *  swaps the active spec when it consumes a pending one, so an empty
+   *  pending after the in-flight guard means exactly "nothing left to run"
+   *  (the last terminal job keeps its slot for the rows + end status). */
   async function drainQueue(): Promise<void> {
     for (;;) {
       if (queue.activeSpec !== null && !isActiveTerminal(queue)) return; // in flight
-      const before = queue.activeSpec;
+      if (queue.pending.length === 0) return; // drained (the terminal job keeps its slot)
       queue = advance(queue);
-      const next = queue.activeSpec;
-      if (next === null || next === before) return; // drained (the terminal job keeps its slot)
-      await runOne(next);
+      await runOne(queue.activeSpec!);
     }
+  }
+
+  /** The placed-box → estimate tail, shared by the SETUP Mesh readout and
+   *  the pre-solve cap block (SOLVING §8) so the two numbers can't drift:
+   *  per-axis domain span = the placed dim + that face's two clearances. */
+  function meshCellsFor(
+    placed: BBox,
+    domain: DomainOffsets,
+    surfaceArea: number,
+    refinement: MeshRefinement
+  ): number {
+    const w = placed.max[0]! - placed.min[0]!;
+    const d = placed.max[1]! - placed.min[1]!;
+    const h = placed.max[2]! - placed.min[2]!;
+    return estimateMeshCells({
+      dims: [w, d, h],
+      domain: [
+        w + domain.px + domain.nx,
+        d + domain.py + domain.ny,
+        h + domain.pz + domain.nz,
+      ],
+      surfaceArea,
+      refinement,
+    });
+  }
+
+  /** Raw PLY area per object id (file units) — a 16-job sweep parses the
+   *  mesh once, not once per job. */
+  const rawSaMemo = new Map<string, number>();
+
+  /** The pre-solve cell estimate for a job — the number the SETUP Mesh
+   *  readout shows and the cap block tests. `null` = the mesh couldn't be
+   *  parsed (the server's MAX_CELLS guard is then the decider). `bbox` is the
+   *  UN-scaled PLY bbox (resolvedObjectConfig's contract) — the dims are
+   *  placed exactly as bakeConfigForJob places them, so the estimate and the
+   *  solved case can't drift. */
+  function jobMeshEstimate(
+    objectId: string,
+    cfg: BakeConfig,
+    bbox: BBox,
+    plyBuf: ArrayBuffer
+  ): number | null {
+    let raw = rawSaMemo.get(objectId);
+    if (raw === undefined) {
+      let bm: BuildingMesh;
+      try {
+        bm = parseBuildingPly(plyBuf);
+      } catch {
+        return null;
+      }
+      raw = meshSurfaceArea(bm);
+      disposeMesh(bm);
+      rawSaMemo.set(objectId, raw);
+    }
+    // PLACED dims — the raw bbox is in the PLY's own units (mm for a
+    // mm-scale file); the domain offsets in cfg.domain are metres off the
+    // placed box, so the dims must be placed the same way bakeConfigForJob
+    // places them, or a 42 m tower at Scale 0.001 estimates as 42 km.
+    const placed = placeFlipped(
+      scaleBox(bbox, cfg.scale),
+      cfg.flip,
+      cfg.floatHeight,
+      cfg.ground
+    );
+    return meshCellsFor(
+      placed,
+      cfg.domain,
+      raw * cfg.scale * cfg.scale,
+      cfg.meshRefinement
+    );
   }
 
   /** Run one spec end-to-end: resolve the object, POST it, stream it to a
@@ -2057,12 +2355,14 @@ export function makeWorkbench(
     let cfg: BakeConfig;
     let bbox: BBox;
     let plyB64: string;
+    let plyBuf: ArrayBuffer;
     try {
       const r = await resolvedObjectConfig(obj);
       cfg = r.config;
       bbox = r.bbox;
       const stored = await objectStore.get(obj.id);
       if (!stored) throw new Error("object not found");
+      plyBuf = stored.ply;
       plyB64 = plyBytesToBase64(stored.ply);
     } catch (e) {
       failLocal(spec, (e as Error).message || "object unreadable");
@@ -2073,6 +2373,18 @@ export function makeWorkbench(
     const reason = unsupportedSolveReason(jobCfg);
     if (reason) {
       failLocal(spec, reason); // honest block, never a silent clamp
+      return;
+    }
+    // Pre-solve cap block (SOLVING §8): the SAME estimate the SETUP Mesh
+    // readout shows — refuse here, in seconds, rather than after minutes of
+    // meshing (the server's MAX_CELLS guard stays as the backstop). A null
+    // estimate (unreadable mesh) passes — the server decides.
+    const est = jobMeshEstimate(obj.id, jobCfg, bbox, plyBuf);
+    if (est !== null && est > MAX_MESH_CELLS) {
+      failLocal(
+        spec,
+        `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — coarsen the Mesh refinement, shrink the Domain, or reduce the Scale in SETUP`
+      );
       return;
     }
     try {
@@ -2129,11 +2441,13 @@ export function makeWorkbench(
 
   /** Record a finished job in the workbench (SOLVING-REQUIREMENTS.md §6): build
    *  a `SolvedJob` from the job's spec + terminal state and supersede-or-append
-   *  it to `project.results`. A re-solve of the same (object, speed, θ, φ)
-   *  replaces the old record in place; `resultKey` pins the EXACT config that
-   *  was solved (the cache key hashes it), so a row's View still opens the right
-   *  field if the object's setup changes later. Persisted through the same
-   *  `persist()` path as every other edit. */
+   *  it to `project.results`. A SUCCESSFUL re-solve of the same (object, speed,
+   *  θ, φ) replaces the old record in place; a failed re-solve keeps a stored
+   *  done record (a crash is not a value — §7.4, enforced in `addResults`);
+   *  `resultKey` pins the EXACT config that was solved (the cache key hashes
+   *  it), so a row's View still opens the right field if the object's setup
+   *  changes later. Persisted through the same `persist()` path as every other
+   *  edit. */
   function persistSolvedJob(jobId: string): void {
     if (!active) return;
     const spec = queue.specs.get(jobId);
@@ -2150,6 +2464,13 @@ export function makeWorkbench(
       resultKey: st.key ?? null,
       error: st.error ?? null,
       at: Date.now(),
+      // the plot's data — a finished job keeps its convergence plottable
+      // after a reload / workbench switch (SOLVING-REQUIREMENTS §3.9a); a job
+      // that never iterated (pre-solve failure) has no points → field absent
+      ...(st.points.length > 0 ? { series: st.points } : {}),
+      // the stage a failed job died in — a reloaded row re-classifies the
+      // same as the live one (failure.ts's stage-wide mesh bucket needs it)
+      ...(st.phase === "failed" && st.stage ? { stage: st.stage } : {}),
     };
     active.project = addResults(active.project, [rec]);
     void persist();
@@ -2174,7 +2495,12 @@ export function makeWorkbench(
       if (queue.activeJobId === jobId && !isActiveTerminal(queue)) {
         queue = applyEvent(queue, jobId, {
           name: "failed",
-          payload: { jobId, stage: "stream", error },
+          // stage "client" (as in failLocal): the CLIENT decided this job
+          // failed — the stream closed or the retry budget ran out. A
+          // reloaded row re-classifies to the honest `other` fallback off
+          // the error text; "stream" would be a fourth stage value outside
+          // the record's meshing/solving/client list.
+          payload: { jobId, stage: "client", error },
         });
         onJobTerminal(jobId);
       }

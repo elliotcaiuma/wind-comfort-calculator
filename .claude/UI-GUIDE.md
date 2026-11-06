@@ -292,6 +292,34 @@ the background regardless of which view is shown. `syncRunChip()` is the single
 show/hide + fill + label sync — called on every queue/state change, not per
 frame.
 
+### 3j. Workbench SOLVING job row — status, hint, log, actions
+
+One row per job under the SOLVING big plot: `object · speed m/s · θ° · φ°` + a
+`.wb-jobstatus` chip (queued / running + progress — the determinate
+iter/iters fill, or the shared indeterminate **`.meshing`** slide while that
+stage has no iteration total — / done ✓ + Cd / failed) ; a **done** row adds a
+label-shrunk **View** action (`.wb-jobview`, opened via
+`viewSolvedResult`) and the row click selects that job for the plot. A
+**failed** row carries an actionable block instead of raw log text
+(SOLVING-REQUIREMENTS §8, classified by the pure `solve/failure.ts`):
+
+- **`.wb-jobhint`** — the classifier's one-line summary + actionable SETUP
+  fix, in **warning amber** (§6) — "fix this and re-run", not an alarm.
+- **`.wb-joblog`** — the raw error tail kept available in a collapsible
+  `<details>`; its `<pre>` is the palette's darkest surface (`#10151a`, one
+  shade under `bg`, `border-soft` border) + `pre-wrap`, capped at 180px
+  scroll — machine output reads as machine output, not UI.
+- **`.wb-jobacts`** — the row's action cluster (`Re-run` with the object's
+  CURRENT setup · `Fix in SETUP`), a flex row of label-shrunk `.reset-view`
+  buttons — the same shrunk skin as `.wb-jobview` (one grouped CSS rule).
+- **`.wb-estcells`** — the SETUP Mesh section's live cell-count estimate
+  (`~N cells`, tabular-nums, the number the pre-solve cap block tests);
+  **danger** red + `— over the 2,500,000-cell solver cap` when the job would
+  be blocked (`.over`).
+- **`.wb-scalewarn`** — the one-line **warning-amber** scale-sanity line
+  under the Object-setting size readout (placed object ≥ 1000 m → "likely a
+  PLY in millimetres at Scale 1.0; try Scale 0.001"); empty when sane.
+
 ## 4. The Display panel, row by row
 
 `controls.ts` builds it as a `metrics-section` (`"metrics-section display-menu"`)
@@ -358,7 +386,8 @@ the old "azimuth".
 | accent-hover | `#4db3ff` | hover border/text |
 | text | `#e6edf3` | body |
 | dark-on-accent | `#0b0f13` | text on a filled accent button |
-| danger | `#e66767` | error/failure state (the Solve block's failed status line, the "not saved" header state, the red step badge) — the one non-accent "bad" color, always paired with a text label, never color-alone |
+| danger | `#e66767` | error/failure state (the Solve block's failed status line, the "not saved" header state, the red step badge, the over-cap cell estimate) — the one non-accent "bad" color, always paired with a text label, never color-alone |
+| warning | `#e8b45a` | actionable user-fix state (the SOLVING failed-row hint line, the scale-sanity warning) — amber = "fix this in SETUP and re-run", kept distinct from danger red = "this run failed" |
 | success | `#3fb950` | done/ok state (the green step badge, the "saved" header state) — the one non-accent "good" color, always paired with a text label, never color-alone |
 
 - Body `system-ui`; numeric readouts use `font-variant-numeric: tabular-nums`
