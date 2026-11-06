@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "name": "demo-workbench",
+  "objectIds": [
+    "608ea40f-161d-4b57-8858-38fa559a635c",
+    "690f9cf6-3705-4857-8533-01eb51bddedd",
+    "cd1d5d5b-fab6-4783-8a90-724b96231cd2"
+  ],
+  "setupDone": true,
+  "results": [
+    {
+      "objectId": "608ea40f-161d-4b57-8858-38fa559a635c",
+      "speed": 10,
+      "thetaDeg": 90,
+      "phiDeg": 0,
+      "status": "done",
+      "cd": 0.6497651,
+      "resultKey": "a76e2eb4b26db365",
+      "error": null,
+      "at": 1793917185708
+    }
+  ]
+}
