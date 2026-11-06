@@ -3,6 +3,7 @@ import {
   caseFromSidecar,
   caseMode,
   distinctValues,
+  elFromThetaDeg,
   filterCases,
   findCase,
   findCaseFor,
@@ -272,6 +273,13 @@ describe("windThetaPhi (θ/φ display conversion)", () => {
     expect(thetaDeg(45)).toBe(45);
     expect(thetaDeg(-45)).toBe(135);
     expect(thetaDeg(90)).toBe(0);
+  });
+
+  it("elFromThetaDeg is the exact inverse of thetaDeg (the θ-stored → data-el half)", () => {
+    expect(elFromThetaDeg(90)).toBe(0);
+    expect(elFromThetaDeg(45)).toBe(45);
+    expect(elFromThetaDeg(135)).toBe(-45);
+    for (const el of [0, 45, -45, 89]) expect(elFromThetaDeg(thetaDeg(el))).toBe(el);
   });
 });
 

@@ -7,7 +7,11 @@
 // `bakeConfigStore`), global to the object across workbenches — the Sync section
 // (ui/workbench.ts) copies fields between objects when the user wants them
 // shared. A `.wcc` saved before that move carries a legacy `conditions` block;
-// it is simply dropped on load (lenient, no version bump). The UI treats a
+// it is simply dropped on load (lenient, no version bump). The `results` list
+// (.claude/SOLVING-REQUIREMENTS.md §6) — one record per FINISHED solve job —
+// is what the SOLVING tab persists so its job list survives a reload; it is a
+// new field, so files saved before it existed load as `[]` (lenient, no
+// version bump). The UI treats a
 // project as immutable state: every edit returns a new object; the scene layer
 // persists the result to the `workbenches` registry (data/workbenchStore.ts) on
 // each replacement.
@@ -16,22 +20,46 @@
 // the caller (the scene uses crypto.randomUUID()) so the functions stay
 // deterministic.
 
+/** One FINISHED solve job, stored so the SOLVING tab's job list survives a
+ *  reload (.claude/SOLVING-REQUIREMENTS.md §6). It carries a `JobSpec`'s
+ *  IDENTITY fields (objectId, speed, θ, φ — data/batchConfig.ts, minus the
+ *  display-only `objectName`, which is re-derived from the object on load) +
+ *  the job's outcome: `cd` is the final drag
+ *  coefficient (done jobs); `resultKey` is the 16-hex cache key from the
+ *  `done` SSE event — it pins the EXACT config that was solved (the key
+ *  hashes the full config), so a row's View opens the right field even if
+ *  the object's setup changed afterwards; null when the conversion never
+ *  ran. `error` carries the failed job's text. `at` is the finish
+ *  timestamp (the scene stamps `Date.now()`). */
+export interface SolvedJob {
+  objectId: string;
+  speed: number; // m/s
+  thetaDeg: number; // polar from +z
+  phiDeg: number; // azimuth
+  status: "done" | "failed";
+  cd: number | null;
+  resultKey: string | null;
+  error: string | null;
+  at: number;
+}
+
 /** The project — what a `.wcc` file stores. `name` is user-editable in the
  *  header (double-click → inline rename); a fresh workbench's name stays
  *  empty until it is renamed, and the save flow falls back to a
  *  `Workbench-<date>` file name when it is still blank. `setupDone` is the
  *  walkthrough flag: the user has opened the SETUP detail at least once
  *  (unlocks SOLVING); it round-trips through the file so a reload doesn't
- *  re-lock the step. */
+ *  re-lock the step. `results` is the finished-jobs list (§6 above). */
 export interface WorkbenchProject {
   version: 2;
   name: string;
   objectIds: string[];
   setupDone: boolean;
+  results: SolvedJob[];
 }
 
 export function newWorkbench(): WorkbenchProject {
-  return { version: 2, name: "", objectIds: [], setupDone: false };
+  return { version: 2, name: "", objectIds: [], setupDone: false, results: [] };
 }
 
 /** Whether a project still equals a fresh default one (`name` ignored) — the
@@ -62,24 +90,71 @@ function clearSetupDoneWhenEmpty(p: WorkbenchProject): WorkbenchProject {
 }
 
 /** Drop an object from the batch — called when the object is deleted from the
- *  global library (its config record cascades there, not here). */
+ *  global library (its config record cascades there, not here). Its finished
+ *  jobs go with it (§6: "removing an object removes its records"). */
 export function removeObject(p: WorkbenchProject, objectId: string): WorkbenchProject {
   if (!p.objectIds.includes(objectId)) return p;
   return clearSetupDoneWhenEmpty({
     ...p,
     objectIds: p.objectIds.filter((id) => id !== objectId),
+    results: p.results.filter((r) => r.objectId !== objectId),
   });
 }
 
 /** Drop object ids that no longer exist in the global library — the stale-id
- *  cleanup run when a project is loaded (file or registry). */
+ *  cleanup run when a project is loaded (file or registry). Their finished
+ *  jobs go with them. */
 export function sanitizeProject(
   p: WorkbenchProject,
   existingIds: Iterable<string>
 ): WorkbenchProject {
   const ids = new Set(existingIds);
-  const next = p.objectIds.filter((id) => ids.has(id));
-  return next.length === p.objectIds.length ? p : clearSetupDoneWhenEmpty({ ...p, objectIds: next });
+  const objectIds = p.objectIds.filter((id) => ids.has(id));
+  const results = p.results.filter((r) => ids.has(r.objectId));
+  if (objectIds.length === p.objectIds.length && results.length === p.results.length) return p;
+  return clearSetupDoneWhenEmpty({ ...p, objectIds, results });
+}
+
+/** A solved job's combo identity — objectId + speed + θ + φ
+ *  (SOLVING-REQUIREMENTS.md §4.15: mesh refinement, domain size and iteration
+ *  count are irrelevant). The SINGLE builder for the supersede key: `addResults`
+ *  replaces in place by it, and the scene's row merge / re-solve warning key
+ *  off the same one (a JobSpec has the same four fields, so it keys the same
+ *  way). The speed/θ/φ values come from the sweeps' 3-decimal-rounded lists
+ *  (data/batchConfig.ts), so the string key is stable across saves. */
+export function comboKey(r: {
+  objectId: string;
+  speed: number;
+  thetaDeg: number;
+  phiDeg: number;
+}): string {
+  return `${r.objectId}|${r.speed}|${r.thetaDeg}|${r.phiDeg}`;
+}
+
+/** Record finished solve jobs on the project — the SOLVING tab persists each
+ *  finished job here (SOLVING-REQUIREMENTS.md §6). A record for the same
+ *  (objectId, speed, θ, φ) is SUPERSEDED in place (a re-solve replaces the
+ *  old result — one row per combo); new records append, in the given order.
+ *  Within one call, records that share a key are last-wins. Like the other
+ *  edits here, a no-op (every record is the same reference already stored)
+ *  returns `p` unchanged. */
+export function addResults(p: WorkbenchProject, records: SolvedJob[]): WorkbenchProject {
+  if (records.length === 0) return p;
+  const next = [...p.results];
+  const idx = new Map(p.results.map((r, i) => [comboKey(r), i] as const));
+  let changed = false;
+  for (const r of records) {
+    const i = idx.get(comboKey(r));
+    if (i === undefined) {
+      idx.set(comboKey(r), next.length);
+      next.push(r);
+      changed = true;
+    } else if (next[i] !== r) {
+      next[i] = r;
+      changed = true;
+    }
+  }
+  return changed ? { ...p, results: next } : p;
 }
 
 /** Mark the walkthrough step done — the user opened the SETUP detail. Idempotent
@@ -148,9 +223,11 @@ const isStr = (v: unknown): v is string => typeof v === "string";
  *  BakeConfig now, so a pre-move file's shared values are lost and each object
  *  falls back to its own saved config (defaults if never edited). A v1
  *  file (the removed named-groups schema) is rejected — there are no real
- *  users, the archive registry is local IndexedDB, so no migration. `null` =
- *  not a valid project — the caller reports "not a workbench file" and does
- *  not register it. */
+ *  users, the archive registry is local IndexedDB, so no migration. `results`
+ *  is lenient the same way the flag is: a file saved before the field existed
+ *  loads with an empty list, and malformed individual records are dropped
+ *  rather than rejecting the whole file. `null` = not a valid project — the
+ *  caller reports "not a workbench file" and does not register it. */
 export function validateProject(json: unknown): WorkbenchProject | null {
   if (
     !isObj(json) ||
@@ -168,11 +245,48 @@ export function validateProject(json: unknown): WorkbenchProject | null {
     // lenient: a file saved before the walkthrough flag existed (or a hand-
     // edited one) loads with the step locked — one SETUP visit re-unlocks it.
     setupDone: typeof json.setupDone === "boolean" ? json.setupDone : false,
+    // lenient: no field / non-array → []; malformed records dropped.
+    results: Array.isArray(json.results)
+      ? json.results.map(parseSolvedJob).filter((r): r is SolvedJob => r !== null)
+      : [],
+  };
+}
+
+/** One stored finished job, parsed leniently — a malformed record (wrong
+ *  types, unknown status) returns null and is dropped by the caller, never
+ *  rejects the file (the same lenient-load stance as the rest of the
+ *  schema). */
+function parseSolvedJob(v: unknown): SolvedJob | null {
+  if (
+    !isObj(v) ||
+    typeof v.objectId !== "string" ||
+    typeof v.speed !== "number" ||
+    typeof v.thetaDeg !== "number" ||
+    typeof v.phiDeg !== "number" ||
+    (v.status !== "done" && v.status !== "failed")
+  ) {
+    return null;
+  }
+  return {
+    objectId: v.objectId,
+    speed: v.speed,
+    thetaDeg: v.thetaDeg,
+    phiDeg: v.phiDeg,
+    status: v.status,
+    cd: typeof v.cd === "number" ? v.cd : null,
+    resultKey: typeof v.resultKey === "string" ? v.resultKey : null,
+    error: typeof v.error === "string" ? v.error : null,
+    at: typeof v.at === "number" ? v.at : 0,
   };
 }
 
 export function projectToJSON(p: WorkbenchProject): string {
-  return JSON.stringify(p, null, 2);
+  // An EMPTY results list is omitted from the body (omitted, not blanked): a
+  // project that has never finished a job serializes byte-identical to a
+  // pre-results file, so the header's saved-state (which compares the last
+  // file snapshot to the current body) doesn't flip "saved" → "not saved"
+  // for workbenches whose content never changed.
+  return JSON.stringify(p.results.length === 0 ? { ...p, results: undefined } : p, null, 2);
 }
 
 export function projectFromJSON(text: string): WorkbenchProject | null {

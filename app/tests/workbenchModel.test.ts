@@ -7,7 +7,9 @@
 import { describe, expect, it } from "vitest";
 import {
   addObjects,
+  addResults,
   cardGates,
+  comboKey,
   isDefaultProject,
   markSetupDone,
   newWorkbench,
@@ -17,6 +19,7 @@ import {
   renameWorkbench,
   sanitizeProject,
   validateProject,
+  type SolvedJob,
   type WorkbenchProject,
 } from "../src/data/workbenchModel";
 
@@ -29,6 +32,7 @@ describe("newWorkbench", () => {
       name: "",
       objectIds: [],
       setupDone: false,
+      results: [],
     });
   });
 });
@@ -151,9 +155,20 @@ describe("JSON round-trip (.wcc file body)", () => {
     w = markSetupDone(w);
     expect(projectFromJSON(projectToJSON(w))).toEqual(w);
   });
-  it("the file body carries no shared conditions block", () => {
+  it("the file body carries no shared conditions block, and an empty results list is OMITTED (byte-identical to a pre-results file — the saved-state can't go stale)", () => {
     const j = JSON.parse(projectToJSON(addObjects(p(), ["o1"])));
     expect(j).toEqual({ version: 2, name: "", objectIds: ["o1"], setupDone: false });
+    expect("results" in j).toBe(false);
+  });
+  it("a non-empty results list IS written to the body", () => {
+    const j = JSON.parse(
+      projectToJSON(
+        addResults(addObjects(p(), ["o1"]), [
+          { objectId: "o1", speed: 12, thetaDeg: 90, phiDeg: 0, status: "done", cd: 3.4, resultKey: "k", error: null, at: 1 },
+        ])
+      )
+    );
+    expect(j.results).toHaveLength(1);
   });
   it("a file without setupDone (saved before the flag existed) loads locked", () => {
     const j = JSON.parse(projectToJSON(addObjects(p(), ["o1"])));
@@ -216,5 +231,117 @@ describe("validateProject — the honest load guard", () => {
     expect(w?.objectIds).toEqual(["o1"]);
     expect(w?.name).toBe("tower");
     expect("conditions" in (w as object)).toBe(false);
+  });
+});
+
+describe("results (finished solve jobs — saved into the workbench; SOLVING-REQUIREMENTS §6)", () => {
+  const rec = (over: Partial<SolvedJob> = {}): SolvedJob => ({
+    objectId: "o1",
+    speed: 12,
+    thetaDeg: 90,
+    phiDeg: 0,
+    status: "done",
+    cd: 3.42,
+    resultKey: "abc123def4567890",
+    error: null,
+    at: 1000,
+    ...over,
+  });
+
+  it("addResults appends a finished job's record", () => {
+    const w = addResults(p(), [rec()]);
+    expect(w.results).toEqual([rec()]);
+  });
+
+  it("addResults with no records → the same project (idempotent no-op)", () => {
+    const base = p();
+    expect(addResults(base, [])).toBe(base);
+  });
+
+  it("re-adding the SAME record reference is a no-op (same project back)", () => {
+    const r = rec();
+    const w1 = addResults(p(), [r]);
+    expect(addResults(w1, [r])).toBe(w1);
+  });
+
+  it("re-solving the same (object, speed, θ, φ) SUPERSEDES — no duplicate rows", () => {
+    let w = addResults(p(), [rec()]);
+    w = addResults(w, [rec({ cd: 3.1, at: 2000 })]);
+    expect(w.results).toHaveLength(1);
+    expect(w.results[0]!).toEqual(rec({ cd: 3.1, at: 2000 }));
+  });
+
+  it("each swept combo is a separate record (any one of speed/θ/φ differs); other objects are independent", () => {
+    let w = addResults(p(), [rec()]);
+    w = addResults(w, [rec({ phiDeg: 45 }), rec({ speed: 15 }), rec({ thetaDeg: 45 }), rec({ objectId: "o2" })]);
+    expect(w.results).toHaveLength(5);
+    // the supersede is per-combo: o2's φ 0 record does not touch o1's
+    w = addResults(w, [rec({ objectId: "o2", phiDeg: 45 })]);
+    expect(w.results).toHaveLength(6);
+  });
+
+  it("comboKey is the single supersede identity — objectId|speed|θ|φ, and a JobSpec keys the same way", () => {
+    // the format: objectId + the three swept quantities (mesh/domain/iterations
+    // are NOT in it — SOLVING-REQUIREMENTS §4.15)
+    expect(comboKey({ objectId: "o1", speed: 12, thetaDeg: 90, phiDeg: 0 })).toBe("o1|12|90|0");
+    // any one of the four fields changing gives a different key — the same
+    // values a JobSpec carries, so the scene's live rows and the stored
+    // records share one key (addResults supersedes by it)
+    const base = rec();
+    expect(comboKey(base)).not.toBe(comboKey(rec({ speed: 15 })));
+    expect(comboKey(base)).not.toBe(comboKey(rec({ thetaDeg: 45 })));
+    expect(comboKey(base)).not.toBe(comboKey(rec({ phiDeg: 45 })));
+    expect(comboKey(base)).not.toBe(comboKey(rec({ objectId: "o2" })));
+    const spec = { objectId: "o1", objectName: "Tower", speed: 12, thetaDeg: 90, phiDeg: 0 };
+    expect(comboKey(spec)).toBe(comboKey(base));
+  });
+
+  it("does not mutate the input", () => {
+    const base = addResults(p(), [rec()]);
+    const w = addResults(base, [rec({ phiDeg: 45 })]);
+    expect(base.results).toHaveLength(1);
+    expect(w.results).toHaveLength(2);
+  });
+
+  it("removeObject drops that object's records (other objects' survive)", () => {
+    const w = removeObject(addResults(addObjects(p(), ["o1", "o2"]), [rec(), rec({ objectId: "o2" })]), "o1");
+    expect(w.results).toEqual([rec({ objectId: "o2" })]);
+  });
+
+  it("sanitizeProject drops records for ids missing from the library", () => {
+    const w = sanitizeProject(addResults(addObjects(p(), ["o1", "o2"]), [rec(), rec({ objectId: "o2" })]), ["o1"]);
+    expect(w.results).toEqual([rec()]);
+  });
+
+  it("round-trips through the .wcc JSON (done AND failed records)", () => {
+    const failed: SolvedJob = rec({ phiDeg: 45, status: "failed", cd: null, resultKey: null, error: "simpleFoam exited 1" });
+    const w = addResults(addObjects(p(), ["o1"]), [rec(), failed]);
+    expect(projectFromJSON(projectToJSON(w))).toEqual(w);
+  });
+
+  it("a file WITHOUT a results field loads as [] (lenient — no version bump)", () => {
+    const w = projectFromJSON(JSON.stringify({ version: 2, name: "w", objectIds: ["o1"], setupDone: true }));
+    expect(w?.results).toEqual([]);
+  });
+
+  it("drops malformed records on load, keeps the valid ones (lenient, not a reject)", () => {
+    const j = {
+      version: 2,
+      name: "w",
+      objectIds: [],
+      setupDone: false,
+      results: [rec(), { objectId: 42 }, { objectId: "o1", speed: "fast" }, { objectId: "o1", status: "maybe" }, "nope", null],
+    };
+    expect(validateProject(j)?.results).toEqual([rec()]);
+  });
+
+  it("a non-array results is treated as [] (lenient, not a reject)", () => {
+    const j = { version: 2, name: "w", objectIds: [], setupDone: false, results: "nope" };
+    expect(validateProject(j)?.results).toEqual([]);
+  });
+
+  it("results make a workbench not-the-default (the New guard warns on leaving it)", () => {
+    expect(isDefaultProject(p())).toBe(true);
+    expect(isDefaultProject(addResults(p(), [rec()]))).toBe(false);
   });
 });

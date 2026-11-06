@@ -164,12 +164,32 @@ function startSolve(job) {
       if (job.key) stageResult(job.key, job.resultDir, PUBLIC_CACHE);
       job.emit({ name: "done", payload: { jobId, ...(job.key ? { key: job.key } : {}) } });
     } else {
+      // The honest failure text is usually in log.simpleFoam: run_case.sh
+      // redirects mpirun/simpleFoam's output there, so a solver crash (FPE
+      // backtrace, "exited on signal 8") lands in the log — while the child's
+      // stderr may hold only stale meshing-stage warnings. Prefer the log tail
+      // when it exists; pre-solve failures (no log yet) fall back to stderr.
+      let solveTail = "";
+      try {
+        solveTail = fs
+          .readFileSync(path.join(caseDir, "log.simpleFoam"))
+          .toString("utf8")
+          .trim()
+          .split("\n")
+          .slice(-12)
+          .join("\n");
+      } catch {
+        /* no log — failed before the solve started; stderr is the source */
+      }
       job.emit({
         name: "failed",
         payload: {
           jobId,
           stage: job.lastStage ?? "meshing",
-          error: stderrTail.trim().split("\n").slice(-12).join("\n") || `exit code ${code}`,
+          error:
+            solveTail ||
+            stderrTail.trim().split("\n").slice(-12).join("\n") ||
+            `exit code ${code}`,
         },
       });
     }

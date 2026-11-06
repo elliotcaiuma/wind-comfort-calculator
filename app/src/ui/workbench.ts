@@ -15,8 +15,13 @@
 //              object switcher is a <select>. Under the per-object sections a
 //              shared Sync section: tick which settings to copy from the
 //              selected object to every other object in the workbench.
-//   solving  → scaffold for now (a blank placeholder): the run + a convergence
-//              plot per object come in the next step
+//   solving  → the run (SOLVING-REQUIREMENTS.md): an object <select> + Solve /
+//              Solve all + the batch summary line + ONE big convergence plot
+//              (the selected or running job) + one row per job of the
+//              selected object (queued / running + progress / done ✓ + Cd /
+//              failed). Jobs queue client-side over the one-active-job
+//              server (ui/workbenchQueue.ts) and stream over the SSE contract
+//              (solve/contract.ts). Finished jobs persist into the .wcc.
 // A workbench is ONE flat batch — a named .wcc project of `objectIds` (refs
 // into the global object library). The .wcc stores NO conditions: every
 // object's wind / sweep / mesh / solver setup lives on its own BakeConfig
@@ -27,15 +32,16 @@
 //              rectangles (a walkthrough — cardGates badges + locks) + arrows
 //   object   → full-screen object grid (multi-file .ply upload, rename/delete)
 //   conditions → 3D preview (ui/preview.ts) + the per-object sections + Sync
-//   solve → the placeholder (scaffolding — not wired yet)
+//   solve → the run engine + job rows + the big convergence plot (S2 of the
+//              SOLVING build; the viewer hand-off completes it)
 // The header (back / name / save state / New / Save / archive) stays mounted
 // across views.
 //
 // Scene (DOM + IndexedDB + File System Access API): fact-checked on :5174, not
 // node-tested — the page logic is carved into pure seams (data/workbenchModel.
-// ts, data/batchConfig.ts, ui/pages.ts; the solve queue is ui/workbenchQueue.
-// ts, re-wired in the next step); data/workbenchStore.ts is the IndexedDB
-// adapter.
+// ts, data/batchConfig.ts, ui/pages.ts; the batch queue is ui/workbenchQueue.
+// ts; the SSE contract is solve/contract.ts); data/workbenchStore.ts is the
+// IndexedDB adapter.
 import {
   cleanName,
   defaultName,
@@ -62,15 +68,19 @@ import {
   DOMAIN_PRESET_FACTOR,
   presetOf,
   transformThreeVertices,
+  unsupportedSolveReason,
 } from "../data/bakeConfig";
 import { thetaDeg } from "../data/cases";
 import { objectStore } from "../data/objectStore";
 import { bakeConfigStore } from "../data/bakeConfigStore";
 import {
   type CardGate,
+  type SolvedJob,
   type WorkbenchProject,
   addObjects,
+  addResults,
   cardGates,
+  comboKey,
   isDefaultProject,
   markSetupDone,
   newWorkbench,
@@ -87,13 +97,34 @@ import {
 } from "../data/workbenchStore";
 import {
   applySyncFields,
+  batchJobs,
+  bakeConfigForJob,
   comboCount,
   dropNames,
   sweepOf,
   withSweep,
+  type JobSpec,
   type SweepKey,
   type SyncKey,
 } from "../data/batchConfig";
+import { plyBytesToBase64 } from "../data/plyBase64";
+import type { SolveEvent } from "../solve/contract";
+import {
+  initialSolveState,
+  isTerminalPhase,
+  type SolveUiState,
+} from "../solve/uiState";
+import {
+  advance,
+  applyEvent,
+  batchSummary,
+  bindJob,
+  enqueue,
+  initialQueue,
+  isActiveTerminal,
+  type QueueState,
+} from "./workbenchQueue";
+import { renderConvergence } from "./solveProgress";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
 
 /** The object's OWN base wind, shaped for the preview's conditions input —
@@ -149,6 +180,12 @@ export interface WorkbenchHandle {
   refresh: () => Promise<void>;
   /** The Viewer's object-mode Simulate: land on the object in the Object detail. */
   select: (objectId: string) => void;
+  /** One object's finished-job records (the project's `results` list, done
+   *  and failed alike) — the Viewer's solved-mode top-bar selectors cascade
+   *  over `solvedVariations(...)` of this. Empty while no workbench is open;
+   *  the records survive the View swap because they live in the project, not
+   *  in the solve queue. */
+  results: (objectId: string) => SolvedJob[];
 }
 
 /** The four views the page routes between. `overview` is the card home; the
@@ -183,6 +220,24 @@ export function makeWorkbench(
   const stateEl = document.createElement("span");
   stateEl.className = "wb-savestate";
 
+  // The run chip (SOLVING-REQUIREMENTS §4.16): visible from ANY view while a
+  // batch is in flight — the run keeps going in the background (the queue
+  // lives at page level, not in a view's DOM). Progress bar + "Solving N of
+  // M · <object>"; clicking it continues — back to the SOLVING view.
+  const runChip = document.createElement("button");
+  runChip.type = "button";
+  runChip.className = "reset-view wb-runchip";
+  runChip.hidden = true;
+  const runChipBar = document.createElement("span");
+  runChipBar.className = "wb-runchip-bar";
+  const runChipFill = document.createElement("span");
+  runChipFill.className = "wb-runchip-fill";
+  runChipBar.appendChild(runChipFill);
+  const runChipText = document.createElement("span");
+  runChipText.className = "wb-runchip-text";
+  runChip.append(runChipBar, runChipText);
+  runChip.addEventListener("click", () => navTo("solve"));
+
   const archiveWrap = document.createElement("div");
   archiveWrap.className = "wb-archivewrap";
   const archiveBtn = actionBtn("⊞ Workbench archive");
@@ -200,7 +255,7 @@ export function makeWorkbench(
   archivePanelHost.className = "wb-archive";
   archiveWrap.append(archiveBtn, archivePanelHost);
 
-  header.append(backBtn, nameEl, stateEl, newBtn, saveBtn, archiveWrap);
+  header.append(backBtn, nameEl, stateEl, runChip, newBtn, saveBtn, archiveWrap);
 
   const status = document.createElement("p");
   status.className = "wb-status";
@@ -217,6 +272,53 @@ export function makeWorkbench(
     const saved = a !== null && a.record?.fileSnapshot === projectToJSON(a.project);
     stateEl.textContent = saved ? "saved" : "not saved";
     stateEl.classList.toggle("ok", saved);
+    syncRunChip();
+  }
+
+  /** The header's run chip: a batch stays trackable from any view while it
+   *  runs (SOLVING-REQUIREMENTS §4.16) — progress bar + "Solving N of M".
+   *  N counts settled jobs (done + failed); the bar ADDITIONALLY fills with
+   *  the running job's own iteration fraction (so it moves during a solve,
+   *  not just when jobs settle), and slides indeterminate while meshing —
+   *  the mesh stage has no iteration total. The chip hides when the queue
+   *  drains. */
+  function syncRunChip(): void {
+    runChip.hidden = !runInProgress();
+    if (runChip.hidden) return;
+    const s = batchSummary(queue);
+    const total = s.done + s.failed + s.running + queue.pending.length;
+    const settled = s.done + s.failed;
+    const id = queue.activeJobId;
+    const st = id ? queue.results.get(id) : undefined;
+    const meshing = st !== undefined && isMeshing(st);
+    runChipFill.classList.toggle("meshing", meshing);
+    if (meshing) {
+      runChipFill.style.width = ""; // the .meshing class owns the width (the slide)
+    } else {
+      const inFlight = st && st.phase === "running" && st.iters > 0 ? st.iter / st.iters : 0;
+      const frac = total > 0 ? Math.min(1, (settled + inFlight) / total) : 0;
+      runChipFill.style.width = `${frac * 100}%`;
+    }
+    const cur = queue.activeSpec?.objectName;
+    runChipText.textContent = cur ? `Solving ${settled} of ${total} · ${cur}…` : `Solving ${settled} of ${total}`;
+    runChip.title = "the run continues in the background — click to continue in SOLVING";
+  }
+
+  /** Drop the in-memory run state when the active workbench changes. A run
+   *  belongs to the workbench that started it; its in-flight server job keeps
+   *  running, but this UI does not re-attach to it (SOLVING-REQUIREMENTS §6.20). */
+  function resetSolveRun(): void {
+    for (const w of terminalWaiters.values()) w(); // unstick the batch loop
+    terminalWaiters.clear();
+    queue = initialQueue();
+    solveSelId = null;
+    plotJobId = null;
+    plotCanvas = null;
+    pngBtn = null;
+    liveFill = null;
+    liveStatus = null;
+    liveBadge = null;
+    syncRunChip();
   }
 
   /** Inline rename of the workbench name (the gallery-rename pattern): swap
@@ -279,6 +381,22 @@ export function makeWorkbench(
   let wantScroll: string | null = null; // one-shot: scroll that object into view
   let pendingSelect: string | null = null; // select() before the first refresh
   let archiveOpen = false;
+
+  // ---- SOLVING: the client-side batch queue + view state
+  //      (.claude/SOLVING-REQUIREMENTS.md). The queue + the event stream live
+  //      HERE (page level, not in the DOM), so a run keeps going when you leave
+  //      the SOLVING view or the Workbench page — the state is intact when you
+  //      come back (§4.16). Finished jobs persist into the workbench (§6). ----
+  let queue: QueueState = initialQueue();
+  let solveSelId: string | null = null; // the SOLVING dropdown's object
+  let plotJobId: string | null = null; // the job the big plot is bound to
+  const terminalWaiters = new Map<string, () => void>(); // jobId → resolve
+  // live-update handles, set by renderSolve for the active row
+  let plotCanvas: HTMLCanvasElement | null = null; // the big plot's canvas
+  let pngBtn: HTMLButtonElement | null = null; // the ⤓ PNG export (re-enabled
+  let liveFill: HTMLDivElement | null = null; // live as the plot draws)
+  let liveStatus: HTMLElement | null = null; // the row's status line
+  let liveBadge: HTMLElement | null = null; // the row's status badge
 
   // ---- Setup detail: the 3D preview + the per-object settings + the shared
   //      batch conditions (the restored Setup page, .claude/WORKBENCH-
@@ -654,6 +772,7 @@ export function makeWorkbench(
       )
         return;
     }
+    resetSolveRun(); // a new workbench has no run
     active = { project: newWorkbench(), record: null };
     selectedId = null;
     view = "overview";
@@ -1446,16 +1565,655 @@ export function makeWorkbench(
     return card;
   }
 
-  // ---- solve detail (scaffold — the run + per-object convergence come next) ----
+  // ---- SOLVING detail (.claude/SOLVING-REQUIREMENTS.md) ----
+  // The run engine: the pure queue (ui/workbenchQueue) serializes the batch
+  // over the one-active-job server. runOne POSTs the next job and opens its
+  // SSE stream; the stream's events fold into the queue + the job's
+  // SolveUiState. A failed job (server error, unsupported config, lost
+  // stream) vacates the slot and the batch moves on (§4.14). The scene owns
+  // the network; the queue never changes across a mock/real solver swap.
+
+  /** The SOLVING dropdown's object — the selected one, or the first object. */
+  function solveSelectedId(): string | null {
+    const a = active;
+    if (!a) return null;
+    if (solveSelId && a.project.objectIds.includes(solveSelId)) return solveSelId;
+    return a.project.objectIds[0] ?? null;
+  }
+
+  /** True while a run is in flight — Solve / Solve all are disabled then
+   *  (the server allows one active job anyway; §4.13). */
+  function runInProgress(): boolean {
+    return queue.pending.length > 0 || (queue.activeSpec !== null && !isActiveTerminal(queue));
+  }
+
+  /** The meshing stage — the solver hasn't started iterating, so there's no
+   *  iteration total yet: the progress fills slide instead of sitting at 0%
+   *  (row + header chip). One test, used by all three progress surfaces. */
+  function isMeshing(st: SolveUiState): boolean {
+    return st.phase === "running" && st.stage === "meshing";
+  }
+
+  /** The jobId bound to a combo (a live run's row), or null. */
+  function jobIdForCombo(k: string): string | null {
+    for (const [jobId, s] of queue.specs) if (comboKey(s) === k) return jobId;
+    return null;
+  }
+
+  /** One SOLVING row: a job of the selected object — a live (this run) state
+   *  and/or the object's stored record for the same combo. */
+  interface SolveRowModel {
+    key: string;
+    spec: JobSpec; // the label: object · speed · θ · φ
+    live: SolveUiState | null; // this run's state (null for stored-only rows)
+    active: boolean; // the running slot — the row is highlighted
+    record: SolvedJob | null; // the stored finished job (the View source)
+  }
+
+  /** The selected object's job rows, newest activity first: the active job,
+   *  its queued jobs, the run's other finished jobs, then stored records from
+   *  earlier runs (a live row supersedes the stored record of the same combo). */
+  function solveRows(a: Active): SolveRowModel[] {
+    const sel = solveSelectedId();
+    if (!sel) return [];
+    const rows: SolveRowModel[] = [];
+    const seen = new Set<string>();
+    const recordFor = (k: string) =>
+      a.project.results.find((r) => comboKey(r) === k) ?? null;
+    const push = (spec: JobSpec, live: SolveUiState | null, active: boolean): void => {
+      const k = comboKey(spec);
+      if (seen.has(k)) return;
+      seen.add(k);
+      rows.push({ key: k, spec, live, active, record: recordFor(k) });
+    };
+    if (queue.activeSpec && queue.activeSpec.objectId === sel) {
+      push(
+        queue.activeSpec,
+        queue.activeJobId ? queue.results.get(queue.activeJobId) ?? null : null,
+        true
+      );
+    }
+    for (const s of queue.pending) if (s.objectId === sel) push(s, null, false);
+    for (const [jobId, s] of queue.specs)
+      if (s.objectId === sel && jobId !== queue.activeJobId)
+        push(s, queue.results.get(jobId) ?? null, false);
+    for (const r of a.project.results
+      .filter((x) => x.objectId === sel)
+      .sort((x, y) => x.at - y.at)) {
+      const k = comboKey(r);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      rows.push({
+        key: k,
+        spec: {
+          objectId: r.objectId,
+          objectName: objects.find((o) => o.id === r.objectId)?.name ?? r.objectId,
+          speed: r.speed,
+          thetaDeg: r.thetaDeg,
+          phiDeg: r.phiDeg,
+        },
+        live: null,
+        active: false,
+        record: r,
+      });
+    }
+    return rows;
+  }
+
+  /** The badge for a LIVE job, from its SolveUiState alone — shared by the
+   *  row render and the per-event `updateSolveLive` (so the badge flips
+   *  starting → running → done without a full re-render). */
+  function liveBadgeText(st: SolveUiState, active: boolean): { text: string; cls: string } {
+    switch (st.phase) {
+      case "running":
+        return { text: "running", cls: "running" };
+      case "done":
+        return { text: "done ✓", cls: "done" };
+      case "failed":
+        return { text: "failed", cls: "failed" };
+      default:
+        return { text: active ? "starting" : "queued", cls: "idle" };
+    }
+  }
+
+  function rowBadge(m: SolveRowModel): { text: string; cls: string } {
+    if (m.live) return liveBadgeText(m.live, m.active);
+    if (m.record)
+      return m.record.status === "done"
+        ? { text: "done ✓", cls: "done" }
+        : { text: "failed", cls: "failed" };
+    return { text: "queued", cls: "queued" };
+  }
+
+  const cdText = (cd: number | null): string => (cd !== null ? ` · Cd ${cd.toFixed(3)}` : "");
+
+  /** The status line for a LIVE job, from its SolveUiState alone — shared by
+   *  the row render and the per-event `updateSolveLive`. */
+  function liveStatusText(st: SolveUiState, active: boolean): string {
+    switch (st.phase) {
+      case "running":
+        return `${st.stage ?? "starting"} — iter ${st.iter}/${st.iters}${cdText(st.cd)}`;
+      case "done":
+        return `done${cdText(st.cd)}`;
+      case "failed":
+        return st.error ?? "failed";
+      default:
+        return active ? "waiting for the solver" : "queued";
+    }
+  }
+
+  function rowStatusText(m: SolveRowModel): string {
+    if (m.live) return liveStatusText(m.live, m.active);
+    if (m.record)
+      return m.record.status === "done"
+        ? `done${cdText(m.record.cd)}`
+        : m.record.error ?? "failed";
+    return "queued";
+  }
+
+  function solveRowEl(m: SolveRowModel): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "wb-solverow" + (m.active ? " active" : "");
+    row.title = "click to show this job's convergence";
+
+    const head = document.createElement("div");
+    head.className = "wb-jobhead";
+    const name = document.createElement("span");
+    name.className = "wb-jobname";
+    name.textContent = `${m.spec.objectName} · ${m.spec.speed} m/s · θ ${m.spec.thetaDeg}° · φ ${m.spec.phiDeg}°`;
+    const badge = document.createElement("span");
+    const { text, cls } = rowBadge(m);
+    badge.className = `wb-jobbadge ${cls}`;
+    badge.textContent = text;
+    head.append(name, badge);
+    row.appendChild(head);
+
+    const st = document.createElement("div");
+    const failed = m.live ? m.live.phase === "failed" : m.record?.status === "failed";
+    st.className = "wb-jobstatus" + (failed ? " fail" : "");
+    st.textContent = rowStatusText(m);
+    row.appendChild(st);
+
+    // The ACTIVE (running-slot) row keeps live handles so `updateSolveLive`
+    // can drive its badge / status / progress bar on every SSE event — from
+    // the "starting" phase onward (before the first `iter` event lands).
+    if (m.active) {
+      liveBadge = badge;
+      liveStatus = st;
+      if (m.live) {
+        const bar = document.createElement("div");
+        bar.className = "solve-progress";
+        const fill = document.createElement("div");
+        const meshing = isMeshing(m.live);
+        if (meshing) {
+          fill.className = "solve-progress-fill meshing"; // the slide (no total)
+        } else {
+          fill.className = "solve-progress-fill";
+          fill.style.width =
+            m.live.iters > 0 ? `${Math.min(100, (m.live.iter / m.live.iters) * 100)}%` : "0%";
+        }
+        bar.appendChild(fill);
+        row.appendChild(bar);
+        liveFill = fill;
+      }
+    }
+    // the done row's View (open that job's actual solved field) — the key
+    // pins the exact config that was solved (§5.18).
+    const key = m.live?.key ?? m.record?.resultKey ?? null;
+    if (key && (m.live ? m.live.phase === "done" : m.record?.status === "done")) {
+      const v = actionBtn("View");
+      v.classList.add("wb-jobview");
+      v.title = "open this job's solved field in the Viewer";
+      v.addEventListener("click", (e) => {
+        e.stopPropagation(); // not a plot selection
+        cbs.onViewResult?.(m.spec.objectId, key);
+      });
+      row.appendChild(v);
+    }
+
+    row.addEventListener("click", () => {
+      // stored-only rows have no live job → null → plotJobState falls back to
+      // the running (or last live) job; see plotJobState's doc
+      plotJobId = jobIdForCombo(m.key);
+      renderSolve();
+    });
+    return row;
+  }
+
+  /** The honest batch line (§3.10): this run's counts while/after a run, the
+   *  stored state when idle. */
+  function solveSummaryText(a: Active): string {
+    if (queue.pending.length > 0 || queue.specs.size > 0) {
+      const s = batchSummary(queue);
+      const total = s.done + s.failed + s.running + queue.pending.length;
+      const inFlight = queue.activeSpec !== null && !isActiveTerminal(queue);
+      return (
+        `${s.done} of ${total} done · ${s.failed} failed` +
+        (inFlight && queue.activeSpec ? ` · running ${queue.activeSpec.objectName}…` : "")
+      );
+    }
+    const done = a.project.results.filter((r) => r.status === "done").length;
+    const failed = a.project.results.filter((r) => r.status === "failed").length;
+    return a.project.results.length === 0
+      ? "no finished jobs yet"
+      : `${done} done · ${failed} failed`;
+  }
+
+  /** The selected object's newest solved result key — a live done job (queue
+   *  order = completion order, the run is serialized) else the newest stored
+   *  record. The "View result" button opens it in the Viewer. */
+  function latestSolvedKey(a: Active, id: string | null): string | null {
+    if (!id) return null;
+    let liveKey: string | null = null;
+    for (const [jobId, s] of queue.specs) {
+      if (s.objectId !== id) continue;
+      const st = queue.results.get(jobId);
+      if (st?.phase === "done" && st.key) liveKey = st.key;
+    }
+    if (liveKey) return liveKey;
+    const rec = a.project.results
+      .filter((r) => r.objectId === id && r.status === "done" && r.resultKey)
+      .sort((x, y) => y.at - x.at)[0];
+    return rec?.resultKey ?? null;
+  }
+
+  /** Which job the big plot shows — validate/choose `plotJobId`, then its
+   *  SolveUiState (null only when the object has no live job at all → the
+   *  canvas shows "no data yet"). The running job is the default; a row click
+   *  picks another LIVE job. A stored-only row has no residuals of its own,
+   *  so `jobIdForCombo` returns null and the plot deliberately falls back to
+   *  the running job (or the object's last live job) rather than go blank. */
+  function plotJobState(): SolveUiState | null {
+    const sel = solveSelectedId();
+    if (plotJobId) {
+      const s = queue.specs.get(plotJobId);
+      if (!s || s.objectId !== sel) plotJobId = null;
+    }
+    if (!plotJobId && queue.activeJobId) {
+      const s = queue.specs.get(queue.activeJobId);
+      if (s && s.objectId === sel) plotJobId = queue.activeJobId;
+    }
+    if (!plotJobId && sel) {
+      for (const [jobId, s] of queue.specs)
+        if (s.objectId === sel) {
+          plotJobId = jobId;
+          break;
+        }
+    }
+    return plotJobId ? queue.results.get(plotJobId) ?? null : null;
+  }
+
   function renderSolve(): void {
     solveBody.replaceChildren();
-    if (!active) {
+    plotCanvas = null;
+    pngBtn = null;
+    liveFill = null;
+    liveStatus = null;
+    liveBadge = null;
+    const a = active;
+    if (!a) {
       solveBody.appendChild(hint("loading…"));
       return;
     }
-    solveBody.appendChild(
-      hint("SOLVING — model choice + the run, with a convergence plot for each object. (wired in the next step)")
-    );
+    if (a.project.objectIds.length === 0) {
+      solveBody.appendChild(hint("no objects — add some in OBJECTS first"));
+      return;
+    }
+
+    // the run row: the object <select> (SETUP's shared skin) + Solve / Solve all
+    const bar = document.createElement("div");
+    bar.className = "wb-runrow";
+    const selEl = document.createElement("select");
+    const sel = solveSelectedId();
+    for (const id of a.project.objectIds) {
+      const o = objects.find((x) => x.id === id);
+      if (!o) continue;
+      const opt = document.createElement("option");
+      opt.value = o.id;
+      opt.textContent = o.name;
+      if (id === sel) opt.selected = true;
+      selEl.appendChild(opt);
+    }
+    selEl.addEventListener("change", () => {
+      solveSelId = selEl.value || null;
+      plotJobId = null; // the plot follows the new selection's jobs
+      renderSolve();
+    });
+    const solveBtn = actionBtn("Solve individual");
+    solveBtn.title = "run the selected object's jobs (its full speed × θ × φ sweep)";
+    const solveAllBtn = actionBtn("Solve all");
+    solveAllBtn.title = "run every object's jobs in this workbench";
+    // open the selected object's newest solved result in the Viewer (the same
+    // hand-off the per-row View uses — `onViewResult(objectId, key)`).
+    const viewResultBtn = actionBtn("View result");
+    viewResultBtn.title = "open the selected object's latest solved result in the Viewer";
+    const busy = runInProgress();
+    solveBtn.disabled = busy;
+    solveAllBtn.disabled = busy;
+    const resultKey = latestSolvedKey(a, sel);
+    viewResultBtn.disabled = resultKey === null; // no solved field yet for this object
+    viewResultBtn.addEventListener("click", () => {
+      const k = latestSolvedKey(a, solveSelectedId());
+      if (k) cbs.onViewResult?.(solveSelectedId() ?? "", k);
+    });
+    // save the currently shown plot as a PNG — the canvas is DPR-scaled, so
+    // the export is sharp. Disabled while the plot has no data ("no data
+    // yet" is not worth a file).
+    pngBtn = actionBtn("⤓ PNG");
+    pngBtn.title = "save this plot as a PNG image";
+    const pngSt = plotJobState();
+    pngBtn.disabled = pngSt === null || pngSt.points.length === 0;
+    pngBtn.addEventListener("click", () => {
+      const st = plotJobState();
+      if (!plotCanvas || !st || st.points.length === 0) return;
+      const spec = plotJobId ? queue.specs.get(plotJobId) : undefined;
+      const base = spec
+        ? `convergence-${spec.objectName}-${spec.speed}m-θ${spec.thetaDeg}-φ${spec.phiDeg}`
+        : "convergence";
+      plotCanvas.toBlob((b) => {
+        if (!b) return;
+        const url = URL.createObjectURL(b);
+        const l = document.createElement("a");
+        l.href = url;
+        l.download = `${base}.png`;
+        l.click();
+        URL.revokeObjectURL(url);
+      });
+    });
+    solveBtn.addEventListener("click", () => void startRunFor([solveSelectedId() ?? ""]));
+    solveAllBtn.addEventListener("click", () => void startRunFor(a.project.objectIds));
+    bar.append(selEl, solveBtn, solveAllBtn, viewResultBtn, pngBtn);
+    solveBody.appendChild(bar);
+
+    const summary = document.createElement("p");
+    summary.className = "wb-summary";
+    summary.textContent = solveSummaryText(a);
+    solveBody.appendChild(summary);
+
+    // one big convergence plot — the selected (or running) job's residuals
+    plotCanvas = document.createElement("canvas");
+    plotCanvas.className = "wb-jobcanvas wb-bigplot";
+    solveBody.appendChild(plotCanvas);
+    renderConvergence(plotCanvas, plotJobState() ?? initialSolveState());
+
+    const rows = solveRows(a);
+    if (rows.length === 0) solveBody.appendChild(hint("no jobs yet — press Solve"));
+    for (const m of rows) solveBody.appendChild(solveRowEl(m));
+  }
+
+  /** The light update on each non-terminal SSE event (no DOM rebuild): the
+   *  header chip (any view) + the running row's progress + status, and the
+   *  plot when it shows that job. */
+  function updateSolveLive(): void {
+    syncRunChip();
+    if (view !== "solve") return;
+    const id = queue.activeJobId;
+    const st = id ? queue.results.get(id) : undefined;
+    if (!st) return;
+    if (liveBadge) {
+      const b = liveBadgeText(st, true);
+      liveBadge.textContent = b.text;
+      liveBadge.className = `wb-jobbadge ${b.cls}`;
+    }
+    if (liveStatus) {
+      liveStatus.textContent = liveStatusText(st, true);
+      liveStatus.classList.toggle("fail", st.phase === "failed");
+    }
+    if (liveFill) {
+      // meshing has no iteration total — the fill slides instead of sitting
+      // at 0% (the .meshing class owns the width, so clear the inline one)
+      const meshing = isMeshing(st);
+      liveFill.classList.toggle("meshing", meshing);
+      if (meshing) liveFill.style.width = "";
+      else if (st.iters > 0)
+        liveFill.style.width = `${Math.min(100, (st.iter / st.iters) * 100)}%`;
+    }
+    if (plotCanvas && plotJobId === id) {
+      renderConvergence(plotCanvas, st);
+      // the plot was empty at render (button disabled) — re-enable the export
+      // as soon as the plotted job draws its first point
+      if (pngBtn) pngBtn.disabled = st.points.length === 0;
+    }
+  }
+
+  /** Expand `ids` into their job specs (each object's own sweeps) and run them. */
+  async function startRunFor(ids: string[]): Promise<void> {
+    const a = active;
+    if (!a || runInProgress()) return;
+    const specs: JobSpec[] = [];
+    for (const id of ids) {
+      const o = objects.find((x) => x.id === id);
+      if (!o) continue;
+      let cfg: BakeConfig;
+      try {
+        cfg = (await resolvedObjectConfig(o)).config;
+      } catch {
+        continue; // an unreadable PLY contributes no jobs (the overview card agrees)
+      }
+      specs.push(...batchJobs([{ id: o.id, name: o.name, cfg }]));
+    }
+    if (specs.length === 0) {
+      setStatus("no solvable objects");
+      return;
+    }
+    // A job whose (object, speed, θ, φ) already has a DONE result would
+    // REPLACE that stored value — warn before running (§4.15). The combo
+    // identity is speed/θ/φ only: mesh / domain / iteration differences are
+    // irrelevant (and a stored FAILED record is not a solved value — a retry
+    // of a failed job asks nothing). OK = run everything (replace the listed
+    // values); Cancel = keep the listed values, run the rest.
+    const isSupersede = (sp: JobSpec) =>
+      a.project.results.some((r) => r.status === "done" && comboKey(r) === comboKey(sp));
+    let runSpecs = specs;
+    const supersede = specs.filter(isSupersede);
+    if (supersede.length > 0) {
+      const list = supersede
+        .map((sp) => `  ${sp.objectName} · ${sp.speed} m/s · θ ${sp.thetaDeg}° · φ ${sp.phiDeg}°`)
+        .join("\n");
+      if (
+        !window.confirm(
+          `These jobs already have a solved value — re-solving replaces it:\n${list}\n\nOK = run everything (replaces the listed values)\nCancel = keep the listed values, run the rest`
+        )
+      ) {
+        runSpecs = specs.filter((sp) => !isSupersede(sp));
+        if (runSpecs.length === 0) return;
+      }
+    }
+    plotJobId = null; // a fresh run — the plot follows the first job
+    queue = enqueue(queue, runSpecs);
+    renderSolve();
+    syncRunChip(); // the header chip appears the moment the run starts
+    await drainQueue();
+    renderSolve();
+    syncHeader();
+  }
+
+  /** Take specs into the active slot one at a time until the queue drains —
+   *  the batch loop. `advance` keeps the last terminal job in the slot, so a
+   *  no-op advance (same spec before/after) is the drained signal. */
+  async function drainQueue(): Promise<void> {
+    for (;;) {
+      if (queue.activeSpec !== null && !isActiveTerminal(queue)) return; // in flight
+      const before = queue.activeSpec;
+      queue = advance(queue);
+      const next = queue.activeSpec;
+      if (next === null || next === before) return; // drained (the terminal job keeps its slot)
+      await runOne(next);
+    }
+  }
+
+  /** Run one spec end-to-end: resolve the object, POST it, stream it to a
+   *  terminal state. Every failure path vacates the slot via `failLocal`, so
+   *  a failed job never stops the batch (§4.14). */
+  async function runOne(spec: JobSpec): Promise<void> {
+    // the dropdown follows the run — each object's jobs start on it (§2.6)
+    solveSelId = spec.objectId;
+    renderSolve();
+    const obj = objects.find((o) => o.id === spec.objectId);
+    if (!obj) {
+      failLocal(spec, "object not found");
+      return;
+    }
+    let cfg: BakeConfig;
+    let bbox: BBox;
+    let plyB64: string;
+    try {
+      const r = await resolvedObjectConfig(obj);
+      cfg = r.config;
+      bbox = r.bbox;
+      const stored = await objectStore.get(obj.id);
+      if (!stored) throw new Error("object not found");
+      plyB64 = plyBytesToBase64(stored.ply);
+    } catch (e) {
+      failLocal(spec, (e as Error).message || "object unreadable");
+      return;
+    }
+    // the job's exact config — its own sweep point folded into its own setup
+    const jobCfg = bakeConfigForJob(spec, cfg, bbox);
+    const reason = unsupportedSolveReason(jobCfg);
+    if (reason) {
+      failLocal(spec, reason); // honest block, never a silent clamp
+      return;
+    }
+    try {
+      const res = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ply: plyB64, config: jobCfg }),
+      });
+      if (!res.ok) {
+        const j = (await res.json().catch(() => null)) as { error?: string } | null;
+        failLocal(spec, j?.error ?? `server error ${res.status}`);
+        return;
+      }
+      const { jobId } = (await res.json()) as { jobId: string };
+      queue = bindJob(queue, jobId);
+      renderSolve();
+      openSolveStream(jobId); // the server starts the solve on first connection
+      await waitTerminal(jobId);
+    } catch (e) {
+      // the POST itself failed (server down / network) — the slot still holds
+      // this spec; vacate it honestly and let the batch move on.
+      if (!isActiveTerminal(queue)) failLocal(spec, (e as Error).message || "network error");
+    }
+  }
+
+  /** Vacate the slot with a client-side failed job (no server job exists for
+   *  it — a local jobId). Binds the spec so the row keeps its label. */
+  function failLocal(spec: JobSpec, error: string): void {
+    const id = `local-${Math.random().toString(36).slice(2, 10)}`;
+    queue = bindJob(queue, id);
+    queue = applyEvent(queue, id, {
+      name: "failed",
+      payload: { jobId: id, stage: "client", error },
+    });
+    onJobTerminal(id);
+  }
+
+  function waitTerminal(jobId: string): Promise<void> {
+    return new Promise((resolve) => terminalWaiters.set(jobId, resolve));
+  }
+
+  /** A job reached done/failed: persist its record into the workbench (SOLVING
+   *  §6), resolve the batch loop, then re-render. */
+  function onJobTerminal(jobId: string): void {
+    const w = terminalWaiters.get(jobId);
+    if (w) {
+      terminalWaiters.delete(jobId);
+      w();
+    }
+    persistSolvedJob(jobId);
+    renderSolve();
+    syncHeader(); // + the run chip
+  }
+
+  /** Record a finished job in the workbench (SOLVING-REQUIREMENTS.md §6): build
+   *  a `SolvedJob` from the job's spec + terminal state and supersede-or-append
+   *  it to `project.results`. A re-solve of the same (object, speed, θ, φ)
+   *  replaces the old record in place; `resultKey` pins the EXACT config that
+   *  was solved (the cache key hashes it), so a row's View still opens the right
+   *  field if the object's setup changes later. Persisted through the same
+   *  `persist()` path as every other edit. */
+  function persistSolvedJob(jobId: string): void {
+    if (!active) return;
+    const spec = queue.specs.get(jobId);
+    const st = queue.results.get(jobId);
+    if (!spec || !st) return; // unbound local ids without a spec — nothing to store
+    if (st.phase !== "done" && st.phase !== "failed") return; // not terminal
+    const rec: SolvedJob = {
+      objectId: spec.objectId,
+      speed: spec.speed,
+      thetaDeg: spec.thetaDeg,
+      phiDeg: spec.phiDeg,
+      status: st.phase === "done" ? "done" : "failed",
+      cd: st.cd ?? null,
+      resultKey: st.key ?? null,
+      error: st.error ?? null,
+      at: Date.now(),
+    };
+    active.project = addResults(active.project, [rec]);
+    void persist();
+  }
+
+  /** Open the job's SSE stream (the ONE seam to a solver — the contract in
+   *  solve/contract.ts). Terminal event → close + onJobTerminal. HTTP errors
+   *  (readyState CLOSED — e.g. the server restarted and lost the job) fail the
+   *  job honestly; a transient network blip auto-retries and the server
+   *  replays its event buffer, so a long solve survives a dropped connection.
+   *  The retry budget resets on every successful (re)connect: the server
+   *  keeps SOLVING while the client is blind and re-sends the full history,
+   *  so a stalled connection must not fail a job the server still owns
+   *  (observed 2026-11-05: a ~2 min stall during a 3000-iter solve gave up
+   *  at 15 retries while mpirun ran on; the meshing stage is minutes long
+   *  and eventless, so no event was coming to reset the counter). */
+  function openSolveStream(jobId: string): void {
+    const es = new EventSource(`/api/jobs/${jobId}/events`);
+    let errCount = 0;
+    const giveUp = (error: string): void => {
+      es.close();
+      if (queue.activeJobId === jobId && !isActiveTerminal(queue)) {
+        queue = applyEvent(queue, jobId, {
+          name: "failed",
+          payload: { jobId, stage: "stream", error },
+        });
+        onJobTerminal(jobId);
+      }
+    };
+    for (const name of ["start", "stage", "iter", "done", "failed"] as const) {
+      es.addEventListener(name, (e) => {
+        let payload: unknown;
+        try {
+          payload = JSON.parse((e as MessageEvent).data);
+        } catch {
+          return;
+        }
+        errCount = 0;
+        queue = applyEvent(queue, jobId, { name, payload } as SolveEvent);
+        const st = queue.results.get(jobId);
+        if (st && isTerminalPhase(st.phase)) {
+          es.close();
+          onJobTerminal(jobId);
+        } else {
+          updateSolveLive();
+        }
+      });
+    }
+    es.onopen = () => {
+      errCount = 0; // (re)connected — the server has the job and will replay
+    };
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        giveUp("event stream closed — the solver lost this job");
+        return;
+      }
+      // CONNECTING: EventSource is retrying (~3 s between attempts). The
+      // server keeps solving and buffers the whole event history, so ride out
+      // long stalls — a 3000-iter solve runs 1.5 h+, and a laptop can sleep
+      // for minutes. Give up only after ~10 min of total unreachability; a
+      // genuinely dead container answers nothing, and if it comes back having
+      // lost the job the CLOSED path above fails it at once.
+      if (++errCount >= 200) giveUp("lost connection to the solver");
+    };
   }
 
   // ---- the archive slide-out (§4.3) ----
@@ -1524,6 +2282,7 @@ export function makeWorkbench(
   }
 
   async function loadFlow(r: WorkbenchRecord): Promise<void> {
+    if (active?.record?.id !== r.id) resetSolveRun(); // a run belongs to the workbench it started in
     adopt(projectOfRecord(r) ?? newWorkbench(), recordOf(r));
     await persist();
     render();
@@ -1590,8 +2349,10 @@ export function makeWorkbench(
     const dup = (await workbenchStore.list()).find(
       (r) => r.source === "file" && r.projectJSON === json
     );
+    const id = dup?.id ?? crypto.randomUUID();
+    if (active?.record?.id !== id) resetSolveRun(); // opening a file switches workbenches
     adopt(p, {
-      id: dup?.id ?? crypto.randomUUID(),
+      id,
       source: "file",
       fileHandle: handle ?? dup?.fileHandle,
       // the file just read IS the current content — the workbench starts "saved"
@@ -1797,6 +2558,9 @@ export function makeWorkbench(
         return;
       }
       void resolveSelect(objectId);
+    },
+    results(objectId: string): SolvedJob[] {
+      return active?.project.results.filter((r) => r.objectId === objectId) ?? [];
     },
   };
 }

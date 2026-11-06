@@ -27,7 +27,7 @@ FoamFile
 // wall and would trap the flow at phi = +45 deg, so it is deliberately NOT
 // used (documented deviation from the RTWT cube case).
 
-convertToMeters 1;
+scale 1;  // v2412 spelling of the old (deprecated) `convertToMeters`
 
 vertices
 (

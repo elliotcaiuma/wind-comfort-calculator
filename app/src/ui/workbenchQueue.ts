@@ -30,10 +30,14 @@ export interface QueueState {
   /** Per-job solve state, keyed by jobId — the done/failed rows keep theirs
    *  for the expanded convergence view. */
   results: Map<string, SolveUiState>;
+  /** The spec behind each bound jobId, keyed by jobId (recorded by `bindJob`)
+   *  — once a job leaves the active slot, this is the only place its
+   *  object · speed · θ · φ row label survives. */
+  specs: Map<string, JobSpec>;
 }
 
 export function initialQueue(): QueueState {
-  return { pending: [], activeJobId: null, activeSpec: null, results: new Map() };
+  return { pending: [], activeJobId: null, activeSpec: null, results: new Map(), specs: new Map() };
 }
 
 /** Copy a results map with one entry set (the reducer never mutates). */
@@ -68,10 +72,13 @@ export function advance(state: QueueState): QueueState {
  *  (the row flips to "running" on the first `start` event). */
 export function bindJob(state: QueueState, jobId: string): QueueState {
   if (state.activeSpec === null) return state;
+  const specs = new Map(state.specs);
+  specs.set(jobId, state.activeSpec);
   return {
     ...state,
     activeJobId: jobId,
     results: withResult(state.results, jobId, initialSolveState()),
+    specs,
   };
 }
 

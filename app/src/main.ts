@@ -37,7 +37,8 @@ import {
   type ViewerMode,
 } from "./ui/pages";
 import { makeGallery } from "./ui/gallery";
-import type { GalleryCard } from "./ui/galleryCard";
+import { solvedVariations, type GalleryCard } from "./ui/galleryCard";
+import { makeSolvedPickers } from "./ui/solvedPickers";
 import { makeWorkbench } from "./ui/workbench";
 import { bakeConfigStore } from "./data/bakeConfigStore";
 import {
@@ -253,6 +254,10 @@ async function main(): Promise<void> {
   // the currently-viewed uploaded object (set in loadObject, read by
   // resyncObjectMode to keep the object-mode block in sync on rename/delete).
   let currentObjectId: string | null = null;
+  // the cache key of the live-solved result on screen (null for a baked case
+  // or a mesh-only object) — the solved pickers seed their cascade from it so
+  // they reflect the field being viewed.
+  let currentSolvedKey: string | null = null;
 
   // per-case field state (set in load)
   let slVel: UniformField | null = null;
@@ -659,6 +664,7 @@ async function main(): Promise<void> {
     slGrid = null;
     slBBox = null;
     currentEntry = null;
+    currentSolvedKey = null;
     currentObjectId = null;
     setBuilding(null);
     if (windInd) {
@@ -786,7 +792,23 @@ async function main(): Promise<void> {
       workbench.select(id);
       showPage(targetPage({ type: "simulate-object" }));
     });
-    objectMode.append(label, nameEl, sim);
+    objectMode.append(label, nameEl);
+    if (solved) {
+      // The baked top-bar's wind-configuration pickers, cascading over this
+      // object's FINISHED solves (its SolvedJobs as variations): Speed → φ → θ.
+      // Picking a combo loads that job's field — the same key path as the
+      // job-row View button (viewSolvedResult).
+      const id = currentObjectId;
+      const picks = document.createElement("div");
+      picks.className = "obj-picks";
+      objectMode.append(picks);
+      if (id) {
+        makeSolvedPickers(picks, solvedVariations(workbench.results(id)), currentSolvedKey, {
+          onPick: (key) => void viewSolvedResult(id, key),
+        });
+      }
+    }
+    objectMode.append(sim);
   }
 
   // Keep the object-mode block in sync when the gallery's object set changes
@@ -1066,6 +1088,7 @@ async function main(): Promise<void> {
       hasFramed = false;
       renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, true);
       currentObjectId = objectId;
+      currentSolvedKey = key; // the solved pickers seed from this
       setObjectModeBlock(obj.name, true);
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure

@@ -46,6 +46,26 @@ describe("uiState.applySolveEvent (client SSE reducer)", () => {
     expect(s.points[1]).toEqual({ iter: 50, residuals: { U: 0.01 }, cd: 1.2 });
   });
 
+  it("replayed iter events (iter ≤ current) re-append nothing — a reconnect replays the whole buffer", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
+    s = applySolveEvent(s, { name: "iter", payload: { jobId: "j", iter: 1, residuals: { U: 0.1 } } });
+    s = applySolveEvent(s, {
+      name: "iter",
+      payload: { jobId: "j", iter: 50, residuals: { U: 0.01 }, cd: 1.2 },
+    });
+    s = applySolveEvent(s, { name: "iter", payload: { jobId: "j", iter: 51, residuals: { U: 0.009 } } });
+    // The server replays the job's FULL event buffer on (re)connect — every
+    // already-received iter event arrives again and must not grow `points`.
+    const replayed = applySolveEvent(s, { name: "iter", payload: { jobId: "j", iter: 51, residuals: { U: 0.009 } } });
+    expect(replayed).toBe(s); // identical state — a replay is a no-op
+    expect(s.points).toHaveLength(3);
+    expect(s.cd).toBe(1.2);
+    // A fresh event after the replay still appends.
+    s = applySolveEvent(s, { name: "iter", payload: { jobId: "j", iter: 101, residuals: { U: 0.001 } } });
+    expect(s.points).toHaveLength(4);
+    expect(s.iter).toBe(101);
+  });
+
   it("a done event goes to the done phase and is absorbing (a late iter is ignored)", () => {
     let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 2 } });
     s = applySolveEvent(s, { name: "done", payload: { jobId: "j" } });

@@ -36,21 +36,23 @@ export const EQ_LABEL: Record<EqKey, string> = { U: "U", p: "p", k: "k", omega: 
 const INK_TEXT = "#e6edf3";
 const INK_MUTED = "rgba(230, 237, 243, 0.45)";
 const GRID = "rgba(230, 237, 243, 0.10)";
-const CANVAS_H = 140; // CSS height; width is 100% (set via CSS)
-const PAD_L = 30; // y-axis decade labels
+const CANVAS_H = 140; // CSS height fallback; width is 100% (set via CSS)
+const PAD_L = 44; // the rotated "residual" title + the decade labels
 const PAD_R = 22; // end-of-line labels
 const PAD_T = 10;
-const PAD_B = 14; // baseline + iteration labels
+const PAD_B = 30; // baseline + iteration labels + the "iteration" title
 
-/** Stroke one job's convergence chart into `canvas` (sized to its clientWidth ×
- *  CANVAS_H, DPR-scaled). The decade band is fixed from the first non-zero
- *  residual across the whole stream, so the y-axis never rescales mid-solve. */
+/** Stroke one job's convergence chart into `canvas` (sized to its clientWidth
+ *  × clientHeight — the CSS `.wb-jobcanvas` sets the height, CANVAS_H is only
+ *  the fallback when the CSS doesn't apply — DPR-scaled). The decade band is
+ *  fixed from the first non-zero residual across the whole stream, so the
+ *  y-axis never rescales mid-solve. */
 export function renderConvergence(canvas: HTMLCanvasElement, state: SolveUiState): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth || 1;
-  const h = CANVAS_H;
+  const h = canvas.clientHeight || CANVAS_H;
   canvas.width = Math.max(1, Math.round(w * dpr));
   canvas.height = Math.max(1, Math.round(h * dpr));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -98,6 +100,15 @@ export function renderConvergence(canvas: HTMLCanvasElement, state: SolveUiState
   ctx.fillText("0", PAD_L, h - PAD_B / 2);
   ctx.textAlign = "right";
   ctx.fillText(String(state.iters), PAD_L + plotW, h - PAD_B / 2);
+  // axis titles — the decade ticks alone don't say what is being measured.
+  ctx.font = "10px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText("iteration", PAD_L + plotW / 2, h - 6);
+  ctx.save();
+  ctx.translate(10, PAD_T + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText("residual", 0, 0);
+  ctx.restore();
   for (const eq of EQ_KEYS) {
     const pts = plot.lines[eq];
     const first = pts[0];

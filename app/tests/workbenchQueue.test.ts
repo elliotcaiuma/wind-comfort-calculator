@@ -50,6 +50,7 @@ describe("initialQueue", () => {
     expect(q.activeJobId).toBeNull();
     expect(q.activeSpec).toBeNull();
     expect(q.results.size).toBe(0);
+    expect(q.specs.size).toBe(0);
     expect(batchSummary(q)).toEqual({ done: 0, failed: 0, running: 0 });
     expect(isActiveTerminal(q)).toBe(false);
   });
@@ -105,6 +106,27 @@ describe("bindJob", () => {
   it("is a no-op with no active spec to bind", () => {
     const q = initialQueue();
     expect(bindJob(q, "job-?")).toBe(q);
+  });
+
+  it("records the spec in `specs` under the jobId — the row label source for terminal jobs", () => {
+    let q = bindJob(advance(enqueue(initialQueue(), [S1])), "job-1");
+    expect(q.specs.get("job-1")).toBe(S1);
+    // the spec is still there once the job is terminal (the active slot is then
+    // gone, but the done/failed row must still know its object · speed · θ · φ)
+    q = applyEvent(q, "job-1", start("job-1", 10));
+    q = applyEvent(q, "job-1", done("job-1"));
+    expect(q.specs.get("job-1")).toBe(S1);
+  });
+
+  it("keeps `specs` across enqueue + advance (a later run's rows stay labelled)", () => {
+    let q = bindJob(advance(enqueue(initialQueue(), [S1])), "job-1");
+    q = applyEvent(q, "job-1", start("job-1", 10));
+    q = applyEvent(q, "job-1", done("job-1")); // terminal — the slot can vacate
+    q = enqueue(q, [S2]);
+    q = advance(q); // vacates the terminal job-1 slot, S2 becomes active
+    expect(q.specs.get("job-1")).toBe(S1);
+    q = bindJob(q, "job-2");
+    expect(q.specs.get("job-2")).toBe(S2);
   });
 });
 

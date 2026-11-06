@@ -323,6 +323,14 @@ export function thetaDeg(el: number): number {
   return 90 - el;
 }
 
+/** The inverse of `thetaDeg` — a polar θ back to its data elevation el = 90° − θ.
+ *  Kept next to the forward half so the θ/φ convention (UI-GUIDE §5) lives in
+ *  one place; used where a stored polar θ (a SolvedJob) must become the data
+ *  az/el a case key is hashed from (the solved-jobs → CaseVariation bridge). */
+export function elFromThetaDeg(theta: number): number {
+  return 90 - theta;
+}
+
 /** Wind direction in the DISPLAY frame — spherical θ/φ (θ = polar angle from
  *  +z / straight up, so θ = 90° − el; φ = azimuth = az). The data layer keeps
  *  az/el (the cache-key + sidecar contract — see UI-GUIDE §5); this is a

@@ -10,13 +10,14 @@ All CSS lives in the inline `<style>` in **`app/index.html`** (there is no
 case picker + the Display panel), **`app/src/ui/metricsPanel.ts`** (the metric
 sections), the page nav (**`ui/nav.ts`**), the gallery page (**`ui/gallery.ts`**),
 and the Workbench page (**`ui/workbench.ts`** — its Objects/Setup/Solving
-details + the `ui/preview.ts` 3D preview); the always-on typeable number box is
+details + the `ui/preview.ts` 3D preview + the SOLVING run engine, job rows and
+header run chip); the always-on typeable number box is
 **`ui/editableValue.ts`** and the labelled row + segmented group are
-**`ui/row.ts`**. The object-mode
-top-bar block (object name + the Simulate button, which routes to the Workbench)
-is assembled inline in
-**`main.ts`** (`setObjectModeBlock`) — it's a one-off, not a `ui/` module. Every
-one of these composes the primitives below.
+**`ui/row.ts`**. The Viewer's object-mode
+top-bar block (object name + the Simulate button in object mode, the **Speed / φ / θ**
+solved-mode pickers in solved mode) is assembled in **`main.ts`**
+(`setObjectModeBlock`) around the shared **`ui/solvedPickers.ts`** picker trio.
+Every one of these composes the primitives below.
 
 ## 1. Layout
 
@@ -273,6 +274,24 @@ of each object's own speed×θ×φ combos) + sub `model · run · convergence pe
 object`. While the per-object configs are being resolved the lines read
 `…` (never a stale number).
 
+### 3i. Workbench run chip — `.wb-runchip`
+
+The Workbench header's live-run indicator (the SOLVING tab, §4.17 of
+`.claude/SOLVING-REQUIREMENTS.md`): a `button` in the header row (back + name +
+save-state … chip … New/Save/archive) that is **mounted in every Workbench view**
+and `hidden` while no run is in flight. Shape: the shared **`.reset-view`** skin
+carrying a compact `.wb-runchip-bar` (a 4px-tall track holding a
+`.wb-runchip-fill` accent bar) + a `.wb-runchip-text` label —
+`Solving N of M · <object>…`. The bar is **determinate on the running job's own
+iteration fraction** (it moves during a solve, not only when jobs settle) and
+switches to the shared **indeterminate `.meshing` slide** while that job is
+meshing (no iteration total exists yet — same `.meshing` class the SOLVING job
+rows' progress fills use; one shared CSS rule owns the slide). Clicking the chip
+routes back to the SOLVING view (`navTo("solve")`); the run itself continues in
+the background regardless of which view is shown. `syncRunChip()` is the single
+show/hide + fill + label sync — called on every queue/state change, not per
+frame.
+
 ## 4. The Display panel, row by row
 
 `controls.ts` builds it as a `metrics-section` (`"metrics-section display-menu"`)
@@ -353,7 +372,8 @@ the old "azimuth".
 
 1. **Use the primitives** (§3). A new control must be one of: segmented group,
    toggle button, themed dropdown, labelled slider row, action button, text field,
-   file picker, or the Workbench overview card (§3h).
+   file picker, the Workbench overview card (§3h), or the Workbench run chip
+   (§3i).
 2. **Pure state first.** Put new state in a pure, unit-tested module
    (`flowConfig` / `displayConfig` / …); the DOM is a thin adapter. TDD the
    pure seam before wiring the DOM.
@@ -371,3 +391,17 @@ the old "azimuth".
    Don't print the same word twice on one row.
 7. **Fact-check on :5174** (headless CDP), then `/code-review`, then commit
    (house per-stage loop — see `CLAUDE.md`).
+8. **Chart surfaces must fit the pane — both axes.** A canvas/SVG chart lives
+   inside a scrolling view, so size it so the WHOLE surface — plus the
+   rows/legend that accompany it — fits one unscrolled screen. Height: the
+   standard convergence canvas is **140px** (`.wb-jobcanvas`); a taller variant
+   (e.g. the SOLVING view's `.wb-bigplot`) is allowed only while plot + its job
+   rows still fit without a scrollbar. Width: never let a chart (or the rows
+   around it) be full-bleed on a wide monitor — an empty full-width canvas
+   reads as "too wide for the screen". Cap the content column
+   (`max-width: 1080px; margin-inline: auto`, fluid below the cap) as the
+   SOLVING view does for summary + plot + rows. A chart also gets AXIS TITLES
+   (the SOLVING plot: rotated `residual` on y, `iteration` on x) — decade
+   ticks alone don't say what is being measured. Measure the composed size
+   headless before shipping; never let a chart be so tall or wide the user
+   scrolls to read its own axis.

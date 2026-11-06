@@ -8,7 +8,8 @@
 // baked object is baked data (open a solved case), an uploaded object is the
 // visitor's (view/rename/delete). The thin DOM that renders these cards
 // (ui/gallery.ts, P3.6) is fact-checked on :5174. See .claude/archive/PHASE-3.md §1/§5.
-import { floatSuffix, type CaseEntry } from "../data/cases";
+import { elFromThetaDeg, floatSuffix, type CaseEntry } from "../data/cases";
+import type { SolvedJob } from "../data/workbenchModel";
 import type { UploadedObject } from "../data/objectModel";
 
 /** What a card represents. */
@@ -80,6 +81,28 @@ export function variationOf(c: CaseEntry): CaseVariation {
     cd: c.forces?.Cd ?? null,
     voxels: voxelsOf(c),
   };
+}
+
+/** The workbench → top-bar bridge: the finished jobs of a live-solved object
+ *  as the SAME variations the gallery cascade consumes, so the Viewer's
+ *  solved-mode Speed/φ/θ selectors and the gallery hover panel can't drift.
+ *  Only `done` jobs with a result key are variations (a failed solve has no
+ *  field to load). The convention flip happens here and ONLY here: a SolvedJob
+ *  stores polar θ + azimuth φ, a CaseVariation stores data az/el with
+ *  el = 90 − θ (`elFromThetaDeg` — the inverse of `thetaDeg`, kept in cases.ts
+ *  with the forward half). `voxels` is 0 — a SolvedJob doesn't record the grid
+ *  size, and the top-bar selectors don't display it. */
+export function solvedVariations(jobs: SolvedJob[]): CaseVariation[] {
+  return jobs
+    .filter((j): j is SolvedJob & { resultKey: string } => j.status === "done" && j.resultKey !== null)
+    .map((j) => ({
+      key: j.resultKey,
+      speed: j.speed,
+      az: j.phiDeg,
+      el: elFromThetaDeg(j.thetaDeg),
+      cd: j.cd,
+      voxels: 0,
+    }));
 }
 
 // -- the hover panel's dropdown option lists + resolution (pure, tested) --

@@ -41,8 +41,10 @@ export function isTerminalPhase(phase: SolvePhase): boolean {
 }
 
 /** Fold one contract event into the current state, returning a new state.
- *  Terminal states (done/failed) are absorbing — a late event is a no-op, so a
- *  slow/overlapping SSE stream can't resurrect a finished solve. */
+ *  Two no-op rules keep it replay-safe: terminal states (done/failed) are
+ *  absorbing — a late event can't resurrect a finished solve — and an `iter`
+ *  at or before the last seen iteration is a reconnect replay (the server
+ *  re-sends the job's whole buffer), not a new point. */
 export function applySolveEvent(state: SolveUiState, ev: SolveEvent): SolveUiState {
   if (isTerminalPhase(state.phase)) return state;
   switch (ev.name) {
@@ -52,6 +54,10 @@ export function applySolveEvent(state: SolveUiState, ev: SolveEvent): SolveUiSta
       return { ...state, stage: ev.payload.stage };
     case "iter": {
       const { iter, residuals, cd } = ev.payload;
+      // The server replays the job's FULL event buffer on (re)connect, so an
+      // event at or before the last seen iteration is a replay — a no-op, or
+      // `points` would double on every reconnect (unbounded growth).
+      if (iter <= state.iter) return state;
       const point: SolvePoint = { iter, residuals, ...(cd !== undefined ? { cd } : {}) };
       return {
         ...state,

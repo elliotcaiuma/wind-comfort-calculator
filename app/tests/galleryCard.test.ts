@@ -14,9 +14,11 @@ import {
   groupKey,
   resolveVariation,
   speedsOf,
+  solvedVariations,
   variationOf,
 } from "../src/ui/galleryCard";
 import { caseFromSidecar, type CaseEntry } from "../src/data/cases";
+import type { SolvedJob } from "../src/data/workbenchModel";
 import type { UploadedObject } from "../src/data/objectModel";
 import { SIDECAR } from "./fixtures/sidecar";
 
@@ -201,5 +203,68 @@ describe("galleryCards (grouping + order)", () => {
   });
   it("is empty when there are no cases and no uploads", () => {
     expect(galleryCards([], [])).toEqual([]);
+  });
+});
+
+// ---- solvedVariations — a workbench SolvedJob list → the top-bar cascade ----
+// The Viewer's solved-mode selectors reuse the SAME cascade as the gallery
+// hover panel (speedsOf/azimuthsOf/elevationsOf/resolveVariation over
+// CaseVariation). This mapping is the bridge between the two, and it is where
+// the θ/φ convention can silently flip: SolvedJob stores polar θ + azimuth φ,
+// CaseVariation stores data az/el with el = 90 − θ.
+describe("solvedVariations", () => {
+  const job = (over: Partial<SolvedJob> = {}): SolvedJob => ({
+    objectId: "o1",
+    speed: 10,
+    thetaDeg: 90,
+    phiDeg: 0,
+    status: "done",
+    cd: 0.554,
+    resultKey: "key-a",
+    error: null,
+    at: 1,
+    ...over,
+  });
+
+  it("maps a done job: key + speed + cd, with az = φ and el = 90 − θ", () => {
+    const vs = solvedVariations([job()]);
+    expect(vs).toEqual([
+      { key: "key-a", speed: 10, az: 0, el: 0, cd: 0.554, voxels: 0 },
+    ]);
+  });
+
+  it("converts an off-axis job (θ 45°, φ 135°) to az 135 / el 45", () => {
+    const vs = solvedVariations([
+      job({ thetaDeg: 45, phiDeg: 135, resultKey: "key-b" }),
+    ]);
+    expect(vs[0]).toEqual({
+      key: "key-b",
+      speed: 10,
+      az: 135,
+      el: 45,
+      cd: 0.554,
+      voxels: 0,
+    });
+  });
+
+  it("drops failed jobs and done jobs without a result key", () => {
+    const vs = solvedVariations([
+      job({ status: "failed", resultKey: null, error: "FPE" }),
+      job({ resultKey: null }),
+      job({ resultKey: "key-c" }),
+    ]);
+    expect(vs).toHaveLength(1);
+    expect(vs[0]!.key).toBe("key-c");
+  });
+
+  it("keeps input order and is empty for an empty list", () => {
+    expect(
+      solvedVariations([
+        job({ speed: 5, resultKey: "k1" }),
+        job({ speed: 10, resultKey: "k2" }),
+        job({ speed: 15, resultKey: "k3" }),
+      ]).map((v) => v.speed)
+    ).toEqual([5, 10, 15]);
+    expect(solvedVariations([])).toEqual([]);
   });
 });
