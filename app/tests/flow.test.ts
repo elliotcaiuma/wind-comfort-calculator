@@ -132,23 +132,42 @@ describe("integrateStreamline (RK2 midpoint, arc-length steps)", () => {
     expect(sl.points).toHaveLength(8); // seed + 7 steps
   });
 
-  it("stops without appending a point that would enter solid (building bbox)", () => {
-    // uniform -y flow; the path from (10, 15, 10) in steps of 0.5 hits the
-    // y=6 face of the box exactly at step 18
-    const box: BBox = { min: [9, 2, 9], max: [11, 6, 11] };
-    const sl = integrateStreamline(U, [10, 15, 10], { step: 0.5, solid: box });
-    const last = sl.points[sl.points.length - 1]!;
-    expect(last[1]!).toBeCloseTo(6.0, 12); // ends AT the face, not past it
-    expect(sl.points.length).toBe(19); // seed + 18 steps
-    const inside = (p: Vec3) =>
-      p[0]! > box.min[0]! && p[0]! < box.max[0]! &&
-      p[1]! > box.min[1]! && p[1]! < box.max[1]! &&
-      p[2]! > box.min[2]! && p[2]! < box.max[2]!;
-    expect(sl.points.some(inside)).toBe(false);
-    // without solid the same path keeps going through the box
-    const free = integrateStreamline(U, [10, 15, 10], { step: 0.5 });
-    expect(free.points.length).toBeGreaterThan(19);
-    expect(free.points.some(inside)).toBe(true);
+  // Velocity-aware solid stop (2026-11-06): a solid box with a 1-cell channel
+  // ("hole") along -y at x=10. In-box voxels are solid (0) except the channel
+  // slab |x-10|<0.5, which carries the full (0,-2,0) flow.
+  const box: BBox = { min: [8, 2, 8], max: [12, 6, 12] };
+  const holed = makeField([20, 20, 20], [1, 1, 1], (x, y, z) => {
+    const inBox = x > 8 && x < 12 && y > 2 && y < 6 && z > 8 && z < 12;
+    const inChannel = Math.abs(x - 10) < 0.5;
+    return inBox && !inChannel ? [0, 0, 0] : [0, -2, 0];
+  }, 3);
+  const inside = (p: Vec3) =>
+    p[0]! > box.min[0]! && p[0]! < box.max[0]! &&
+    p[1]! > box.min[1]! && p[1]! < box.max[1]! &&
+    p[2]! > box.min[2]! && p[2]! < box.max[2]!;
+
+  it("passes a hole: a line down the channel keeps the solved flow inside the bbox", () => {
+    // seed exactly on the channel center (x=10): every point of the path
+    // samples a pure channel center, so the full flow is read inside the box
+    const sl = integrateStreamline(holed, [10, 15, 10], { step: 0.5, solid: box });
+    expect(sl.points.some(inside)).toBe(true); // went through the hole
+    expect(sl.points[sl.points.length - 1]![1]!).toBeLessThan(2); // out the far face
+    // the hole flow is preserved, not clipped at the bbox face (the old
+    // geometric stop ended this line at y=6)
+    for (const p of sl.points)
+      if (inside(p)) expect(sl.speeds[sl.points.indexOf(p)]!).toBeCloseTo(2, 1);
+  });
+
+  it("still stops at the solid: at most the one-cell wall band is entered", () => {
+    // seed on x=11 (solid part, a whole cell off the channel): the line runs
+    // in at y=6.0, the wall-band point y=5.5 blends 50% outside flow (1 m/s ≥
+    // minSpeed, so it is appended), and y=5.0 samples the pure solid (0) —
+    // the line ends there WITHOUT appending. No point deeper than 1 cell.
+    const sl = integrateStreamline(holed, [11, 15, 10], { step: 0.5, solid: box });
+    const ys = sl.points.map((p) => p[1]!);
+    expect(ys[ys.length - 1]!).toBeCloseTo(5.5, 12); // the wall-band point
+    expect(Math.min(...ys)).toBeCloseTo(5.5, 12); // nothing past it
+    expect(sl.points.some(inside)).toBe(true); // the wall-band point IS inside
   });
 
   it("stops when the path would leave the region (the ROI edge, D2)", () => {

@@ -409,11 +409,15 @@ export interface StreamlineOpts {
   minSpeed?: number;
   /** max RK2 steps (default 2000) */
   maxSteps?: number;
-  /** building bbox (FOAM space): a path point that would land strictly
-   *  inside it is not appended and integration stops. The grid zeroes the
-   *  building interior, but trilinear sampling within one cell of a wall
-   *  still sees fluid values, so an unguarded path can dip a few cm
-   *  through the mesh (the factcheck's 55 "inside" points). */
+  /** building bbox (FOAM space), with a VELOCITY-AWARE stop (2026-11-06): a
+   *  path point that would land strictly inside it is kept only if the field
+   *  there reads |U| ≥ minSpeed — that is air passing through a HOLE in the
+   *  object, and its solved flow is real data the viewer must show. A point
+   *  at the noise floor (true solid interior — the grid zeroes voxels with no
+   *  CFD cell — or the one-cell wall band, where trilinear sampling still
+   *  blends in outside fluid) ends the line without being appended. The old
+   *  purely-geometric stop clipped every line at the bbox face and erased the
+   *  hole flow. */
   solid?: BBox;
   /** region (the ROI, FOAM space): a path point that would land outside it is
    *  not appended and integration stops — the streamline ends at the box edge.
@@ -509,15 +513,24 @@ export function integrateStreamline(
       p[1]! + step * v2[1]!,
       p[2]! + step * v2[2]!,
     ];
-    if (inSolid(p2) || outOfRegion(p2)) break; // building face / ROI edge
     const v2s = sampleField(f, p2);
     if (!v2s) break;
+    const s2 = sp(v2s);
+    // The ROI edge always stops. Inside the object bbox the FIELD decides
+    // (velocity-aware solid stop, 2026-11-06): a point reading real flow
+    // (|U| ≥ minSpeed) is air passing through a HOLE in the object — keep it
+    // and continue; a point at the noise floor (true solid interior, or the
+    // one-cell wall band where trilinear sampling still blends in outside
+    // fluid) ends the line WITHOUT appending, so no point is drawn inside the
+    // building. The old purely-geometric stop here clipped every line at the
+    // bbox face and erased the solved hole flow.
+    if (outOfRegion(p2) || (inSolid(p2) && s2 < minSpeed)) break;
     points.push(p2);
     // TRUE 3D field at each point: |U| colour + emphasis fade stay correct even
     // on a wind-perpendicular cut (where the path is stationary but |U| is U∞).
-    speeds.push(sp(v2s));
+    speeds.push(s2);
     dirs.push(normalize(v2s) ?? [0, 0, 0]);
-    if (speeds[speeds.length - 1]! < minSpeed) break;
+    if (s2 < minSpeed) break;
     p = p2;
     v = v2s;
   }

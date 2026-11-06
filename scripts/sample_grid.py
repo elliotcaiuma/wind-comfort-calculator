@@ -25,9 +25,14 @@ Grid convention: `--dims` voxels span the case domain (case_info.json
 `domain`), voxel centers at `origin + (i + 0.5) * span / N` per axis.
 postprocess_forces.py derives origin/spacing from the CSV itself, so the
 converter's `_grid_indices` (rint((xyz-origin)/spacing)) lands on exact
-integers. Voxels with no containing CFD cell (inside the building) are
-written as 0 — the physically sensible solid fill (streamlines/slices
-mask the building bbox anyway).
+integers. Voxels with no containing CFD cell (inside the solid) are written
+as 0 — the physically sensible solid fill. A voxel strictly inside the
+building's bbox that DOES have a cell is NOT zero-filled: that is air
+passing through a hole in the object, and its solved flow is real data the
+viewer must keep (the old `--solid-stl` blanket bbox zero-fill erased
+exactly this — removed 2026-11-06; the no-cell rule above is the only solid
+mask, and the viewer's integrator additionally stops lines whose sampled
+speed collapses to the wall-band noise floor).
 
 Interpolation: a voxel gets the trilinear combination of the cell-center
 values of the cells sharing the corner of its containing cell nearest to
@@ -242,26 +247,6 @@ def face_planes(
     good = nn[:, 0] > 1e-12
     nrm[good] /= nn[good]
     return a, nrm
-
-
-def stl_bbox(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """Axis-aligned bbox of a BINARY STL's vertices (the building solid).
-
-    Layout: 80-byte header, uint32LE triangle count at byte 80, then one
-    50-byte record per triangle (12 float32: normal + 9 vertex coords,
-    + uint16 attr). Voxels strictly inside this box are the building
-    interior and are zero-filled unconditionally (the mesh sign test is
-    exact only for planar faces, and snappy corner cells can leak).
-    """
-    data = path.read_bytes()
-    n = int.from_bytes(data[80:84], "little")
-    recs = np.frombuffer(data[84 : 84 + 50 * n], dtype=np.uint8).reshape(n, 50)
-    # bytes 12:48 of each record = 9 float32 = 3 vertices x (x, y, z)
-    vs = np.frombuffer(recs[:, 12:48].tobytes(), dtype=np.float32).reshape(n, 3, 3)
-    return (
-        vs.astype(np.float64).min(axis=(0, 1)),
-        vs.astype(np.float64).max(axis=(0, 1)),
-    )
 
 
 def _cell_vertex_pairs(
@@ -553,9 +538,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="viewer grid resolution (default 96 96 64)")
     ap.add_argument("--out", type=Path, default=None,
                     help="output dir (default <case>/postProcessing/grid/<time>)")
-    ap.add_argument("--solid-stl", type=Path, default=None,
-                    help="binary STL of the building; voxels strictly inside its "
-                         "bbox are zero-filled (defense against snappy corner leaks)")
     args = ap.parse_args(argv)
 
     case: Path = args.case
@@ -621,14 +603,6 @@ def main(argv: list[str] | None = None) -> int:
     n_missing = int((assigned < 0).sum())
     print(f"zero-filled {n_missing}/{pts.shape[0]} voxels "
           f"(no containing cell / building interior)")
-
-    if args.solid_stl is not None:
-        smin, smax = stl_bbox(args.solid_stl)
-        solid = ((pts > smin) & (pts < smax)).all(axis=1)
-        u[solid] = 0.0
-        pv_[solid] = 0.0
-        print(f"solid mask: zeroed {int(solid.sum())}/{pts.shape[0]} voxels "
-              f"inside building bbox {np.round(smin, 3)} .. {np.round(smax, 3)}")
 
     np.savetxt(out / "grid_U.csv",
                np.column_stack([pts, u]),

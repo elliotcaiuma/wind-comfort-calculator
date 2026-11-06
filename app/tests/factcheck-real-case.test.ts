@@ -113,21 +113,34 @@ describe.skipIf(!staged)(`real case ${CASE}: manifest -> npz -> streamlines`, ()
     console.log(`[factcheck] seed |U| min=${Math.min(...seedSpeeds).toFixed(2)} max=${Math.max(...seedSpeeds).toFixed(2)} m/s`);
     expect(Math.min(...seedSpeeds)).toBeGreaterThan(5);
 
-    // solid = the building bbox, as main.ts passes it — the path must
-    // never land a point strictly inside the mesh
+    // solid = the building bbox, as main.ts passes it
     const solid = { min: bbox.min as [number, number, number], max: bbox.max as [number, number, number] };
     const lines = seeds.map((s) => integrateStreamline(field, s, { solid }));
     const lens = lines.map((l) => l.points.length);
     console.log(`[factcheck] ${seeds.length} streamlines, path points min=${Math.min(...lens)} max=${Math.max(...lens)}`);
 
-    // no path point inside the building
+    // velocity-aware solid stop (2026-11-06): a point that reads the
+    // trilinear WALL-BAND blend (within ~1 grid cell of a face) may land
+    // strictly inside the bbox — that is the no-slip band, not a leak. What
+    // must not happen is a line going DEEP into the solid (the old
+    // purely-geometric stop pinned nInside === 0 but also clipped every line
+    // at the bbox face, erasing solved hole flow).
     const inside = (p: [number, number, number]) =>
       p[0] > bbox.min[0]! && p[0] < bbox.max[0]! &&
       p[1] > bbox.min[1]! && p[1] < bbox.max[1]! &&
       p[2] > bbox.min[2]! && p[2] < bbox.max[2]!;
-    let nInside = 0;
-    for (const l of lines) for (const p of l.points) if (inside(p)) nInside++;
-    expect(nInside).toBe(0);
+    const maxSpacing = Math.max(
+      entry!.grid.spacing[0]!, entry!.grid.spacing[1]!, entry!.grid.spacing[2]!
+    );
+    const band = 1.5 * maxSpacing; // the wall band, with slack
+    const deep = (p: [number, number, number]) =>
+      p[0] - bbox.min[0]! > band && bbox.max[0]! - p[0]! > band &&
+      p[1] - bbox.min[1]! > band && bbox.max[1]! - p[1]! > band &&
+      p[2] - bbox.min[2]! > band && bbox.max[2]! - p[2]! > band;
+    let nDeep = 0;
+    for (const l of lines) for (const p of l.points) if (inside(p) && deep(p)) nDeep++;
+    console.log(`[factcheck] deep-inside path points: ${nDeep}`);
+    expect(nDeep).toBe(0);
 
     // every line moves downstream (toward -y) from its seed
     for (const l of lines)

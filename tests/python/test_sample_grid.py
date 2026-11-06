@@ -345,36 +345,14 @@ def test_face_planes_lsq_ignores_jittered_collinear_triple():
     assert abs(n3[0, 2]) > 0.99
 
 
-def _write_stl(path: Path, tris: list[tuple]) -> None:
-    """Binary STL writer: `tris` = list of (n1,n2,n3, x1..z3 x3)."""
-    import struct
-    with open(path, "wb") as f:
-        f.write(b"\0" * 80)
-        f.write(struct.pack("<I", len(tris)))
-        for t in tris:
-            f.write(struct.pack("<12fH", *t, 0))
-
-
-def test_stl_bbox_parser():
-    import struct
-    import tempfile
-    p = Path(tempfile.mktemp(suffix=".stl"))
-    # two triangles spanning [0,1]x[0,2]x[0,3]
-    _write_stl(p, [
-        (0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0),
-        (0, 0, 1, 0, 0, 0, 1, 2, 0, 0, 0, 3),
-    ])
-    mn, mx = sg.stl_bbox(p)
-    assert mn.tolist() == [0.0, 0.0, 0.0]
-    assert mx.tolist() == [1.0, 2.0, 3.0]
-    p.unlink()
-
-
-def test_solid_stl_mask_zeros_building_interior(tmp_path):
-    """Voxels strictly inside the building's STL bbox are zero-filled even
-    when a CFD cell is assigned there (snappy corner-leak defense). The
-    single 2 m cell covers [0,2]^3; the mask box [0.1,1.9]^2 x [0.1,1.2]
-    catches every cell-interior voxel with z-center 0.5 but not z=1.5."""
+def test_hole_flow_inside_bbox_kept(tmp_path):
+    """A voxel that has a containing CFD cell keeps its value even where the
+    building solid used to blanket-zero it — this is air passing through a
+    hole in the object. The old `--solid-stl` bbox mask zeroed exactly this
+    voxel (0.5, 0.5, 0.5), erasing the solved hole flow; removed 2026-11-06.
+    The single 2 m cell covers [0,2]^3, so every voxel in it is 'inside the
+    building bbox' and must carry the cell value. (The true-solid case — a
+    voxel with NO cell — is still zeroed: test_sample_grid_values_and_zero_fill.)"""
     case = _hex_block(
         tmp_path,
         domain={"x": (0.0, 4.0), "y": (0.0, 4.0), "z": (0.0, 4.0)},
@@ -382,24 +360,14 @@ def test_solid_stl_mask_zeros_building_interior(tmp_path):
         u_of_center=lambda x, y, z: (1.0, 1.0, 1.0),
         p_of_center=lambda x, y, z: 101.0,
     )
-    stl = tmp_path / "bldg.stl"
-    _write_stl(stl, [
-        (0, 0, 1, 0.1, 0.1, 0.1, 1.9, 0.1, 0.1, 0.1, 1.9, 0.1),
-        (0, 0, 1, 0.1, 0.1, 1.2, 1.9, 0.1, 1.2, 0.1, 1.9, 1.2),
-        (0, 0, 1, 0.1, 0.1, 0.1, 0.1, 1.9, 0.1, 1.9, 1.9, 1.2),
-    ])
-    assert sg.main([
-        "--case", str(case), "--time", "500", "--dims", "4", "4", "4",
-        "--solid-stl", str(stl),
-    ]) == 0
+    assert sg.main(["--case", str(case), "--time", "500", "--dims", "4", "4", "4"]) == 0
     u = np.loadtxt(case / "postProcessing/grid/500/grid_U.csv", comments="#", ndmin=2)
     p = np.loadtxt(case / "postProcessing/grid/500/grid_p.csv", comments="#", ndmin=2)
-    # inside the cell AND inside the mask box -> forced 0
-    assert _row(u, 0.5, 0.5, 0.5)[3:].sum() == 0.0
-    assert _row(p, 0.5, 1.5, 0.5)[3] == 0.0
-    # inside the cell but OUTSIDE the mask box (z=1.5 > 1.2) -> cell value
-    assert np.allclose(_row(u, 0.5, 0.5, 1.5)[3:], (1.0, 1.0, 1.0))
-    assert _row(p, 1.5, 1.5, 1.5)[3] == pytest.approx(101.0)
+    # the voxel the old bbox mask used to force to 0 keeps the cell value
+    assert np.allclose(_row(u, 0.5, 0.5, 0.5)[3:], (1.0, 1.0, 1.0))
+    assert _row(p, 0.5, 0.5, 0.5)[3] == pytest.approx(101.0)
+    assert np.allclose(_row(u, 0.5, 1.5, 0.5)[3:], (1.0, 1.0, 1.0))
+    assert _row(p, 0.5, 1.5, 0.5)[3] == pytest.approx(101.0)
 
 
 def test_read_field_binary(tmp_path):
