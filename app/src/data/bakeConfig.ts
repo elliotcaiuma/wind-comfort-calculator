@@ -123,6 +123,93 @@ export type MeshRefinement = "coarse" | "medium" | "fine";
  *  default (matches the case_template's k-ω SST solver). */
 export type TurbulenceModel = "kOmegaSST" | "kEpsilon";
 
+/** The fluid the case represents: density ρ (kg/m³) + dynamic viscosity μ
+ *  (Pa·s = kg/m/s). The kinematic viscosity ν = μ/ρ is DERIVED ({@link
+ *  kinematicViscosity}) — displayed, never stored. Default is standard air.
+ *  Honest scope (2026-11-07): the live solver still solves the case template's
+ *  standard air (transportProperties `nu = 1.5e-5`, post-processing
+ *  ρ = 1.225) — these values are recorded per object (they ride the portable
+ *  `.wcc` like every other `BakeConfig` field) and DISPLAYED in the Viewer's
+ *  Fluid-phase section; wiring them into the solve pipeline (make_case.py
+ *  transportProperties + the forces' ρ) is the flagged follow-up. */
+export interface FluidPhase {
+  /** density ρ, kg/m³. */
+  density: number;
+  /** dynamic viscosity μ, Pa·s. */
+  viscosity: number;
+}
+
+/** The two named fluid presets the SETUP Fluid-phase section offers (plus
+ *  "Custom" — any values off a preset). Air matches the solver's standard air
+ *  (ρ 1.225 kg/m³, μ 1.8e-5 Pa·s → ν ≈ 1.47e-5 m²/s, the template's 1.5e-5);
+ *  water is the common contrast (Reynolds-heavy, dense). */
+export const FLUID_PRESETS: Record<"air" | "water", FluidPhase> = {
+  air: { density: 1.225, viscosity: 1.8e-5 },
+  water: { density: 998, viscosity: 1.002e-3 },
+};
+
+export type FluidPreset = "air" | "water" | "custom";
+
+/** Which named preset (if any) these values ARE — exact match on both fields,
+ *  the same rule as the domain `presetOf` (dragging off a preset → "custom"). */
+export function fluidPresetOf(fluid: FluidPhase): FluidPreset {
+  for (const p of ["air", "water"] as const) {
+    const ref = FLUID_PRESETS[p];
+    if (fluid.density === ref.density && fluid.viscosity === ref.viscosity) return p;
+  }
+  return "custom";
+}
+
+/** The kinematic viscosity ν = μ/ρ (m²/s) — the quantity simpleFoam's
+ *  transportProperties actually carries. NaN when ρ ≤ 0 (the UI ranges never
+ *  allow it; the display falls back to "–"). */
+export function kinematicViscosity(fluid: FluidPhase): number {
+  return fluid.density > 0 ? fluid.viscosity / fluid.density : NaN;
+}
+
+/** 2-significant-figure exponential formatting shared by every fluid readout
+ *  (μ, the derived ν, the custom tag — the presets differ by 2 orders of
+ *  magnitude, so fixed decimals can't serve them): `1.80e-5`, `1.00e-3`.
+ *  The `e+` is stripped so a positive exponent reads `e1`, not `e+1`. Lives
+ *  here (not in the UI) because the Viewer's metrics rows, the SETUP ν
+ *  readout, and the job-identity tag (`fluidLabel`) all format with it. */
+export function fmtExp(v: number): string {
+  return v.toExponential(2).replace("e+", "e");
+}
+
+/** The job-identity tag for a fluid phase — what the SOLVING job rows, the
+ *  supersede warning and the gallery hover rows show: the preset NAME when the
+ *  values match a preset (Air / Water), else the explicit ρ + μ. `undefined` /
+ *  `null` (a record saved before the fluid identity existed) reads as Air —
+ *  the solver's standard air, which is also how `comboKey` keys it. */
+export function fluidLabel(fluid: FluidPhase | undefined | null): string {
+  const f = fluid ?? FLUID_PRESETS.air;
+  const preset = fluidPresetOf(f);
+  if (preset !== "custom") return FLUID_PRESET_LABEL[preset];
+  return `ρ ${f.density} · μ ${fmtExp(f.viscosity)}`;
+}
+
+/** The display name for each named fluid preset (the preset seg's buttons,
+ *  the Viewer's metrics "preset" row, and `fluidLabel`). */
+export const FLUID_PRESET_LABEL: Record<FluidPreset, string> = {
+  air: "Air",
+  water: "Water",
+  custom: "Custom",
+};
+
+/** The single LENIENT fluid parse — the shared "valid fluid" predicate both
+ *  lenient loaders use: BOTH fields must be finite numbers > 0, else the
+ *  fluid is ABSENT (the config/record loads and keys as standard air — the
+ *  solver's actual fluid — instead of rejecting the file). Used by
+ *  `parseEmbeddedBakeConfig` here and `parseSolvedJob` in workbenchModel. */
+export function parseFluid(v: unknown): FluidPhase | undefined {
+  const f = v as { density?: unknown; viscosity?: unknown } | null;
+  const ok = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x > 0;
+  return f !== null && typeof f === "object" && ok(f.density) && ok(f.viscosity)
+    ? { density: f.density, viscosity: f.viscosity }
+    : undefined;
+}
+
 /** A single sweepable quantity's sweep, per object (Workbench SETUP): off →
  *  the object's single BASE value is used; on → divide the range base →
  *  `end` into `steps` EQUAL parts, sweeping the `steps + 1` resulting values
@@ -191,6 +278,9 @@ export interface BakeConfig {
   boundaryLayer: boolean;
   /** the turbulence model the solve uses. */
   turbulenceModel: TurbulenceModel;
+  /** the fluid the case represents (density + dynamic viscosity) — see
+   *  {@link FluidPhase}; default standard air. */
+  fluid: FluidPhase;
   /** solver iteration count. */
   iterations: number;
   /** epoch ms — when the config was last saved (the Setup tab + a future solver
@@ -233,6 +323,7 @@ export function defaultBakeConfig(
     meshRefinement: "medium",
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
+    fluid: { ...FLUID_PRESETS.air },
     iterations: 500,
     updatedAt,
   };
@@ -299,6 +390,8 @@ export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeCon
   if (v.turbulenceModel === "kOmegaSST" || v.turbulenceModel === "kEpsilon") {
     partial.turbulenceModel = v.turbulenceModel;
   }
+  const fl = parseFluid(v.fluid);
+  if (fl) partial.fluid = fl;
   if (num(v.iterations)) partial.iterations = v.iterations;
   const updatedAt = num(v.updatedAt) ? v.updatedAt : 0;
   // `domain` is DERIVED (re-derived from `domainMult` before commit/solve), so a

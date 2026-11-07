@@ -37,17 +37,21 @@ import {
   type ViewerMode,
 } from "./ui/pages";
 import { makeGallery } from "./ui/gallery";
-import { solvedVariations, type GalleryCard } from "./ui/galleryCard";
+import { solvedVariations } from "./ui/galleryCard";
 import { fillSelect, makeLabelledSelect, makeSolvedPickers } from "./ui/solvedPickers";
-import { makeWorkbench } from "./ui/workbench";
+import { makeWorkbench, type SolvedView } from "./ui/workbench";
 import { bakeConfigStore } from "./data/bakeConfigStore";
 import {
   bakeTransform,
+  coalesceBakeConfig,
+  defaultBakeConfig,
   placeFlipped,
   scaleBox,
   scaleVertices,
   transformThreeVertices,
+  FLUID_PRESETS,
   type BakeConfig,
+  type FluidPhase,
 } from "./data/bakeConfig";
 import { objectStore } from "./data/objectStore";
 import {
@@ -60,6 +64,7 @@ import {
   inRegion,
   integrateStreamline,
   planeSeedGrid,
+  windArrowSpec,
   type BBox,
   type GridBox,
   type UniformField,
@@ -251,13 +256,18 @@ async function main(): Promise<void> {
   let gen = 0;
   // the currently-loaded case (read by the Ground/Float toggle handler)
   let currentEntry: CaseEntry | null = null;
-  // the currently-viewed uploaded object (set in loadObject, read by
+  // the currently-viewed uploaded object (set in viewSolvedResult, read by
   // resyncObjectMode to keep the object-mode block in sync on rename/delete).
   let currentObjectId: string | null = null;
   // the cache key of the live-solved result on screen (null for a baked case
   // or a mesh-only object) — the solved pickers seed their cascade from it so
   // they reflect the field being viewed.
   let currentSolvedKey: string | null = null;
+  // the workbench that OWNS the solved result on screen (null = no archived
+  // workbench carries it, or a baked/mesh-only view) — the solved-mode top-bar
+  // pickers offer the OWNER's solved objects + combos, so a result opened from
+  // another workbench's gallery card doesn't show the active workbench's.
+  let solvedView: SolvedView | null = null;
 
   // per-case field state (set in load)
   let slVel: UniformField | null = null;
@@ -272,11 +282,11 @@ async function main(): Promise<void> {
   // view" button re-applies it on demand (both use the current building bbox).
   let hasFramed = false;
 
-  // Which thing the Viewer page is showing right now: nothing yet (empty cache,
-  // or a not-yet-loaded object page), a baked CFD case (full field), or an
-  // uploaded object (mesh only — no field until Phase 3B). Drives the top bar:
-  // the case picker shows only in "case" mode, the object-mode block only in
-  // "object" mode, and the metrics aside only when a case's field is loaded.
+  // Which thing the Viewer page is showing right now: nothing yet (empty cache),
+  // a baked CFD case (full field), or a SOLVED uploaded object (mesh + the
+  // solve's field). Drives the top bar: the case picker shows only in "case"
+  // mode, the object-mode block only in "solved" mode, and the metrics aside
+  // only when a field is loaded.
   let viewerMode: ViewerMode = "empty";
 
   let man: Manifest;
@@ -622,11 +632,15 @@ async function main(): Promise<void> {
     // the Workbench page reloads its object list on show (a fresh upload
     // appears without a page reload; a no-op on the W1 shell).
     if (page === "workbench") void workbench.refresh();
+    // the Gallery recomputes its cards on show — a workbench that just gained
+    // its first done solve (or a .wcc imported elsewhere) appears, one whose
+    // last done result was removed disappears (GALLERY-REQUIREMENTS §20).
+    if (page === "gallery") void gallery.refresh();
   }
 
   // Swap the scene's building mesh for `next` (disposing the old one's geometry
-  // + material). Shared by load (case mesh) and loadObject (uploaded mesh) so the
-  // disposal lives in one place.
+  // + material). Shared by load (case mesh) and viewSolvedResult (uploaded
+  // mesh) so the disposal lives in one place.
   function setBuilding(next: BuildingMesh | null): void {
     if (building) {
       handles.scene.remove(building.mesh);
@@ -639,20 +653,29 @@ async function main(): Promise<void> {
   }
 
   // Rebuild the wind-direction arrow (freestream arrow + ground compass) at the
-  // given az/el, centred on `centre`. Shared by load (the case's az/el) and
-  // loadObject (a default +x arrow for a not-yet-solved upload).
-  function rebuildWindIndicator(az: number, el: number, centre: Vec3): void {
+  // given az/el, centred on `centre` — the case's own wind (renderCase, for a
+  // baked or a solved upload). `bbox` is the building's placed bbox: the arrow
+  // is sized off the OBJECT, not a fixed metre offset — the shared
+  // object-scaled placement (geometry.ts `windArrowSpec`, the same rule the
+  // SETUP preview uses): the head stops 0.5·maxDim upwind of the upwind face
+  // and the length grows with the object, so it clears the object at any scale
+  // (the old fixed 30 m tail offset hugged big objects).
+  function rebuildWindIndicator(az: number, el: number, centre: Vec3, bbox: BBox): void {
     if (windInd) {
       handles.scene.remove(windInd);
       disposeGroup(windInd);
     }
-    windInd = buildWindIndicator(az, el, centre);
+    const spec = windArrowSpec(bbox, centre, flowDirection(az, el));
+    windInd = buildWindIndicator(az, el, centre, {
+      upstreamM: spec.upstream,
+      arrowLengthM: spec.length,
+    });
     handles.scene.add(windInd);
   }
 
   // Tear down a loaded CFD field + every per-case scene object back to the empty
-  // state. loadObject uses it as the "clear the stale case" step before showing an
-  // uploaded mesh; resyncObjectMode uses it when the viewed object is deleted.
+  // state. resyncObjectMode uses it when the viewed object is deleted (the
+  // Viewer goes back to the empty state).
   function clearFieldAndOverlays(): void {
     slVel = null;
     slPres = null;
@@ -663,6 +686,7 @@ async function main(): Promise<void> {
     slBBox = null;
     currentEntry = null;
     currentSolvedKey = null;
+    solvedView = null;
     currentObjectId = null;
     setBuilding(null);
     if (windInd) {
@@ -693,16 +717,6 @@ async function main(): Promise<void> {
     legendEl.style.display = "none";
   }
 
-  // "View" on a gallery card: a baked case loads its full field (load); an
-  // uploaded object loads its mesh only (loadObject). Both land on the Viewer.
-  async function viewCard(card: GalleryCard): Promise<void> {
-    const isBaked = card.kind === "baked";
-    viewerMode = isBaked ? "case" : "object";
-    showPage(targetPage({ type: "view-object" }));
-    if (isBaked) await load(card.id);
-    else await loadObject(card.id);
-  }
-
   // Apply an uploaded object's saved pre-bake config (flip + scale + float) to its
   // parsed mesh, in place: scale the mesh uniformly (raw PLY units → metres), then
   // re-orient + re-seat it at the configured float height — the same pure path the
@@ -729,54 +743,16 @@ async function main(): Promise<void> {
     return { mesh, placed };
   }
 
-  // Load an uploaded object into the Viewer: parse its PLY, clear the stale case
-  // + every CFD overlay (no field exists yet — the solve is Phase 3B), then show
-  // the mesh + a default wind arrow. A gen guard (shared with load) supersedes a
-  // view still in flight when a newer one starts.
-  async function loadObject(id: string): Promise<void> {
-    const myGen = ++gen;
-    const current = () => myGen === gen; // false once a newer load / view starts
-    const obj = await objectStore.get(id);
-    if (!current()) return; // superseded
-    if (!obj) {
-      setStatus(`object not found (${id})`);
-      return;
-    }
-    const { mesh, bbox } = parseBuildingPly(obj.ply);
-    if (!current()) return; // superseded
-    clearFieldAndOverlays();
-    // Reflect the saved Setup config (flip + wind) — the Setup tab persists it to
-    // IndexedDB and the Viewer must show the object the way the solve will bake
-    // it, not raw. A saved flip re-orients the mesh in place and re-seats it via
-    // the same pure transform the Setup preview uses; no config → the raw mesh +
-    // a default +x freestream arrow (the Phase 3B solve's assumed direction).
-    const cfg = await bakeConfigStore.get(id);
-    if (!current()) return; // superseded
-    const { mesh: placedMesh, placed } = transformUploadedMesh(mesh, bbox, cfg);
-    if (cfg) rebuildWindIndicator(cfg.windAzimuth, cfg.windElevation, bboxCenter(placed));
-    else rebuildWindIndicator(0, 0, bboxCenter(bbox));
-    setBuilding({ mesh: placedMesh, bbox: placed });
-    // frame the object (the field-only legend stays hidden — clearFieldAndOverlays
-    // hid it), scale the ground + clip planes to it (an upload can be mm-scale or
-    // km-scale), and record the loaded field's bbox for the reset-view button.
-    applyDefaultView(handles.camera, handles.controls, placed, handles.scene.fog);
-    handles.sizeGround(bboxMaxDim(placed));
-    slBBox = placed;
-    currentObjectId = id;
-    setObjectModeBlock(obj.name);
-    setStatus(`previewing "${obj.name}" — Simulate to run a solve`);
-  }
-
-  // The object-mode top-bar block: the object's name + a button that routes to
-  // the Workbench with this object pre-selected (the batch solve runs there —
-  // the Solve panel, streamed over the SSE contract). For a mesh-only view the
-  // button is "Simulate"; for an already-solved view it's "Re-solve" (re-run the
-  // solve, e.g. under different conditions).
-  function setObjectModeBlock(name: string, solved = false): void {
+  // The object-mode top-bar block (solved views only — the mesh-only "object"
+  // mode was retired with the per-object gallery cards): the object's name + a
+  // "Re-solve" button that routes to the Workbench with this object pre-selected
+  // (the batch solve runs there — the Solve panel, streamed over the SSE
+  // contract, e.g. under different conditions).
+  function setObjectModeBlock(name: string): void {
     objectMode.replaceChildren();
     const label = document.createElement("span");
     label.className = "obj-viewing";
-    label.textContent = solved ? "Solved:" : "Viewing:";
+    label.textContent = "Solved:";
     const nameEl = document.createElement("span");
     nameEl.className = "obj-name";
     nameEl.textContent = name;
@@ -784,7 +760,7 @@ async function main(): Promise<void> {
     const sim = document.createElement("button");
     sim.type = "button";
     sim.className = "reset-view";
-    sim.textContent = solved ? "Re-solve" : "Simulate";
+    sim.textContent = "Re-solve";
     sim.addEventListener("click", () => {
       const id = currentObjectId;
       if (!id) return;
@@ -792,51 +768,54 @@ async function main(): Promise<void> {
       showPage(targetPage({ type: "simulate-object" }));
     });
     objectMode.append(label, nameEl);
-    if (solved) {
-      const id = currentObjectId;
-      // Object dropdown — switch between the ACTIVE workbench's solved objects
-      // (each with its newest done key). A solved view implies the current
-      // object has a done result, so it's in the list; if the workbench changed
-      // underneath (active now holds a different project) it isn't — keep it
-      // selectable (keyless, already on screen) rather than silently jumping
-      // to another object.
-      const solvedObjs = workbench.solvedObjects();
-      if (id && solvedObjs.length > 0 && !solvedObjs.some((o) => o.id === id)) {
-        solvedObjs.push({ id, name, key: "" });
-      }
-      if (id && solvedObjs.length > 0) {
-        const objPicks = document.createElement("div");
-        objPicks.className = "obj-picks";
-        // the same labelled-select shape the Speed/φ/θ pickers use (solvedPickers)
-        const objSelect = makeLabelledSelect(objPicks, "Object");
-        fillSelect(objSelect, solvedObjs.map((o) => [o.id, o.name, o.name]), id);
-        objSelect.addEventListener("change", () => {
-          const o = solvedObjs.find((x) => x.id === objSelect.value);
-          if (o && o.key) void viewSolvedResult(o.id, o.key);
-        });
-        objectMode.append(objPicks);
-      }
-      // The baked top-bar's wind-configuration pickers, cascading over this
-      // object's FINISHED solves (its SolvedJobs as variations): Speed → φ → θ.
-      // Picking a combo loads that job's field — the same key path as the
-      // job-row View button (viewSolvedResult).
-      const picks = document.createElement("div");
-      picks.className = "obj-picks";
-      objectMode.append(picks);
-      if (id) {
-        makeSolvedPickers(picks, solvedVariations(workbench.results(id)), currentSolvedKey, {
-          onPick: (key) => void viewSolvedResult(id, key),
-        });
-      }
+    const id = currentObjectId;
+    // Object dropdown — switch between the OWNER workbench's solved objects
+    // (each with its newest done key). The owner is the workbench that
+    // carries the result on screen (solvedView) — not always the ACTIVE one:
+    // a result opened from another workbench's gallery card must offer
+    // THAT workbench's solved set. A solved view implies the current object
+    // has a done result, so it's in the list; if the owner changed
+    // underneath it isn't — keep it selectable (keyless, already on screen)
+    // rather than silently jumping to another object.
+    const solvedObjs = (solvedView ? solvedView.objects : workbench.solvedObjects()).slice();
+    if (id && solvedObjs.length > 0 && !solvedObjs.some((o) => o.id === id)) {
+      solvedObjs.push({ id, name, key: "" });
+    }
+    if (id && solvedObjs.length > 0) {
+      const objPicks = document.createElement("div");
+      objPicks.className = "obj-picks";
+      // the same labelled-select shape the Speed/φ/θ pickers use (solvedPickers)
+      const objSelect = makeLabelledSelect(objPicks, "Object");
+      fillSelect(objSelect, solvedObjs.map((o) => [o.id, o.name, o.name]), id);
+      objSelect.addEventListener("change", () => {
+        const o = solvedObjs.find((x) => x.id === objSelect.value);
+        if (o && o.key) void viewSolvedResult(o.id, o.key);
+      });
+      objectMode.append(objPicks);
+    }
+    // The baked top-bar's wind-configuration pickers, cascading over this
+    // object's FINISHED solves (its SolvedJobs as variations): Speed → φ → θ.
+    // Picking a combo loads that job's field — the same key path as the
+    // job-row View button (viewSolvedResult).
+    const picks = document.createElement("div");
+    picks.className = "obj-picks";
+    objectMode.append(picks);
+    if (id) {
+      // the owner's finished jobs for THIS object — same source rule as the
+      // dropdown above (a non-active owner must not leak into the cascade).
+      const jobs = solvedView ? solvedView.results : workbench.results(id);
+      makeSolvedPickers(picks, solvedVariations(jobs), currentSolvedKey, {
+        onPick: (key) => void viewSolvedResult(id, key),
+      });
     }
     objectMode.append(sim);
   }
 
   // Keep the object-mode block in sync when the gallery's object set changes
-  // (rename / delete) while we're viewing an object: a rename refreshes the name,
-  // a delete (the object is gone) clears the Viewer back to the empty state.
-  // Applies to both the mesh-only ("object") and solved ("solved") views.
-  const isObjectView = (m: ViewerMode) => m === "object" || m === "solved";
+  // (rename / delete) while we're viewing a solved object: a rename refreshes
+  // the name, a delete (the object is gone) clears the Viewer back to the empty
+  // state.
+  const isObjectView = (m: ViewerMode) => m === "solved";
   async function resyncObjectMode(): Promise<void> {
     if (!isObjectView(viewerMode)) return;
     const id = currentObjectId;
@@ -850,27 +829,47 @@ async function main(): Promise<void> {
       showPage(currentPage);
       return;
     }
-    // rename → refresh (idempotent if unchanged); a solved view keeps its label
-    setObjectModeBlock(obj.name, viewerMode === "solved");
+    // rename → refresh (idempotent if unchanged)
+    setObjectModeBlock(obj.name);
   }
 
-  // gallery + upload pages: the gallery lists baked + uploaded cards (view /
-  // rename / delete); a successful upload refreshes it and returns to the gallery.
-  // onObjectsChanged fires after a rename or delete, so it also resyncs the
-  // object-mode block in case one of those acted on the currently-viewed object.
+  // gallery page: baked cards (hover → pick a solved case) + workbench cards
+  // (hover → job rows, Open → the Workbench tab, Upload workbench → a .wcc
+  // imported into the archive in place, no navigation — GALLERY-
+  // REQUIREMENTS.md).
   const gallery = makeGallery(galleryPage, man.cases, {
-    onView: (card) => void viewCard(card),
     onViewCase: (key) => {
       viewerMode = "case";
       showPage(targetPage({ type: "view-object" }));
       void load(key);
     },
-    // deleting an object also drops its saved pre-bake config (no orphaned
-    // record lingers in the bake-config store after the object is gone).
-    onDeleteObject: (id) => void bakeConfigStore.remove(id),
-    onObjectsChanged: () => {
-      void gallery.refresh();
-      void resyncObjectMode();
+    // a workbench card's job row: open that job's solved field (the resultKey
+    // pins the exact solved config, even if the setup changed since).
+    onViewJob: (objectId, resultKey) => {
+      viewerMode = "solved";
+      showPage(targetPage({ type: "view-object" }));
+      void viewSolvedResult(objectId, resultKey);
+    },
+    // the card's Open: load that workbench (by record id) in the Workbench tab.
+    onOpenWorkbench: (card) => {
+      void workbench.openById(card.id).then((ok) => {
+        if (ok) showPage(targetPage({ type: "nav", page: "workbench" }));
+      });
+    },
+    // the gallery's own .wcc import: the SHARED picker + import core
+    // (workbench.pickFile / importWorkbench) — no active-workbench switch,
+    // the card appears iff the file has ≥1 done result.
+    onUploadWorkbench: async () => {
+      const f = await workbench.pickFile();
+      if (!f) return ""; // the user cancelled — no status
+      const res = await workbench.importWorkbench(f.text, f.handle);
+      if (!res.ok) return `${res.reason} — no card added`;
+      const done = res.project.results.filter((r) => r.status === "done").length;
+      if (done === 0) return "no solved results in that workbench file — no card added";
+      return (
+        `imported "${res.project.name || "(untitled)"}" — ${done} solved result${done === 1 ? "" : "s"}` +
+        (res.imported > 0 ? ` — imported ${res.imported} object(s)` : "")
+      );
     },
   });
 
@@ -903,7 +902,8 @@ async function main(): Promise<void> {
       );
       if (!current()) return; // superseded by a newer case
       setBuilding(b);
-      renderCase(entry, npz, b, !hasFramed);
+      // baked cases pre-baked in standard air (the case template's fluid)
+      renderCase(entry, npz, b, !hasFramed, { ...FLUID_PRESETS.air });
       hasFramed = true; // a baked case has been framed once; later ones keep the camera
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure
@@ -915,13 +915,16 @@ async function main(): Promise<void> {
   // both `load` (a baked case) and `viewSolvedResult` (a live-solved upload). The
   // building mesh must already be in the scene (setBuilding) and aligned to the
   // field's FOAM coordinates. `frame` re-applies the adaptive default framing
-  // (baked cases frame once via hasFramed; a solved upload always frames, like
-  // loadObject does).
+  // (baked cases frame once via hasFramed; a solved upload always frames).
+  // `fluid` feeds the metrics panel's "Fluid phase" section (under Flow
+  // conditions): standard air for baked cases (what the pre-bake solved), the
+  // viewed object's own recorded fluid for a solved upload.
   function renderCase(
     entry: CaseEntry,
     npz: CaseNpz,
     b: BuildingMesh,
-    frame: boolean
+    frame: boolean,
+    fluid?: FluidPhase
   ): void {
     const f = entry.forces;
     // shared per-voxel coordinates (feed the metrics panel + the Cp pRef)
@@ -998,7 +1001,7 @@ async function main(): Promise<void> {
     // wind indicator: freestream arrow upstream + ground compass at az/el,
     // centred on the building (bc is reused as the probe's raycast target below).
     const bc: Vec3 = bboxCenter(b.bbox);
-    rebuildWindIndicator(entry.az, entry.el, bc);
+    rebuildWindIndicator(entry.az, entry.el, bc, b.bbox);
 
     // force arrows at the CofR (only for cases with a forces block)
     if (f) {
@@ -1060,7 +1063,7 @@ async function main(): Promise<void> {
       // renderMetricsPanel rebuilds only its .metrics-body child, so the
       // coordinate + point-inspection blocks (appended to the aside at init)
       // are left untouched — no re-append needed.
-      renderMetricsPanel(metricsEl, computeMetrics(entry, ped, cp));
+      renderMetricsPanel(metricsEl, computeMetrics(entry, ped, cp, fluid));
       // The Display menu (built detached in controls.ts) is the aside's
       // topmost collapsible, above .metrics-body (badge + FORCES + …). Re-
       // inserted after every render: a .metrics-body rebuild re-prepends that
@@ -1089,8 +1092,23 @@ async function main(): Promise<void> {
     currentObjectId = null;
     try {
       setStatus(`loading solved ${key} …`);
+      // Resolve the owning workbench BEFORE the load: it re-serves that
+      // workbench's embedded fields into the active map (a workbench switch —
+      // or a fresh session — cleared it, and a gallery job-row click on a
+      // NON-ACTIVE workbench would otherwise 404 the local cache on a machine
+      // that never solved it), and hands the solved-mode pickers the owner's
+      // solved set. Committed only on a successful load — a failed one leaves
+      // the previous view's pickers intact.
+      const owner = await workbench.solvedViewFor(objectId, key);
+      if (!current()) return;
       const { entry, npz } = await loadSolvedCase(key);
       if (!current()) return;
+      // the object's OWN recorded fluid (its BakeConfig — coalesced so a
+      // pre-fluid record falls back to standard air) feeds the "Fluid phase"
+      // section under Flow conditions
+      let fluid: FluidPhase = { ...FLUID_PRESETS.air };
+      const ocfg = await bakeConfigStore.get(objectId);
+      if (ocfg) fluid = coalesceBakeConfig(ocfg, defaultBakeConfig(objectId, 0, 0)).fluid;
       const obj = await objectStore.get(objectId);
       if (!current()) return;
       if (!obj) {
@@ -1107,10 +1125,11 @@ async function main(): Promise<void> {
       // "frame once" allowance so the next baked case re-frames instead of keeping
       // the solved object's (possibly km-scaled) camera.
       hasFramed = false;
-      renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, true);
+      renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, true, fluid);
       currentObjectId = objectId;
       currentSolvedKey = key; // the solved pickers seed from this
-      setObjectModeBlock(obj.name, true);
+      solvedView = owner; // the pickers offer this workbench's solved set
+      setObjectModeBlock(obj.name);
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);

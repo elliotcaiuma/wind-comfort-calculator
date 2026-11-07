@@ -104,15 +104,18 @@ export function buildWindIndicator(
   const group = new THREE.Group();
   const t3 = (p: Vec3) => new THREE.Vector3(...foamToThree(p));
 
-  // freestream arrow
+  // freestream arrow — head proportions match the Setup preview's arrow
+  // (ui/preview.ts): 0.25× / 0.12× the length, so the two tabs read the same
+  // at any object scale (the caller sizes `arrowLen` via geometry's
+  // `windArrowSpec` — the shared object-scaled placement).
   const { base, dir } = arrowSpec(d, center, upstreamM);
   const arrow = new THREE.ArrowHelper(
     t3(dir).normalize(),
     t3(base),
     arrowLen,
     ACCENT,
-    Math.min(4, arrowLen * 0.4), // head length
-    Math.min(2.5, arrowLen * 0.25) // head width
+    arrowLen * 0.25, // head length
+    arrowLen * 0.12 // head width
   );
   group.add(arrow);
 

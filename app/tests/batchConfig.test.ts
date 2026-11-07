@@ -27,6 +27,7 @@ import {
   type SyncKey,
 } from "../src/data/batchConfig";
 import {
+  FLUID_PRESETS,
   coalesceBakeConfig,
   defaultBakeConfig,
   type BakeConfig,
@@ -173,14 +174,14 @@ describe("batchJobs (per-object combos, objects outer)", () => {
   ];
   it("each object contributes its OWN (speed, θ, φ) combos — the first object's whole sweep runs first", () => {
     expect(batchJobs(objects)).toEqual([
-      { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "a", objectName: "tower-1", speed: 15, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 0 },
+      { objectId: "a", objectName: "tower-1", speed: 10, thetaDeg: 90, phiDeg: 0, fluid: FLUID_PRESETS.air },
+      { objectId: "a", objectName: "tower-1", speed: 15, thetaDeg: 90, phiDeg: 0, fluid: FLUID_PRESETS.air },
+      { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 0, fluid: FLUID_PRESETS.air },
     ]);
   });
   it("an object with nothing swept contributes exactly its base combo", () => {
     expect(batchJobs([objects[1]!])).toEqual([
-      { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 0 },
+      { objectId: "b", objectName: "tower-2", speed: 10, thetaDeg: 90, phiDeg: 0, fluid: FLUID_PRESETS.air },
     ]);
   });
   it("no objects → no jobs", () => {
@@ -197,11 +198,17 @@ describe("batchJobs (per-object combos, objects outer)", () => {
       sweepPhi: { enabled: true, end: 45, steps: 1 }, // base 0 → [0, 45]
     });
     expect(batchJobs([{ id: "c", name: "c", cfg: c }])).toEqual([
-      { objectId: "c", objectName: "c", speed: 5, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "c", objectName: "c", speed: 5, thetaDeg: 90, phiDeg: 45 },
-      { objectId: "c", objectName: "c", speed: 10, thetaDeg: 90, phiDeg: 0 },
-      { objectId: "c", objectName: "c", speed: 10, thetaDeg: 90, phiDeg: 45 },
+      { objectId: "c", objectName: "c", speed: 5, thetaDeg: 90, phiDeg: 0, fluid: FLUID_PRESETS.air },
+      { objectId: "c", objectName: "c", speed: 5, thetaDeg: 90, phiDeg: 45, fluid: FLUID_PRESETS.air },
+      { objectId: "c", objectName: "c", speed: 10, thetaDeg: 90, phiDeg: 0, fluid: FLUID_PRESETS.air },
+      { objectId: "c", objectName: "c", speed: 10, thetaDeg: 90, phiDeg: 45, fluid: FLUID_PRESETS.air },
     ]);
+  });
+  it("stamps the object's OWN fluid onto every spec (the job-identity tag)", () => {
+    const w = cfg({ objectId: "w", fluid: FLUID_PRESETS.water });
+    const specs = batchJobs([{ id: "w", name: "w", cfg: w }]);
+    expect(specs).toHaveLength(1);
+    expect(specs[0]!.fluid).toEqual(FLUID_PRESETS.water);
   });
 });
 
@@ -286,9 +293,10 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     sweepTheta: { enabled: true, end: 150, steps: 3 },
     sweepPhi: { enabled: true, end: 180, steps: 4 },
     turbulenceModel: "kEpsilon",
+    fluid: FLUID_PRESETS.water,
     iterations: 900,
   });
-  const dst = cfg({}); // fresh defaults
+  const dst = cfg({}); // fresh defaults (standard air)
 
   it("copies exactly the selected fields and nothing else", () => {
     const out = applySyncFields(dst, src, ["scale", "domain"]);
@@ -302,10 +310,22 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     expect(out.meshRefinement).toBe("medium");
     expect(out.boundaryLayer).toBe(true);
     expect(out.turbulenceModel).toBe("kOmegaSST");
+    expect(out.fluid).toEqual(FLUID_PRESETS.air); // dst keeps its own fluid
     expect(out.iterations).toBe(500);
     expect(out.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
     expect(out.ground).toBe(true); // flip / ground / elevation / float are never synced
     expect(out.floatHeight).toBe(0);
+  });
+
+  it("the fluid key deep-copies ρ/μ (editing the copy can't touch the source)", () => {
+    const out = applySyncFields(dst, src, ["fluid"]);
+    expect(out.fluid).toEqual(FLUID_PRESETS.water);
+    expect(out.fluid).not.toBe(src.fluid);
+    out.fluid.density = 1;
+    expect(src.fluid.density).toBe(998);
+    // nothing else travels with it
+    expect(out.scale).toBe(1);
+    expect(out.iterations).toBe(500);
   });
 
   it("copies the sweeps deep (editing the copy can't touch the source)", () => {
@@ -351,6 +371,7 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
       "sweepTheta",
       "sweepPhi",
       "model",
+      "fluid",
       "iterations",
     ];
     const out = applySyncFields(dst, src, all);
@@ -363,6 +384,7 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     expect(out.sweepTheta).toEqual({ enabled: true, end: 150, steps: 3 });
     expect(out.sweepPhi).toEqual({ enabled: true, end: 180, steps: 4 });
     expect(out.turbulenceModel).toBe("kEpsilon");
+    expect(out.fluid).toEqual(FLUID_PRESETS.water);
     expect(out.iterations).toBe(900);
   });
 });

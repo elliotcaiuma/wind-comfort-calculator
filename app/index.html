@@ -310,6 +310,22 @@
          objects. Cards reuse the dl.metrics stat grid + .reset-view action
          buttons (§3e); the kind line is a small-caps label and the upload
          rename field the inline-text primitive (§3f). ---- */
+      /* the page header: the Upload-workbench button + its status line (the
+         import's honest result — GALLERY-REQUIREMENTS.md §7). */
+      .gallery-header {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.5rem 0.75rem 0;
+      }
+      .gallery-header .reset-view {
+        width: auto;
+      }
+      .gallery-status {
+        font-size: 0.78rem;
+        opacity: 0.7;
+        overflow-wrap: anywhere;
+      }
       .gallery {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
@@ -376,7 +392,22 @@
         pointer-events: none;
         transition: opacity 0.16s ease, transform 0.16s ease;
       }
-      .gallery-card:hover .gallery-cardpanel {
+      /* the invisible hover bridge across the 0.5rem gap between the card and
+         the panel — without it, the mouse crosses 8px that belong to NEITHER
+         while travelling, the card's :hover drops, and the panel turns
+         pointer-events:none before it can be reached. A pseudo on the panel
+         (not the card) so it inherits the panel's pointer-events: none while
+         hidden (it would never block the card on the right), auto while open. */
+      .gallery-cardpanel::before {
+        content: "";
+        position: absolute;
+        left: -0.5rem;
+        top: 0;
+        bottom: 0;
+        width: 0.5rem;
+      }
+      .gallery-card:hover .gallery-cardpanel,
+      .gallery-cardpanel:hover {
         opacity: 1;
         transform: translateX(0);
         pointer-events: auto;
@@ -419,6 +450,32 @@
       .gallery-cardpanel .reset-view:disabled {
         opacity: 0.45;
         cursor: not-allowed;
+      }
+      /* the workbench card's job row: one clickable row per DONE result
+         (object · speed · θ · φ + Cd) — the SOLVING tab's rows, compacted. */
+      .gallery-jobrow {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.22rem 0.35rem;
+        border-radius: 4px;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      .gallery-jobrow:hover {
+        background: #22303c;
+      }
+      .gallery-jobrowlabel {
+        flex: 1;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .gallery-jobrowcd {
+        flex: none;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.75;
       }
       .gallery-cardhead {
         display: flex;
@@ -1142,6 +1199,18 @@
       .wb-estcells.over {
         color: #e66767;
         opacity: 1;
+      }
+      /* Fluid phase (SETUP): the derived ν readout — same small tabular line
+         as the mesh-cell estimate — + the muted honest-scope hint. */
+      .wb-fluidnu {
+        font-size: 0.78rem;
+        opacity: 0.85;
+        font-variant-numeric: tabular-nums;
+      }
+      .wb-fluidhint {
+        font-size: 0.72rem;
+        opacity: 0.55;
+        line-height: 1.35;
       }
       /* the scale-sanity line under the size readout (a ≥1000 m object is
          almost certainly a mm-PLY at Scale 1.0) — empty when sane. */

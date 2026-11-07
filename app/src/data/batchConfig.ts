@@ -14,6 +14,7 @@ import {
   placeFlipped,
   scaleBox,
   type BakeConfig,
+  type FluidPhase,
 } from "./bakeConfig";
 import { thetaDeg } from "./cases";
 import { cleanName, MAX_NAME_LEN } from "./objectModel";
@@ -155,6 +156,11 @@ export interface JobSpec {
   speed: number; // m/s
   thetaDeg: number; // polar from +z (the data elevation is derived at bake time)
   phiDeg: number; // azimuth
+  /** The object's OWN fluid phase (ρ/μ) — part of the combo identity
+   *  (`comboKey`), so a water solve is a different job than the same wind in
+   *  air. Stamped from the object's `cfg.fluid`; `undefined` (an un-coalesced
+   *  config) keys as standard air, the same way a pre-fluid record does. */
+  fluid?: FluidPhase;
 }
 
 /** Expand a batch into its job list — objects OUTER, each object's OWN
@@ -170,7 +176,15 @@ export function batchJobs(
     for (const sp of speedValues(o.cfg))
       for (const th of thetaValues(o.cfg))
         for (const ph of phiValues(o.cfg))
-          out.push({ objectId: o.id, objectName: o.name, speed: sp, thetaDeg: th, phiDeg: ph });
+          out.push({
+            objectId: o.id,
+            objectName: o.name,
+            speed: sp,
+            thetaDeg: th,
+            phiDeg: ph,
+            // the object's own fluid — part of the job's identity (comboKey)
+            fluid: o.cfg.fluid,
+          });
   return out;
 }
 
@@ -212,10 +226,11 @@ export function bakeConfigForJob(
 }
 
 /** What the Workbench's Sync section can copy from one object's config to the
- *  others, as one named group per toggle button (nine). The three "sweep" keys
+ *  others, as one named group per toggle button (ten). The three "sweep" keys
  *  each carry their quantity's base value together with the sweep (see
  *  `applySyncFields`); "domain" is the six per-axis multipliers + their fixed
- *  metre increments (the derived offsets are re-derived by the caller).
+ *  metre increments (the derived offsets are re-derived by the caller);
+ *  "fluid" is the fluid phase (density + dynamic viscosity).
  *  The object-placement fields (flip / ground / floatHeight) are NEVER synced
  *  — they are each object's own seating. */
 export type SyncKey =
@@ -227,6 +242,7 @@ export type SyncKey =
   | "sweepTheta"
   | "sweepPhi"
   | "model"
+  | "fluid"
   | "iterations";
 
 /** Apply a Sync: return a copy of `dst` with exactly the `keys` fields taken
@@ -272,6 +288,9 @@ export function applySyncFields(
         break;
       case "model":
         out.turbulenceModel = src.turbulenceModel;
+        break;
+      case "fluid":
+        out.fluid = { ...src.fluid };
         break;
       case "iterations":
         out.iterations = src.iterations;

@@ -11,11 +11,18 @@ import {
   DEFAULT_DOMAIN_MULT,
   applyFlip,
   bakeTransform,
+  FLUID_PRESETS,
   coalesceBakeConfig,
   defaultBakeConfig,
   domainBox,
+  fluidLabel,
+  fluidPresetOf,
+  fmtExp,
+  kinematicViscosity,
   multiplierOffsets,
   objectMaxDim,
+  parseEmbeddedBakeConfig,
+  parseFluid,
   placeFlipped,
   presetOf,
   ratioOffsets,
@@ -522,5 +529,80 @@ describe("transformThreeVertices (THREE-space flip, for a parseBuildingPly mesh)
         Math.max(pmin[2]!, pmax[2]!),
       ]);
     }
+  });
+});
+
+// The fluid phase (2026-11-07): density ρ + dynamic viscosity μ recorded per
+// object, standard air by default. ν = μ/ρ is DERIVED (displayed, never
+// stored). Honest scope: the live solver still solves the template's air —
+// these values ride the portable .wcc and are shown in the Viewer.
+describe("fluid phase (per-object density + viscosity)", () => {
+  it("defaultBakeConfig carries standard air (a copy, not the shared preset)", () => {
+    const c = defaultBakeConfig("o", 10, 0);
+    expect(c.fluid).toEqual({ density: 1.225, viscosity: 1.8e-5 });
+    expect(c.fluid).not.toBe(FLUID_PRESETS.air);
+  });
+  it("fluidPresetOf: exact match on BOTH fields, else custom (domain-presetOf rule)", () => {
+    expect(fluidPresetOf(FLUID_PRESETS.air)).toBe("air");
+    expect(fluidPresetOf(FLUID_PRESETS.water)).toBe("water");
+    expect(fluidPresetOf({ density: 1.225, viscosity: 1.9e-5 })).toBe("custom"); // μ off
+    expect(fluidPresetOf({ density: 1.226, viscosity: 1.8e-5 })).toBe("custom"); // ρ off
+    expect(fluidPresetOf({ density: 100, viscosity: 1e-3 })).toBe("custom");
+  });
+  it("kinematicViscosity ν = μ/ρ (the quantity transportProperties actually carries)", () => {
+    expect(kinematicViscosity(FLUID_PRESETS.air)).toBeCloseTo(1.4694e-5, 6);
+    expect(kinematicViscosity(FLUID_PRESETS.water)).toBeCloseTo(1.004e-6, 8);
+    expect(Number.isNaN(kinematicViscosity({ density: 0, viscosity: 1.8e-5 }))).toBe(true);
+    expect(Number.isNaN(kinematicViscosity({ density: -1, viscosity: 1.8e-5 }))).toBe(true);
+  });
+  it("parseEmbeddedBakeConfig accepts a valid embedded fluid", () => {
+    const c = parseEmbeddedBakeConfig({ fluid: { density: 998, viscosity: 1.002e-3 } }, "o");
+    expect(c?.fluid).toEqual({ density: 998, viscosity: 1.002e-3 });
+  });
+  it("parseEmbeddedBakeConfig drops a malformed fluid (non-number / ≤ 0 / null) → air", () => {
+    expect(
+      parseEmbeddedBakeConfig({ fluid: { density: "x", viscosity: 1.002e-3 } }, "o")?.fluid
+    ).toEqual(FLUID_PRESETS.air);
+    expect(parseEmbeddedBakeConfig({ fluid: { density: 998, viscosity: -1 } }, "o")?.fluid).toEqual(
+      FLUID_PRESETS.air
+    );
+    expect(parseEmbeddedBakeConfig({ fluid: null }, "o")?.fluid).toEqual(FLUID_PRESETS.air);
+    expect(parseEmbeddedBakeConfig({}, "o")?.fluid).toEqual(FLUID_PRESETS.air); // absent
+  });
+});
+
+describe("fluidLabel (the job-identity tag the SOLVING/gallery rows show)", () => {
+  it("the preset name for a preset; undefined/null (pre-fluid records) read as Air", () => {
+    expect(fluidLabel(FLUID_PRESETS.air)).toBe("Air");
+    expect(fluidLabel(FLUID_PRESETS.water)).toBe("Water");
+    expect(fluidLabel(undefined)).toBe("Air");
+    expect(fluidLabel(null)).toBe("Air");
+  });
+  it("an off-preset fluid carries its ρ + μ explicitly", () => {
+    expect(fluidLabel({ density: 1.2, viscosity: 2e-5 })).toBe("ρ 1.2 · μ 2.00e-5");
+  });
+});
+
+describe("fmtExp (the shared 2-sig-fig exponential — μ, ν, and the fluid tag)", () => {
+  it("2-significant-figure exponential, no e+ noise", () => {
+    expect(fmtExp(1.8e-5)).toBe("1.80e-5");
+    expect(fmtExp(1.002e-3)).toBe("1.00e-3");
+    expect(fmtExp(0.01)).toBe("1.00e-2");
+  });
+});
+
+describe("parseFluid (the one lenient fluid predicate both loaders share)", () => {
+  it("accepts a fluid with both fields finite + > 0", () => {
+    expect(parseFluid({ density: 1.225, viscosity: 1.8e-5 })).toEqual(FLUID_PRESETS.air);
+    expect(parseFluid(FLUID_PRESETS.water)).toEqual(FLUID_PRESETS.water);
+  });
+  it("drops to ABSENT on a malformed fluid (never rejects the file)", () => {
+    expect(parseFluid({ density: "x", viscosity: 1.8e-5 })).toBeUndefined();
+    expect(parseFluid({ density: 1.225, viscosity: 0 })).toBeUndefined();
+    expect(parseFluid({ density: 1.225, viscosity: NaN })).toBeUndefined();
+    expect(parseFluid({ density: 1.225 })).toBeUndefined();
+    expect(parseFluid(null)).toBeUndefined();
+    expect(parseFluid(undefined)).toBeUndefined();
+    expect(parseFluid("air")).toBeUndefined();
   });
 });

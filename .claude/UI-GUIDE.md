@@ -14,8 +14,8 @@ details + the `ui/preview.ts` 3D preview + the SOLVING run engine, job rows and
 header run chip); the always-on typeable number box is
 **`ui/editableValue.ts`** and the labelled row + segmented group are
 **`ui/row.ts`**. The Viewer's object-mode
-top-bar block (object name + the Simulate button in object mode, the **Object**
-`<select>` + **Speed / φ / θ** solved-mode pickers in solved mode) is assembled
+top-bar block (object name + the **Re-solve** button, the **Object**
+`<select>` + **Speed / φ / θ** solved-mode pickers — solved views only) is assembled
 in **`main.ts`** (`setObjectModeBlock`) around the shared
 **`ui/solvedPickers.ts`** picker trio — the Object select switches between the
 workbench's objects' solved fields (each object's newest done result via
@@ -40,14 +40,15 @@ card-based view router (`overview` / `object` / `conditions` / `solve`) — see
 │  ├─ #nav          (the .seg Gallery/Workbench/Viewer page nav — ui/nav.ts)
 │  ├─ #controls     (the Viewer's case picker: building / facade / placement /
 │  │                 speed / φ / θ; shown ONLY in the Viewer's case mode)
-│  └─ #object-mode  (the object-mode block — built in main.ts. Two variants:
-│                    "Viewing: <name>" + Simulate in object mode, or "Solved:
-│                    <name>" + the Object <select> (switch between the
+│  └─ #object-mode  (the object-mode block — built in main.ts. One variant:
+│                    "Solved: <name>" + the Object <select> (switch between the
 │                    workbench's solved objects) + the Speed / φ / θ pickers +
-│                    Re-solve after a live solve; shown in the Viewer's
-│                    object OR solved mode)
+│                    Re-solve; shown in the Viewer's
+│                    solved mode only)
 ├─ #pages  (only the .active .page is shown)
-│  ├─ #page-gallery    (the gallery card grid — baked + uploaded)
+│  ├─ #page-gallery    (the gallery — .gallery-header (⤒ Upload workbench +
+│  │                     status) + the card grid: baked cards + workbench cards,
+│  │                     hover slide-out panels — §3k)
 │  ├─ #page-workbench  (the Workbench: a persistent header — back + the
 │  │                    workbench name (double-click → inline rename) + save
 │  │                    state (red "not saved" / green "saved") … ＋ New / ⤓ Save /
@@ -68,8 +69,8 @@ card-based view router (`overview` / `object` / `conditions` / `solve`) — see
 
 **Top-bar block visibility** (from `topbarVisibility(page, viewerMode)`): the
 case picker `#controls` shows only in the Viewer's `case` mode, the object-mode
-block `#object-mode` in the Viewer's `object` or `solved` mode (a solved upload
-has no picker, so it never shows `#controls`), and the `#metrics` aside only
+block `#object-mode` in the Viewer's `solved` mode (a solved upload
+has no case picker, so it never shows `#controls`), and the `#metrics` aside only
 while a case's field is loaded — `case` or `solved` (any page). Off the Viewer
 page the top-bar blocks are always hidden.
 
@@ -85,9 +86,13 @@ page the top-bar blocks are always hidden.
    collapsible, see §2). A persistent sibling `main.ts` inserts between the
    badge and `.metrics-body`. This is where all the flow/slice/overlay controls
    live (§4).
-3. `.metrics-body` — the metric sections (FORCES, FLOW CONDITIONS, CONVERGENCE,
-   MESH QUALITY, COORDINATES, …), each a `metrics-section` collapsible (§2),
-   plus the `.coord-control` (Coordinate frame select).
+3. `.metrics-body` — the metric sections (FORCES, FLOW CONDITIONS, **FLUID PHASE**,
+   CONVERGENCE, MESH QUALITY, COORDINATES, …), each a `metrics-section`
+   collapsible (§2), plus the `.coord-control` (Coordinate frame select). The
+   Fluid phase section (preset name + ρ + μ + derived ν) is present only when
+   the caller has a fluid context — the selected object's own `BakeConfig.fluid`
+   in a solved view, standard air for baked cases; `computeMetrics` omits it
+   entirely without one.
 4. `.roi-block` — region-of-interest sliders + focus/reset buttons.
 5. `.point-inspector` — the point-probe inputs + readout.
 
@@ -145,6 +150,17 @@ For a **mutually-exclusive choice** (one active at a time). Used for **Mode
   ```
 
 - Use this (not radios) whenever the choices are one-of-N and adjacent.
+
+- **Preset variant (Domain S/M/L, Fluid phase Air/Water):** a seg whose buttons
+  are *quick-sets* of slider values, not a mode switch. Two extra rules:
+  (a) the off-preset ("Custom") state is **no active button** — there is no
+  Custom button because it could never be active (clicking it changes
+  nothing); the handler toggles each button on exact value match
+  (`fluidPresetOf`, `presetOf`). (b) a preset click **must push the preset's
+  values into the slider rows** (`slider.value = …; box.set(…)`) before
+  committing — otherwise a later drag commits the *stale* slider value over
+  the preset. The preset is the source of truth only while its values are in
+  the rows.
 
 ### 3b. Toggle button — `.tgl`
 
@@ -300,7 +316,9 @@ frame.
 
 ### 3j. Workbench SOLVING job row — status, hint, log, actions
 
-One row per job under the SOLVING big plot: `object · speed m/s · θ° · φ°` + a
+One row per job under the SOLVING big plot: `object · speed m/s · θ° · φ° ·
+fluid` (the preset name — Air / Water — or `ρ … · μ …` off-preset, the shared
+`fluidLabel`) + a
 `.wb-jobstatus` chip (queued / running + progress — the determinate
 iter/iters fill, or the shared indeterminate **`.meshing`** slide while that
 stage has no iteration total — / done ✓ + Cd / failed) ; a **done** row adds a
@@ -325,6 +343,34 @@ label-shrunk **View** action (`.wb-jobview`, opened via
 - **`.wb-scalewarn`** — the one-line **warning-amber** scale-sanity line
   under the Object-setting size readout (placed object ≥ 1000 m → "likely a
   PLY in millimetres at Scale 1.0; try Scale 0.001"); empty when sane.
+
+### 3k. Gallery page — header, workbench card, hover panel, job row
+
+The Gallery (workbench-centric since 2026-11-07 — spec
+`.claude/GALLERY-REQUIREMENTS.md`): the page header `.gallery-header` holds the
+**⤒ Upload workbench** button (`.reset-view` skin, `width: auto` — the
+page-level action, not a card action) + a `.gallery-status` line (the
+import's honest result — 0.78rem, 0.7 opacity, `overflow-wrap: anywhere`).
+Cards keep the existing `.gallery-card` shape (kind chip + title +
+`.metrics` stats + `.gallery-cardactions`) — a **workbench** card (`kind =
+"Workbench"`) shows **Objects / Solved** stats, a single **Open** action, a
+thumbnail that is a **2 s carousel** over the workbench's objects (multi-object)
+or a static thumbnail (single), and its hover panel is a **job-row list**:
+one `.gallery-jobrow` per done result — `object · <speed> m/s · θ <θ>° ·
+φ <φ>° · fluid` (preset name or `ρ … · μ …`, the shared `fluidLabel`) (+
+`Cd <value>`, `.gallery-jobrowcd` tabular-nums) — a click opens
+that job's field (the same label shape, compacted, as the SOLVING tab's job
+rows, §3j). The hover slide-out panel (`.gallery-cardpanel`, baked cards'
+speed/φ/θ cascade + workbench cards' job rows) slides out to the card's RIGHT
+on hover, floats over the next card (z 6) without reflow — and the 0.5rem gap
+between card and panel is an **invisible hover bridge**
+(`.gallery-cardpanel::before`, a transparent 8px strip that is part of the
+panel, so it inherits the panel's `pointer-events`: none while hidden, auto
+while open) + a `.gallery-cardpanel:hover` keep-open rule. **Without the
+bridge the panel is unreachable** — the mouse crosses 8px that belong to
+neither card nor panel, the card's `:hover` drops, and the panel's
+`pointer-events: none` kicks in before the pointer can land on it. New
+hover-reveal surfaces must bridge their gap the same way.
 
 ## 4. The Display panel, row by row
 

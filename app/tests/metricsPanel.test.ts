@@ -12,6 +12,7 @@ import {
   solverModelLabel,
   type MetricSection,
 } from "../src/ui/metricsPanel";
+import { FLUID_PRESETS } from "../src/data/bakeConfig";
 import type { CaseEntry } from "../src/data/cases";
 import { MESH_QUALITY } from "./fixtures/meshQuality";
 import type { CpStats, PedestrianStats } from "../src/data/metrics";
@@ -327,5 +328,37 @@ describe("computeMetrics: rows land in the correct section", () => {
     expect(ids).not.toContain("convergence");
     expect(ids).toContain("pressure");
     expect(ids).toContain("domain");
+  });
+});
+
+describe("computeMetrics: fluid-phase section (the object's recorded fluid)", () => {
+  it("air: preset + ρ + μ + derived ν, in its own section right after Flow", () => {
+    const sections = computeMetrics(entry, ped, cp, FLUID_PRESETS.air).sections;
+    const ids = sections.map((s) => s.id);
+    expect(ids[ids.indexOf("fluid") - 1]).toBe("flow");
+    const m = byLabel(sections);
+    expect(m("preset")).toBe("Air");
+    expect(m("ρ")).toBe("1.225 kg/m³");
+    expect(m("μ")).toBe("1.80e-5 Pa·s");
+    expect(m("ν")).toBe("1.47e-5 m²/s");
+  });
+  it("water: the dense, viscous contrast", () => {
+    const m = byLabel(computeMetrics(entry, ped, cp, FLUID_PRESETS.water).sections);
+    expect(m("preset")).toBe("Water");
+    expect(m("ρ")).toBe("998.000 kg/m³");
+    expect(m("μ")).toBe("1.00e-3 Pa·s");
+    expect(m("ν")).toBe("1.00e-6 m²/s");
+  });
+  it("off-preset values are labelled Custom", () => {
+    const m = byLabel(computeMetrics(entry, ped, cp, { density: 1.2, viscosity: 2e-5 }).sections);
+    expect(m("preset")).toBe("Custom");
+    expect(m("ρ")).toBe("1.200 kg/m³");
+  });
+  it("omits the section entirely when the caller has no fluid context", () => {
+    const data = computeMetrics(entry, ped, cp);
+    expect(data.sections.map((s) => s.id)).not.toContain("fluid");
+    const labels = data.sections.flatMap((s) => s.rows.map((r) => r.label));
+    expect(labels).not.toContain("preset");
+    expect(labels).not.toContain("ν");
   });
 });

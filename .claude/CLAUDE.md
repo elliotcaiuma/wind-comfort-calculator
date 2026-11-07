@@ -12,6 +12,15 @@ and a plain-Node server (`server/`) in the Dockerized `foam` container runs a re
 `solve` — `make_case.py` → `run_case.sh` (blockMesh → snappyHexMesh → `mpirun
 simpleFoam`) → `convert_building_cfd.py` — and streams residuals/Cd back over SSE.
 
+**Fluid phase scope (honest, 2026-11-07).** Each object's `BakeConfig` carries
+`fluid: { density, viscosity }` (default standard air; Air/Water presets +
+custom sliders in SETUP, Sync-synced, rides the portable `.wcc`). The Viewer's
+metrics aside shows it (preset/ρ/μ/ν) for the viewed result. The **solver still
+solves standard air** — the case template hardcodes `nu = 1.5e-5 m²/s` and the
+forces use ρ = 1.225 kg/m³; wiring the chosen ρ/μ into `make_case.py`'s
+`transportProperties` + forces post-processing is a flagged follow-up. The
+SETUP section carries a one-line hint saying exactly this.
+
 ## Environment facts (updated 2026-11-02 — re-verify before relying on them)
 
 - **Primary dev environment: Windows 11 + Docker Desktop (WSL2 backend).** The

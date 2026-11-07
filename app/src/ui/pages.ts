@@ -17,7 +17,7 @@ export const DEFAULT_PAGE: Page = "gallery";
 export type PageAction =
   | { type: "nav"; page: Page } // a top-bar tab was chosen
   | { type: "view-object" } // "View" on a gallery card -> open it in the Viewer
-  | { type: "simulate-object" }; // Viewer object-mode "Simulate" -> Workbench (pre-select it)
+  | { type: "simulate-object" }; // solved view's "Re-solve" -> Workbench (pre-select the object)
 
 /** Which page an action lands on. Centralizes the "action -> page" mapping so
  *  nav.ts and gallery.ts agree (and it stays node-testable). */
@@ -33,31 +33,30 @@ export function targetPage(action: PageAction): Page {
 }
 
 /** What the Viewer page is showing: nothing yet, a baked CFD case (full field),
- *  an uploaded object (mesh only — no field until the solve), or a SOLVED
- *  uploaded object (mesh + the live solve's field). Drives the top bar (the case
- *  picker vs the object-mode block vs neither). */
-export type ViewerMode = "empty" | "case" | "object" | "solved";
+ *  or a SOLVED uploaded object (mesh + the solve's field). Drives the top bar
+ *  (the case picker vs the object-mode block vs neither). */
+export type ViewerMode = "empty" | "case" | "solved";
 
 /** Which top-bar / aside blocks are visible for a (page, viewer-mode) pair.
  *  Pure so main.ts stays a thin DOM adapter and the mapping stays node-testable. */
 export interface TopbarVisibility {
   /** the baked-case picker (building / facade / speed / azimuth). */
   casePicker: boolean;
-  /** the object-mode block (object name + the stubbed Simulate). */
+  /** the object-mode block (object name + the Re-solve button + solved pickers). */
   objectMode: boolean;
   /** the metrics aside (+ the Display menu inside it) — only with a loaded field. */
   metrics: boolean;
 }
 
 /** The (page, viewer-mode) -> top-bar visibility mapping. The Viewer page shows
- *  the case picker in "case" mode and the object-mode block in "object" or
- *  "solved" mode (a solved upload has no case picker); the metrics aside is only
- *  meaningful once a case's field is loaded (a "case" or "solved" view). */
+ *  the case picker in "case" mode and the object-mode block in "solved" mode
+ *  (a solved upload has no case picker); the metrics aside is only meaningful
+ *  once a field is loaded (a "case" or "solved" view). */
 export function topbarVisibility(page: Page, mode: ViewerMode): TopbarVisibility {
   const inViewer = page === "viewer";
   return {
     casePicker: inViewer && mode === "case",
-    objectMode: inViewer && (mode === "object" || mode === "solved"),
+    objectMode: inViewer && mode === "solved",
     metrics: mode === "case" || mode === "solved",
   };
 }

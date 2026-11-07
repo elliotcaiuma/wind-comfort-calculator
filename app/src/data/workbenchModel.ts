@@ -22,7 +22,13 @@
 // the stored `series` field keeps the plot's exact data unit.)
 
 import { EQ_KEYS, type SolvePoint } from "../solve/contract";
-import { parseEmbeddedBakeConfig, type BakeConfig } from "./bakeConfig";
+import {
+  FLUID_PRESETS,
+  parseEmbeddedBakeConfig,
+  parseFluid,
+  type BakeConfig,
+  type FluidPhase,
+} from "./bakeConfig";
 
 /** One FINISHED solve job, stored so the SOLVING tab's job list survives a
  *  reload (.claude/SOLVING-REQUIREMENTS.md §6). It carries a `JobSpec`'s
@@ -55,6 +61,13 @@ export interface SolvedJob {
    *  persisted so a reloaded failed row classifies the same as the live one
    *  (failure.ts's stage-wide mesh bucket needs it). Absent for done jobs. */
   stage?: string;
+  /** The job's fluid phase (ρ/μ) — PART OF THE COMBO IDENTITY (a water solve
+   *  is a different job than the same wind in air, so it supersedes nothing
+   *  and gets its own row / result). Absent on records saved before the fluid
+   *  identity existed — they load without it and key as standard air, which is
+   *  what they actually are (the solver still solves standard air; see the
+   *  FluidPhase note in bakeConfig.ts). */
+  fluid?: FluidPhase;
 }
 
 /** The project — what a `.wcc` file stores. `name` is user-editable in the
@@ -129,20 +142,25 @@ export function sanitizeProject(
   return clearSetupDoneWhenEmpty({ ...p, objectIds, results });
 }
 
-/** A solved job's combo identity — objectId + speed + θ + φ
- *  (SOLVING-REQUIREMENTS.md §4.15: mesh refinement, domain size and iteration
- *  count are irrelevant). The SINGLE builder for the supersede key: `addResults`
- *  replaces in place by it, and the scene's row merge / re-solve warning key
- *  off the same one (a JobSpec has the same four fields, so it keys the same
- *  way). The speed/θ/φ values come from the sweeps' 3-decimal-rounded lists
- *  (data/batchConfig.ts), so the string key is stable across saves. */
+/** A solved job's combo identity — objectId + speed + θ + φ + the FLUID PHASE
+ *  (ρ/μ) (SOLVING-REQUIREMENTS.md §4.15: mesh refinement, domain size and
+ *  iteration count are irrelevant; a different fluid IS a different combo — a
+ *  water solve of the same wind gets its own row and supersedes nothing).
+ *  The SINGLE builder for the supersede key: `addResults` replaces in place by
+ *  it, and the scene's row merge / re-solve warning key off the same one (a
+ *  JobSpec carries the same fields, so it keys the same way). The speed/θ/φ
+ *  values come from the sweeps' 3-decimal-rounded lists (data/batchConfig.ts),
+ *  so the string key is stable across saves; a record with NO fluid field (pre-
+ *  fluid files) keys as standard air — the fluid it actually had. */
 export function comboKey(r: {
   objectId: string;
   speed: number;
   thetaDeg: number;
   phiDeg: number;
+  fluid?: FluidPhase;
 }): string {
-  return `${r.objectId}|${r.speed}|${r.thetaDeg}|${r.phiDeg}`;
+  const f = r.fluid ?? FLUID_PRESETS.air;
+  return `${r.objectId}|${r.speed}|${r.thetaDeg}|${r.phiDeg}|${f.density}|${f.viscosity}`;
 }
 
 /** Record finished solve jobs on the project — the SOLVING tab persists each
@@ -291,6 +309,10 @@ function parseSolvedJob(v: unknown): SolvedJob | null {
     return null;
   }
   const series = parseSeries(v.series);
+  // lenient (the shared parseFluid — same stance as the BakeConfig's embedded
+  // fluid): a malformed fluid (non-finite / ≤ 0) drops to ABSENT — the record
+  // loads and keys as standard air, it never rejects the file.
+  const fluid = parseFluid(v.fluid);
   return {
     objectId: v.objectId,
     speed: v.speed,
@@ -303,6 +325,7 @@ function parseSolvedJob(v: unknown): SolvedJob | null {
     at: typeof v.at === "number" ? v.at : 0,
     ...(series !== undefined ? { series } : {}),
     ...(typeof v.stage === "string" && v.stage !== "" ? { stage: v.stage } : {}),
+    ...(fluid !== undefined ? { fluid } : {}),
   };
 }
 

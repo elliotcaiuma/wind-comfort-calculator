@@ -5,6 +5,13 @@
 
 import { windThetaPhi, type CaseEntry, type GridInfo, type SolverTolerance } from "../data/cases";
 import type { CpStats, LawsonCategory, PedestrianStats } from "../data/metrics";
+import {
+  FLUID_PRESET_LABEL,
+  fluidPresetOf,
+  fmtExp,
+  kinematicViscosity,
+  type FluidPhase,
+} from "../data/bakeConfig";
 
 export interface MetricRow {
   label: string;
@@ -15,6 +22,7 @@ export interface MetricSection {
   id:
     | "forces"
     | "flow"
+    | "fluid"
     | "convergence"
     | "pressure"
     | "mesh"
@@ -95,7 +103,8 @@ export function fmtTol(n: number): string {
 export function computeMetrics(
   entry: CaseEntry,
   ped: PedestrianStats,
-  cp: CpStats
+  cp: CpStats,
+  fluid?: FluidPhase
 ): MetricsData {
   const sections: MetricSection[] = [];
   const f = entry.forces;
@@ -129,6 +138,25 @@ export function computeMetrics(
         { label: "θ", value: `${thetaDeg}°` },
       ],
     });
+
+    // Fluid phase — the fluid the field represents, directly under Flow
+    // conditions. Standard air for baked cases (what the pre-bake solved); the
+    // viewed object's OWN recorded fluid for a solved upload (its BakeConfig).
+    // ν is derived (μ/ρ) — display only. Omitted when the caller has no fluid
+    // context (mirrors the mesh-quality / solver omission rule).
+    if (fluid) {
+      const nu = kinematicViscosity(fluid);
+      sections.push({
+        id: "fluid",
+        title: "Fluid phase",
+        rows: [
+          { label: "preset", value: FLUID_PRESET_LABEL[fluidPresetOf(fluid)] },
+          { label: "ρ", value: `${fluid.density.toFixed(3)} kg/m³` },
+          { label: "μ", value: `${fmtExp(fluid.viscosity)} Pa·s` },
+          { label: "ν", value: Number.isNaN(nu) ? "–" : `${fmtExp(nu)} m²/s` },
+        ],
+      });
+    }
 
     const conv: MetricRow[] = [
       { label: "iters", value: `${f.iterations_averaged}` },

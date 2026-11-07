@@ -1,29 +1,37 @@
-// The unified gallery card model (Phase 3, P3.5). One shape — { id, title,
-// kind, stats, actions, variations?, thumb? } — for a baked *object* (one card
-// per building+facade, with its solved wind-configurations as variations) or an
-// uploaded object (the visitor's PLY). The gallery page (P3.6) renders one kind
-// of card for both; hovering a baked card reveals its solved cases, and
-// clicking one of those rows opens it. Pure (no DOM / three.js) — node-tested.
-// The two mappers return the SAME GalleryCard; the actions differ by kind: a
-// baked object is baked data (open a solved case), an uploaded object is the
-// visitor's (view/rename/delete). The thin DOM that renders these cards
-// (ui/gallery.ts, P3.6) is fact-checked on :5174. See .claude/archive/PHASE-3.md §1/§5.
+// The unified gallery card model (Phase 3, P3.5; workbench cards 2026-11-07).
+// One shape — { id, title, kind, stats, actions, variations?, thumb?,
+// carousel?, jobRows? } — for a baked *object* (one card per building+facade,
+// with its solved wind-configurations as variations) or an ARCHIVED WORKBENCH
+// that has at least one done solve (its objects as a thumbnail carousel + its
+// done results as job rows). The gallery page renders the cards; hovering a
+// baked card reveals its solved cases, hovering a workbench card reveals its
+// job rows, and clicking one of those rows opens it. Pure (no DOM / three.js)
+// — node-tested. The mappers return the SAME GalleryCard: a baked object is
+// baked data (its variation rows open a solved case), a workbench card's one
+// action is Open (load it in the Workbench tab). Per-object "Yours" cards were
+// removed 2026-11-07 — the Gallery is workbench-centric; objects are managed
+// in Workbench → OBJECTS. The thin DOM that renders these cards (ui/gallery.ts)
+// is fact-checked on :5174. See .claude/archive/PHASE-3.md §1/§5 +
+// .claude/GALLERY-REQUIREMENTS.md.
 import { elFromThetaDeg, floatSuffix, type CaseEntry } from "../data/cases";
-import { formatBytes } from "../data/format";
-import type { SolvedJob } from "../data/workbenchModel";
+import type { FluidPhase } from "../data/bakeConfig";
+import type { SolvedJob, WorkbenchProject } from "../data/workbenchModel";
 import type { UploadedObject } from "../data/objectModel";
 
 /** What a card represents. */
-export type CardKind = "baked" | "uploaded";
+export type CardKind = "baked" | "workbench";
 /** A label/value row shown on a card. */
 export interface CardStat { label: string; value: string; }
-/** What the gallery can do to a card's object. */
-export type CardAction = "view" | "rename" | "delete";
-/** Where a card's thumbnail mesh comes from. A baked object's PLY is fetched by
- *  URL (the float height lifts it); an uploaded object's PLY is already in hand. */
-export type ThumbSource =
-  | { kind: "baked"; url: string; zOffset: number }
-  | { kind: "uploaded"; ply: ArrayBuffer };
+/** The card's one action (a workbench card's Open; baked cards have none —
+ *  their variation rows are the open-a-case path). */
+export type CardAction = "open";
+/** A baked object's thumbnail mesh source: the PLY fetched by URL, the float
+ *  height lifting it. Workbench cards carry no `thumb` — their `carousel`
+ *  objects are the (cycled) thumbnails. */
+export interface ThumbSource {
+  url: string;
+  zOffset: number;
+}
 
 /** One solved wind-configuration inside a baked object's card — the row the
  *  hover overlay lists, and the thing "opening" loads. */
@@ -38,13 +46,38 @@ export interface CaseVariation {
   voxels: number;
 }
 
+/** One solved RESULT of a workbench — the row a workbench card's hover panel
+ *  lists (not a cascading dropdown). A row is a `done` result that carries a
+ *  result key: a failed solve has no field to load, and a done that never
+ *  converted has none either. `objectId` + `resultKey` pin the exact solved
+ *  config, so clicking the row opens that field via viewSolvedResult even if
+ *  the object's setup changed afterwards. */
+export interface WorkbenchJobRow {
+  objectId: string;
+  /** The object's library name; a deleted object falls back to a truncated
+   *  id (its name is gone from the library, but its result still loads). */
+  objectName: string;
+  speed: number;
+  thetaDeg: number;
+  phiDeg: number;
+  /** The job's fluid phase (part of its combo identity) — the row's tag
+   *  source (`fluidLabel`); absent on pre-fluid records (reads as Air). */
+  fluid?: FluidPhase;
+  cd: number | null;
+  resultKey: string;
+  /** When the job finished (ms) — the row's order within its object. */
+  at: number;
+}
+
 /** The unified card: a stable id + a heading + text stats + an action set.
- *  A baked object card also carries its solved `variations` (revealed on hover)
- *  and a `thumb` source for the object preview. An uploaded card carries a
- *  `thumb` source too. */
+ *  A baked object card carries its solved `variations` (revealed on hover) +
+ *  a `thumb` source for the object preview. A workbench card carries a
+ *  `carousel` (the objects the thumbnail cycles through) and `jobRows` (its
+ *  done results, revealed on hover). */
 export interface GalleryCard {
-  /** The card's object id: the group key (baked) or the object id (uploaded).
-   *  The gallery uses it to resolve which object an action acts on. */
+  /** The card's object id: the group key (baked), the object id (uploaded), or
+   *  the workbench RECORD id (workbench). The gallery uses it to resolve which
+   *  object / workbench an action acts on. */
   id: string;
   /** The card's heading. */
   title: string;
@@ -58,6 +91,15 @@ export interface GalleryCard {
   variations?: CaseVariation[];
   /** The object's mesh source for the card thumbnail. */
   thumb?: ThumbSource;
+  /** A workbench card's thumbnail CYCLE: the workbench's objects that are
+   *  present in the object library, in the workbench's `objectIds` order
+   *  (a referenced-but-deleted object is skipped, never a blank frame). The
+   *  DOM renders a static thumbnail for one, and a 2 s carousel for more. */
+  carousel?: UploadedObject[];
+  /** A workbench card's done results as hover-panel rows — spanning ALL the
+   *  workbench's objects, in `objectIds` order then by `at` (oldest→newest
+   *  within an object). */
+  jobRows?: WorkbenchJobRow[];
 }
 
 /** The group key two cases share when they are the *same object* — the same
@@ -170,38 +212,126 @@ export function cardForBuildingGroup(group: CaseEntry[]): GalleryCard {
     actions: [],
     variations,
     thumb: {
-      kind: "baked",
       url: `meshes/${first.building}_${first.facade}.ply`,
       zOffset: first.floatHeight ?? 0,
     },
   };
 }
 
-/** Map an uploaded object to a card. It's the visitor's — view/rename/delete.
- *  Only honest stats are shown: when it was uploaded and its PLY size. */
-export function cardForObject(obj: UploadedObject): GalleryCard {
+// -- workbench cards (the "Yours" section, relabelled Workbench) --
+//
+// The Gallery is workbench-centric: an object is browsed through the card of
+// the workbench that solved it, and managed (rename/delete) in Workbench →
+// OBJECTS. One card per ARCHIVED workbench that has ≥1 done result — a
+// workbench with objects but no solved result has no card at all. See
+// .claude/GALLERY-REQUIREMENTS.md.
+
+/** The archived-workbench data a gallery card is built from: the record's
+ *  identity (id / name / savedAt) + its parsed project. Structural on purpose
+ *  — the seam doesn't need the store's record type (a fileHandle would just
+ *  ride along un-used). */
+export interface WorkbenchCardInput {
+  id: string;
+  name: string;
+  savedAt: number;
+  project: WorkbenchProject;
+}
+
+/** A workbench's done results as hover-panel rows: done + resultKey only,
+ *  spanning all the workbench's objects, in `objectIds` order then by `at`
+ *  (oldest→newest within an object). A result for an object that is no longer
+ *  in `objectIds` (or not in the library) still gets a row — its name falls
+ *  back to a truncated id and it sorts after the listed objects. */
+export function jobRowsOf(
+  project: WorkbenchProject,
+  byId: Map<string, UploadedObject>
+): WorkbenchJobRow[] {
+  const pos = new Map(project.objectIds.map((id, i) => [id, i]));
+  const rows = project.results
+    .filter(
+      (r): r is SolvedJob & { resultKey: string } =>
+        r.status === "done" && r.resultKey !== null
+    )
+    .map((r) => ({
+      objectId: r.objectId,
+      objectName: byId.get(r.objectId)?.name ?? r.objectId.slice(0, 8),
+      speed: r.speed,
+      thetaDeg: r.thetaDeg,
+      phiDeg: r.phiDeg,
+      fluid: r.fluid,
+      cd: r.cd,
+      resultKey: r.resultKey,
+      at: r.at,
+    }));
+  return rows.sort(
+    (a, b) =>
+      (pos.get(a.objectId) ?? Number.MAX_SAFE_INTEGER) -
+        (pos.get(b.objectId) ?? Number.MAX_SAFE_INTEGER) ||
+      a.objectId.localeCompare(b.objectId) ||
+      a.at - b.at
+  );
+}
+
+/** Map an archived workbench to its gallery card, or null when it has no done
+ *  result (the gate: no solved result → no card, ever). The card's id is the
+ *  workbench RECORD id (the archive row the Open action loads); its title is
+ *  the workbench name; its stats are how many of its objects are present in
+ *  the library and how many done results it has; its single action is Open. */
+export function cardForWorkbench(
+  wb: WorkbenchCardInput,
+  objects: UploadedObject[]
+): GalleryCard | null {
+  const done = wb.project.results.filter((r) => r.status === "done");
+  if (done.length === 0) return null;
+  const byId = new Map(objects.map((o) => [o.id, o]));
+  const carousel = wb.project.objectIds
+    .map((id) => byId.get(id))
+    .filter((o): o is UploadedObject => o !== undefined);
   return {
-    id: obj.id,
-    title: obj.name,
-    kind: "uploaded",
+    id: wb.id,
+    title: wb.name,
+    kind: "workbench",
     stats: [
-      { label: "Uploaded", value: isoDate(obj.createdAt) },
-      { label: "Size", value: formatBytes(obj.ply.byteLength) },
+      { label: "Objects", value: String(carousel.length) },
+      { label: "Solved", value: String(done.length) },
     ],
-    actions: ["view", "rename", "delete"],
-    thumb: { kind: "uploaded", ply: obj.ply },
+    actions: ["open"],
+    carousel,
+    jobRows: jobRowsOf(wb.project, byId),
   };
+}
+
+/** The gallery's ordered workbench-card list: most-recently-solved first (the
+ *  newest done result's `at`, descending), ties by the workbench's `savedAt`
+ *  descending. Cards without a done result drop out (the gate). Does not
+ *  mutate its inputs. */
+export function workbenchCards(
+  workbenches: WorkbenchCardInput[],
+  objects: UploadedObject[]
+): GalleryCard[] {
+  const latestDone = (w: WorkbenchCardInput): number =>
+    w.project.results.reduce(
+      (m, r) => (r.status === "done" ? Math.max(m, r.at) : m),
+      0
+    );
+  return [...workbenches]
+    .sort((a, b) => latestDone(b) - latestDone(a) || b.savedAt - a.savedAt)
+    .map((w) => cardForWorkbench(w, objects))
+    .filter((c): c is GalleryCard => c !== null);
 }
 
 // -- small pure display formatters, kept here so the card is self-contained --
 
 /** The gallery's ordered card list: the baked objects (grouped, one card each,
- *  ordered by group key), then the visitor's uploads newest-first (createdAt
- *  desc). One source of truth for card order, so the DOM (ui/gallery.ts) only
- *  renders the list; pinning the "one card per object" + "uploads newest-first"
- *  rules here (tested) keeps them out of the DOM. Does not mutate `cases`/`objects`. */
+ *  ordered by group key), then the visitor's WORKBENCHES (one card each, only
+ *  those with ≥1 done result — see {@link workbenchCards}, most-recently-
+ *  solved first). One source of truth for card order, so the DOM
+ *  (ui/gallery.ts) only renders the list; pinning the "one card per object" +
+ *  "workbench gate" rules here (tested) keeps them out of the DOM. Does not
+ *  mutate its inputs. */
 export function galleryCards(
   cases: CaseEntry[],
+  workbenches: WorkbenchCardInput[],
   objects: UploadedObject[],
 ): GalleryCard[] {
   const groups = new Map<string, CaseEntry[]>();
@@ -214,14 +344,6 @@ export function galleryCards(
   const baked = [...groups.values()]
     .sort((a, b) => groupKey(a[0]!).localeCompare(groupKey(b[0]!)))
     .map(cardForBuildingGroup);
-  const uploaded = [...objects]
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .map(cardForObject);
-  return [...baked, ...uploaded];
-}
-
-/** epoch ms -> "YYYY-MM-DD" (stable for tests; a gallery date needn't localize). */
-function isoDate(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+  return [...baked, ...workbenchCards(workbenches, objects)];
 }
 

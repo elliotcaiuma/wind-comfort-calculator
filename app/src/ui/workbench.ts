@@ -58,6 +58,11 @@ import {
   type MeshRefinement,
   type QuantitySweep,
   type TurbulenceModel,
+  FLUID_PRESETS,
+  fluidLabel,
+  fluidPresetOf,
+  fmtExp,
+  kinematicViscosity,
   coalesceBakeConfig,
   defaultBakeConfig,
   multiplierOffsets,
@@ -207,10 +212,38 @@ interface FSPermissionHandle extends FileSystemFileHandle {
 }
 
 /** One workbench in the in-memory working copy: the validated project + its
- *  registry identity (null until the first persist registers it). */
+ *  registry identity (null until the first persist registers it). `dirty` is
+ *  the header's "not saved" flag for edits the slim-project comparison can't
+ *  see: the per-object **BakeConfig** (scale / domain / mesh / wind / sweeps /
+ *  …) lives in its own store, not in `projectToJSON`, yet the portable `.wcc`
+ *  EMBEDS each object's config — so committing a slider or a Sync changes what
+ *  a Save would write without moving the slim body. Set on those commits,
+ *  cleared on Save and on open/new. Project-level edits (name / objects /
+ *  results / setupDone) already flip the header via the `fileSnapshot ===
+ *  projectToJSON` comparison, so they don't need the flag. `configStamps` is
+ *  the STAMPED half of the same rule: each object's `BakeConfig.updatedAt` at
+ *  the last Save (self-seeded on load), compared against the live store — an
+ *  object shared with another workbench that commits its config there shows
+ *  "not saved" here WITHOUT a page reload (the flag is per-active-workbench,
+ *  the store is global). */
 interface Active {
   project: WorkbenchProject;
   record: Omit<WorkbenchRecord, "name" | "savedAt" | "projectJSON"> | null;
+  dirty: boolean;
+  /** objectId → BakeConfig.updatedAt at the last Save (or at the load that
+   *  seeded it) — undefined until the first check runs on a saved workbench. */
+  configStamps?: Record<string, number>;
+}
+
+/** objectId → the live store's BakeConfig.updatedAt (absent = no saved config,
+ *  nothing for a stamp to go stale against). */
+async function configStampsOf(project: WorkbenchProject): Promise<Record<string, number>> {
+  const stamps: Record<string, number> = {};
+  for (const id of project.objectIds) {
+    const cfg = await bakeConfigStore.get(id);
+    if (cfg) stamps[id] = cfg.updatedAt;
+  }
+  return stamps;
 }
 
 export interface WorkbenchCallbacks {
@@ -231,10 +264,53 @@ export interface SolvedObjectRef {
   key: string;
 }
 
+/** The outcome of importing a portable `.wcc` into the local stores — the
+ *  shared core behind the Workbench tab's Open-file flow and the Gallery's
+ *  Upload-workbench button. A CORRUPT file fails before any store write
+ *  (every payload is decoded first), so those stores are untouched; a late
+ *  IDB failure (the object import or the archive save throwing mid-way) can
+ *  leave the already-imported objects in the library — `reason` says where it
+ *  stopped and is an honest one-liner for the caller's status line. */
+export type WccImportResult =
+  | {
+      ok: true;
+      /** The archive record id (a re-import of the same file finds its record
+       *  by the slim project body — one record per file). */
+      id: string;
+      /** The parsed project, sanitized against the post-import object library. */
+      project: WorkbenchProject;
+      /** The slim project body — the record's `fileSnapshot` + `projectJSON`. */
+      json: string;
+      fileHandle: FileSystemFileHandle | undefined;
+      /** Objects the file's payloads newly imported into the local library. */
+      imported: number;
+    }
+  | { ok: false; reason: string };
+
+/** The owning workbench's picker data for a solved view: its solved objects
+ *  (the top-bar object dropdown) + the viewed object's finished jobs (the
+ *  Speed/φ/θ cascade). */
+export interface SolvedView {
+  objects: SolvedObjectRef[];
+  results: SolvedJob[];
+}
+
 export interface WorkbenchHandle {
   refresh: () => Promise<void>;
   /** The Viewer's object-mode Simulate: land on the object in the Object detail. */
   select: (objectId: string) => void;
+  /** A .wcc picked from disk (File System Access, `<input>` fallback) — or
+   *  null when the user cancelled. Shared by the Workbench tab's Open-file
+   *  flow and the Gallery's Upload-workbench button. */
+  pickFile: () => Promise<{ text: string; handle?: FileSystemFileHandle } | null>;
+  /** Import a portable `.wcc` into the local stores (objects + configs +
+   *  fields + the archive record) WITHOUT switching the active workbench or
+   *  touching a running batch — the Gallery's Upload button. */
+  importWorkbench: (text: string, handle?: FileSystemFileHandle) => Promise<WccImportResult>;
+  /** Load a workbench record by id into the Workbench tab — the gallery
+   *  workbench card's Open (the archive Load path). False when the record is
+   *  gone from the archive. */
+  openById: (id: string) => Promise<boolean>;
   /** One object's finished-job records (the project's `results` list, done
    *  and failed alike) — the Viewer's solved-mode top-bar selectors cascade
    *  over `solvedVariations(...)` of this. Empty while no workbench is open;
@@ -246,7 +322,20 @@ export interface WorkbenchHandle {
    *  (switch object → its solved field). Project order; objects with no done
    *  result are omitted; empty while no workbench is open. */
   solvedObjects: () => SolvedObjectRef[];
+  /** The workbench that OWNS a solved result (scanned by resultKey) — the
+   *  Viewer's solved-mode pickers must offer the owner's solved objects and
+   *  combos, not the ACTIVE workbench's, when the result was opened from
+   *  another workbench's gallery card. ALSO re-serves the owner's embedded
+   *  fields into the active map (a workbench switch clears it), so the field
+   *  loads on a machine whose server cache never staged it. Null when no
+   *  archived workbench carries the key (the Viewer then falls back to the
+   *  active workbench's pickers). */
+  solvedViewFor: (
+    objectId: string,
+    key: string
+  ) => Promise<SolvedView | null>;
 }
+
 
 /** The four views the page routes between. `overview` is the card home; the
  *  rest are full-screen details reached by clicking a card (← Back returns). */
@@ -323,13 +412,18 @@ export function makeWorkbench(
   wb.append(header, status);
 
   /** The header's name + save state, re-synced on every render. "Saved"
-   *  (green) means the current project matches what the last Save wrote to its
-   *  file (record.fileSnapshot); a fresh workbench, or any edit since the last
-   *  Save, shows "not saved" (red). */
+   *  (green) means the current workbench matches what the last Save wrote to
+   *  its file: the slim project still equals `record.fileSnapshot` AND nothing
+   *  is `dirty` (a per-object config commit / Sync since the last Save — the
+   *  edits that don't move the slim body but DO change the embedded `.wcc`)
+   *  AND no embedded config has gone stale (`configStale` — a shared object
+   *  committed in ANOTHER workbench since this file's Save). A fresh
+   *  workbench, or any edit since the last Save, shows "not saved" (red). */
   function syncHeader(): void {
     const a = active;
     nameEl.textContent = a?.project.name || "(untitled)";
-    const saved = a !== null && a.record?.fileSnapshot === projectToJSON(a.project);
+    const saved =
+      a !== null && !a.dirty && !configStale && a.record?.fileSnapshot === projectToJSON(a.project);
     stateEl.textContent = saved ? "saved" : "not saved";
     stateEl.classList.toggle("ok", saved);
     syncRunChip();
@@ -454,6 +548,45 @@ export function makeWorkbench(
   let wantScroll: string | null = null; // one-shot: scroll that object into view
   let pendingSelect: string | null = null; // select() before the first refresh
   let archiveOpen = false;
+  // The stamped half of the save-state rule: true while any object's LIVE
+  // BakeConfig is newer than the stamp the last Save (or load) recorded —
+  // reachable without a reload when a shared object is committed in another
+  // workbench. Async (reads the config store), so it settles after the render
+  // that kicked it off and re-syncs the header then.
+  let configStale = false;
+  let stampSeq = 0; // race token — a new check voids a stale one in flight
+  /** Settle `configStale` for the active workbench, then re-sync the header if
+   *  it moved. Kicked off (fire-and-forget) from every render. A workbench
+   *  whose slim body or dirty flag already reads "not saved" needs no stamp
+   *  check (the header is red regardless); a saved one SELF-SEEDS its stamps
+   *  on the first check (the load IS the baseline — so a config-only edit made
+   *  before a reload is caught on the NEXT edit, not lost), then compares the
+   *  live configs against them. */
+  async function checkConfigStale(): Promise<void> {
+    const a = active;
+    const seq = ++stampSeq;
+    if (!a || !a.record) {
+      configStale = false;
+      return;
+    }
+    if (a.dirty || a.record.fileSnapshot !== projectToJSON(a.project)) {
+      configStale = false; // already "not saved" — the stamps are moot
+      return;
+    }
+    const stamps = a.configStamps ?? (a.configStamps = await configStampsOf(a.project));
+    if (seq !== stampSeq || active !== a) return; // superseded mid-read
+    configStale = false;
+    for (const id of a.project.objectIds) {
+      const cfg = await bakeConfigStore.get(id);
+      if (seq !== stampSeq || active !== a) return;
+      const stamp = stamps[id];
+      if (stamp !== undefined && cfg && cfg.updatedAt > stamp) {
+        configStale = true;
+        break;
+      }
+    }
+    syncHeader();
+  }
 
   // ---- SOLVING: the client-side batch queue + view state
   //      (.claude/SOLVING-REQUIREMENTS.md). The queue + the event stream live
@@ -583,6 +716,7 @@ export function makeWorkbench(
     { key: "sweepTheta", label: "θ + sweep" },
     { key: "sweepPhi", label: "φ + sweep" },
     { key: "model", label: "Model" },
+    { key: "fluid", label: "Fluid phase" },
     { key: "iterations", label: "Iterations" },
   ];
   const syncGroup = collapsible("Sync", "wb-sync-section");
@@ -672,6 +806,10 @@ export function makeWorkbench(
           // an unreadable PLY can't be synced — reported honestly below
         }
       }
+      // A sync rewrites the target objects' BakeConfigs — a config-only edit the
+      // slim-project comparison can't see, but the portable .wcc embeds those
+      // configs, so the header must flip to "not saved".
+      if (n > 0) a.dirty = true;
       await refresh();
       setStatus(
         `synced to ${n} object${n === 1 ? "" : "s"}${
@@ -757,7 +895,7 @@ export function makeWorkbench(
 
   // ---- persistence (the §4.2 layer-3 rule: every edit rewrites the record) ----
   function ensureRecord(): NonNullable<Active["record"]> {
-    if (!active) active = { project: newWorkbench(), record: null };
+    if (!active) active = { project: newWorkbench(), record: null, dirty: false };
     if (!active.record)
       active.record = { id: crypto.randomUUID(), source: "internal" };
     return active.record;
@@ -798,9 +936,11 @@ export function makeWorkbench(
   });
 
   /** Adopt a project as the active working copy: sanitize stale ids, reset the
-   *  view + open/selected state, close the archive. */
+   *  view + open/selected state, close the archive. Adopting is a fresh
+   *  baseline — the `dirty` flag clears (the opened/loaded state is what the
+   *  header's "saved" comparison then measures against). */
   function adopt(p: WorkbenchProject, record: Active["record"]): void {
-    active = { project: sanitizeProject(p, ids()), record };
+    active = { project: sanitizeProject(p, ids()), record, dirty: false };
     selectedId = null;
     archiveOpen = false;
     view = "overview";
@@ -810,11 +950,15 @@ export function makeWorkbench(
     objects = await objectStore.list();
     const records = await workbenchStore.list();
     const rec = active?.record;
+    // Re-adopting from the archive must not drop the header's dirty flag — a
+    // config commit calls refresh() right after it set dirty, and the archive's
+    // slim copy carries no config, so the flag only survives if we carry it.
+    const wasDirty = active?.dirty ?? false;
     if (active && rec) {
       const kept = records.find((r) => r.id === rec.id);
       if (kept) {
         const p = projectOfRecord(kept) ?? newWorkbench();
-        active = { project: sanitizeProject(p, ids()), record: recordOf(kept) };
+        active = { project: sanitizeProject(p, ids()), record: recordOf(kept), dirty: wasDirty };
       } else {
         active = { ...active, record: null };
       }
@@ -822,7 +966,7 @@ export function makeWorkbench(
     if (!active) {
       const latest = [...records].sort((a, b) => b.savedAt - a.savedAt)[0];
       if (latest) adopt(projectOfRecord(latest) ?? newWorkbench(), recordOf(latest));
-      else active = { project: newWorkbench(), record: null };
+      else active = { project: newWorkbench(), record: null, dirty: false };
     }
     if (pendingSelect) {
       const want = pendingSelect;
@@ -837,8 +981,11 @@ export function makeWorkbench(
     const a = requireActive();
     // Guard: leaving a workbench that has real work in it (not the untouched
     // default) with no saved .wcc file yet — warn that the progress is not
-    // saved (it stays in the archive, but no file exists on disk).
-    const unsaved = a.record?.fileSnapshot !== projectToJSON(a.project);
+    // saved (it stays in the archive, but no file exists on disk). `a.dirty`
+    // + `configStale` cover the config-only edits the slim comparison can't
+    // see (own-workbench commits / a shared object committed elsewhere).
+    const unsaved =
+      a.dirty || configStale || a.record?.fileSnapshot !== projectToJSON(a.project);
     if (!isDefaultProject(a.project) && unsaved) {
       const label = a.project.name || "(untitled)";
       if (
@@ -849,7 +996,7 @@ export function makeWorkbench(
         return;
     }
     resetSolveRun(); // a new workbench has no run
-    active = { project: newWorkbench(), record: null };
+    active = { project: newWorkbench(), record: null, dirty: false };
     selectedId = null;
     view = "overview";
     await persist(); // register it in the archive at once (§3.14)
@@ -1027,6 +1174,11 @@ export function makeWorkbench(
         cfg.ground
       );
       cfg.updatedAt = Date.now();
+      // A per-object commit rewrites this object's BakeConfig — a config-only
+      // edit the slim-project comparison can't see, but the portable .wcc
+      // embeds the config, so the header flips to "not saved" (preserved across
+      // the refresh() that follows the store write).
+      if (active) active.dirty = true;
       void bakeConfigStore.save(cfg).then(() => refresh());
     };
     const live = (): void => {
@@ -1318,6 +1470,69 @@ export function makeWorkbench(
     }
     meshGroup.body.append(refineRow, blRow, estReadout);
 
+    // ---- Fluid phase (per object) ----
+    // The fluid the case represents — density ρ + dynamic viscosity μ, set by
+    // preset (Air / Water / Custom) or by the two sliders. ν = μ/ρ is DERIVED
+    // (display-only). Honest scope: the live solver still solves the case
+    // template's standard air — the values are RECORDED per object (they ride
+    // the portable .wcc like every BakeConfig field) and DISPLAYED in the
+    // Viewer's "Fluid phase" section; solver wiring is the flagged follow-up.
+    const fluidGroup = collapsible("Fluid phase", "perobj-fluid", priorOpen);
+    perObjHost.appendChild(fluidGroup.det);
+    const { row: fluidPresetRow, slot: fluidPresetSlot } = makeLabelledRow("Preset");
+    // Two presets, like the domain S/M/L quick-set: dragging the sliders off a
+    // preset deactivates the group (the off-preset state, shown as "Custom" in
+    // the Viewer) — there is no "Custom" button because it could never become
+    // active (clicking it would change nothing).
+    const { seg: fluidPresetSeg, btns: fluidPresetBtns } = makeSegGroup<"air" | "water">(
+      [
+        ["air", "Air"],
+        ["water", "Water"],
+      ],
+      (v) => {
+        cfg.fluid = { ...FLUID_PRESETS[v] };
+        // push the preset's values into the slider rows (the same refresh the
+        // domain S/M/L preset does) — without it a later drag would commit the
+        // STALE slider value over the preset.
+        fluidDensity.slider.value = String(cfg.fluid.density);
+        fluidDensity.box.set(cfg.fluid.density);
+        fluidVisc.slider.value = String(cfg.fluid.viscosity);
+        fluidVisc.box.set(cfg.fluid.viscosity);
+        syncFluid();
+        commit();
+      }
+    );
+    fluidPresetSlot.appendChild(fluidPresetSeg);
+    const fluidDensity = sliderRow("Density ρ", 0.001, 2000, 0.001, " kg/m³", 3);
+    const fluidVisc = sliderRow("Viscosity μ", 0.000001, 0.01, 0.000001, " Pa·s", 6);
+    const fluidNu = document.createElement("div");
+    fluidNu.className = "wb-fluidnu";
+    const fluidHint = document.createElement("div");
+    fluidHint.className = "wb-fluidhint";
+    fluidHint.textContent =
+      "recorded per object (rides the .wcc) + shown in the Viewer. The live solver currently solves standard air — a non-air value is the record for now.";
+    fluidGroup.body.append(fluidPresetRow, fluidDensity.row, fluidVisc.row, fluidNu, fluidHint);
+
+    function syncFluid(): void {
+      // the preset highlight tracks what the values ARE (dragging off a preset
+      // → Custom), the same rule as the domain S/M/L highlight.
+      fluidPresetBtns.forEach((b, k) =>
+        b.classList.toggle("active", k === fluidPresetOf(cfg.fluid))
+      );
+      const nu = kinematicViscosity(cfg.fluid);
+      fluidNu.textContent = `ν (derived) = μ/ρ = ${Number.isNaN(nu) ? "–" : fmtExp(nu)} m²/s`;
+    }
+    // no live preview — nothing the preview draws depends on the fluid
+    wireCfgSlider(fluidDensity, () => cfg.fluid.density, (v) => {
+      cfg.fluid = { ...cfg.fluid, density: v };
+      syncFluid();
+    }, false);
+    wireCfgSlider(fluidVisc, () => cfg.fluid.viscosity, (v) => {
+      cfg.fluid = { ...cfg.fluid, viscosity: v };
+      syncFluid();
+    }, false);
+    syncFluid();
+
     // ---- Solving (per object) ----
     // The three wind quantities — speed / θ / φ — each with its OWN base slider
     // + its own independent sweep, plus the turbulence model + the iteration
@@ -1517,6 +1732,7 @@ export function makeWorkbench(
     setView(view);
     renderArchive();
     syncHeader();
+    void checkConfigStale(); // async stamp settle re-syncs the header if it moved
   }
 
   // ---- overview: three big rectangles joined by arrows (OBJECTS → SETUP → SOLVING) ----
@@ -1729,7 +1945,7 @@ export function makeWorkbench(
    *  and/or the object's stored record for the same combo. */
   interface SolveRowModel {
     key: string;
-    spec: JobSpec; // the label: object · speed · θ · φ
+    spec: JobSpec; // the label: object · speed · θ · φ · fluid
     live: SolveUiState | null; // this run's state (null for stored-only rows)
     active: boolean; // the running slot — the row is highlighted
     record: SolvedJob | null; // the stored finished job (the View source)
@@ -1776,6 +1992,7 @@ export function makeWorkbench(
           speed: r.speed,
           thetaDeg: r.thetaDeg,
           phiDeg: r.phiDeg,
+          fluid: r.fluid,
         },
         live: null,
         active: false,
@@ -1847,7 +2064,7 @@ export function makeWorkbench(
     head.className = "wb-jobhead";
     const name = document.createElement("span");
     name.className = "wb-jobname";
-    name.textContent = `${m.spec.objectName} · ${m.spec.speed} m/s · θ ${m.spec.thetaDeg}° · φ ${m.spec.phiDeg}°`;
+    name.textContent = `${m.spec.objectName} · ${m.spec.speed} m/s · θ ${m.spec.thetaDeg}° · φ ${m.spec.phiDeg}° · ${fluidLabel(m.spec.fluid)}`;
     const badge = document.createElement("span");
     const { text, cls } = rowBadge(m);
     badge.className = `wb-jobbadge ${cls}`;
@@ -2262,13 +2479,15 @@ export function makeWorkbench(
 
   /** Enqueue + run a list of specs to completion — the run tail, shared by
    *  Solve / Solve all (via startRunFor) and a single failed row's Re-run.
-   *  A job whose (object, speed, θ, φ) already has a DONE result would
-   *  REPLACE that stored value — warn before running (§4.15; a Re-run of a
+   *  A job whose combo (object, speed, θ, φ, fluid) already has a DONE result
+   *  would REPLACE that stored value — warn before running (§4.15; a Re-run of a
    *  failed job that kept a stored done hits the same warning, which is
    *  right: that re-run would replace the value). The combo identity is
-   *  speed/θ/φ only: mesh / domain / iteration differences are irrelevant
-   *  (and a stored FAILED record is not a solved value — a retry of a failed
-   *  job asks nothing). OK = run everything (replace the listed values);
+   *  speed/θ/φ + the fluid phase: mesh / domain / iteration differences are
+   *  irrelevant, but a different ρ/μ is a different combo (a water solve of
+   *  a solved wind gets no warning — it replaces nothing) (and a stored
+   *  FAILED record is not a solved value — a retry of a failed job asks
+   *  nothing). OK = run everything (replace the listed values);
    *  Cancel = keep the listed values, run the rest. */
   async function runSpecsList(specs: JobSpec[]): Promise<void> {
     const a = active;
@@ -2279,7 +2498,10 @@ export function makeWorkbench(
     const supersede = specs.filter(isSupersede);
     if (supersede.length > 0) {
       const list = supersede
-        .map((sp) => `  ${sp.objectName} · ${sp.speed} m/s · θ ${sp.thetaDeg}° · φ ${sp.phiDeg}°`)
+        .map(
+          (sp) =>
+            `  ${sp.objectName} · ${sp.speed} m/s · θ ${sp.thetaDeg}° · φ ${sp.phiDeg}° · ${fluidLabel(sp.fluid)}`
+        )
         .join("\n");
       if (
         !window.confirm(
@@ -2491,8 +2713,9 @@ export function makeWorkbench(
 
   /** Record a finished job in the workbench (SOLVING-REQUIREMENTS.md §6): build
    *  a `SolvedJob` from the job's spec + terminal state and supersede-or-append
-   *  it to `project.results`. A SUCCESSFUL re-solve of the same (object, speed,
-   *  θ, φ) replaces the old record in place; a failed re-solve keeps a stored
+   *  it to `project.results`. A SUCCESSFUL re-solve of the same combo (object,
+   *  speed, θ, φ, fluid) replaces the old record in place; a failed re-solve
+   *  keeps a stored
    *  done record (a crash is not a value — §7.4, enforced in `addResults`);
    *  `resultKey` pins the EXACT config that was solved (the cache key hashes
    *  it), so a row's View still opens the right field if the object's setup
@@ -2521,6 +2744,9 @@ export function makeWorkbench(
       // the stage a failed job died in — a reloaded row re-classifies the
       // same as the live one (failure.ts's stage-wide mesh bucket needs it)
       ...(st.phase === "failed" && st.stage ? { stage: st.stage } : {}),
+      // the job's fluid (part of its combo identity) — a water solve keeps
+      // its own row beside the same wind's air solve
+      ...(spec.fluid ? { fluid: spec.fluid } : {}),
     };
     active.project = addResults(active.project, [rec]);
     void persist();
@@ -2672,6 +2898,21 @@ export function makeWorkbench(
     setStatus(`loaded "${r.name || "(untitled)"}"`);
   }
 
+  /** The gallery workbench card's Open: resolve the record by id and run the
+   *  archive Load path. The caller (main.ts) also switches the page — loading
+   *  here only moves the workbench. */
+  async function openById(id: string): Promise<boolean> {
+    if (!active) await refresh(); // first visit: the library list must be loaded
+    // or loadFlow's adopt would sanitize the project's objectIds against []
+    const r = (await workbenchStore.list()).find((x) => x.id === id);
+    if (!r) {
+      setStatus("workbench not found in the archive");
+      return false;
+    }
+    await loadFlow(r);
+    return true;
+  }
+
   async function saveRecord(r: WorkbenchRecord): Promise<void> {
     if (active?.record?.id === r.id) {
       // The open row: save the live working copy in place, so the name
@@ -2694,43 +2935,60 @@ export function makeWorkbench(
   // ---- the .wcc file flows (§4.3) ----
   const WCC_TYPES = [{ description: "Workbench", accept: { "application/json": [".wcc"] } }];
 
-  async function openFileFlow(): Promise<void> {
-    let text: string | null = null;
-    let handle: FileSystemFileHandle | undefined;
-    if (pickers.showOpenFilePicker) {
-      try {
-        const [h] = await pickers.showOpenFilePicker({ types: WCC_TYPES });
-        if (h) {
-          handle = h;
-          text = await (await h.getFile()).text();
+  /** A .wcc picked from disk (File System Access picker, `<input>` fallback) —
+   *  or null when the user cancelled. The SHARED picker: the Workbench tab's
+   *  Open-file flow and the Gallery's Upload-workbench button both route
+   *  through it, so the accept types + fallback can't drift (.wcc is JSON). */
+  function pickWorkbenchFile(): Promise<{ text: string; handle?: FileSystemFileHandle } | null> {
+    const showOpen = pickers.showOpenFilePicker; // a const keeps the narrowing in the IIFE
+    if (showOpen) {
+      return (async () => {
+        try {
+          const [h] = await showOpen({ types: WCC_TYPES });
+          if (!h) return null;
+          return { text: await (await h.getFile()).text(), handle: h };
+        } catch {
+          return null; // the user cancelled the picker
         }
-      } catch {
-        return;
-      }
-    } else {
+      })();
+    }
+    return new Promise((resolve) => {
       const input = document.createElement("input");
       input.type = "file";
       input.accept = ".wcc,.json,application/json";
       input.addEventListener("change", () => {
         const f = input.files?.[0];
-        if (f) void f.text().then((t) => adoptOpen(t));
+        if (f) void f.text().then((t) => resolve({ text: t }));
+        else resolve(null);
       });
+      input.addEventListener("cancel", () => resolve(null));
       input.click();
-      return;
-    }
-    if (text === null) return;
-    await adoptOpen(text, handle);
+    });
   }
 
-  async function adoptOpen(text: string, handle?: FileSystemFileHandle): Promise<void> {
+  async function openFileFlow(): Promise<void> {
+    const f = await pickWorkbenchFile();
+    if (f) await adoptOpen(f.text, f.handle);
+  }
+
+  /** Import a portable `.wcc` into the LOCAL stores WITHOUT switching the
+   *  active workbench or touching a running batch — the Gallery's
+   *  Upload-workbench button (GALLERY-REQUIREMENTS §27–28). Same core as
+   *  {@link adoptOpen}: parse + decode-all + import the file's objects
+   *  id-preservingly (local wins) + seed the sender's configs + register the
+   *  embedded fields + write the archive record. Re-importing the same file
+   *  dedupes on the slim project body (one record per file, fresh fileHandle).
+   *  A hard failure returns `{ ok: false, reason }` — an honest one-liner for
+   *  the caller's status line — and leaves every store untouched. */
+  async function importWorkbenchFile(
+    text: string,
+    handle?: FileSystemFileHandle
+  ): Promise<WccImportResult> {
     const parsed = parseFileBody(text);
-    if (!parsed) {
-      setStatus("not a workbench file (.wcc)");
-      return;
-    }
+    if (!parsed) return { ok: false, reason: "not a workbench file (.wcc)" };
     const { project, objects: embObjects, fields: embFields } = parsed;
     // Decode EVERY embedded object payload BEFORE any write — an atob throw
-    // must fail the OPEN with an honest status, not adopt a half-imported
+    // must fail the import with an honest reason, not adopt a half-imported
     // project. The IDB writes run OUTSIDE this guard: an archive failure is an
     // archive problem, not a corrupt file, and must not be misreported as one.
     let decoded: { id: string; name: string; ply: ArrayBuffer; config?: BakeConfig }[];
@@ -2742,8 +3000,24 @@ export function makeWorkbench(
         config: emb.config,
       }));
     } catch {
-      setStatus("workbench file is corrupt — an embedded object failed to decode; not opened");
-      return;
+      return {
+        ok: false,
+        reason: "workbench file is corrupt — an embedded object failed to decode",
+      };
+    }
+    // Decode the embedded FIELDS before any store write too — a corrupt field
+    // must not orphan already-imported objects (decode-ALL-before-any-write).
+    let registered: Array<[string, EmbeddedFieldEntry]>;
+    try {
+      registered = Object.entries(embFields).map(([key, f]) => [
+        key,
+        { sidecar: f.sidecar, npz: base64ToBytes(f.npz) },
+      ]);
+    } catch {
+      return {
+        ok: false,
+        reason: "workbench file is corrupt — an embedded field failed to decode",
+      };
     }
     // Import the file's embedded objects into the LOCAL library id-preservingly
     // — a fresh machine has none of them, so without this the project's
@@ -2752,6 +3026,7 @@ export function makeWorkbench(
     // MISSING objects are imported. Each imported object also SEEDS the
     // sender's placement config (only when the receiver has none yet — local
     // wins), so View places the mesh the way the embedded fields were solved.
+    objects = await objectStore.list(); // the library may have grown since mount
     let imported = 0;
     try {
       for (const d of decoded) {
@@ -2762,42 +3037,72 @@ export function makeWorkbench(
         }
       }
     } catch {
-      setStatus("could not import the file's objects into the archive; not opened");
-      return;
+      return {
+        ok: false,
+        reason: "could not import the file's objects into the archive",
+      };
     }
     if (imported > 0) objects = await objectStore.list(); // ids() + sanitize now see them
-    const json = projectToJSON(sanitizeProject(project, ids()));
+    // The file name IS the project name (§2.7): a solved-but-never-renamed
+    // workbench (blank name) would otherwise land as a blank-titled gallery
+    // card — the file's stem is the saveFlow fallback, then the dated name.
+    const fileStem = handle ? cleanName(handle.name.replace(/\.wcc$/i, "")) : null;
+    const name = cleanName(project.name) ?? fileStem ?? fallbackName();
+    const proj = name !== project.name ? renameWorkbench(project, name) : project;
+    const json = projectToJSON(sanitizeProject(proj, ids()));
     const dup = (await workbenchStore.list()).find(
       (r) => r.source === "file" && r.projectJSON === json
     );
     const id = dup?.id ?? crypto.randomUUID();
-    if (active?.record?.id !== id) resetSolveRun(); // opening a file switches workbench
-    // Register the file's embedded fields in the runtime map so View works on a
-    // machine whose server cache never staged them. AFTER resetSolveRun — it
-    // clears the prior workbench's fields, and this file's must survive.
-    // Decode-all-then-write, same as the objects: a corrupt payload fails the
-    // open with an honest status.
-    const registered: Array<[string, EmbeddedFieldEntry]> = [];
-    try {
-      for (const [key, f] of Object.entries(embFields)) {
-        const entry = { sidecar: f.sidecar, npz: base64ToBytes(f.npz) };
-        registered.push([key, entry]);
-      }
-    } catch {
-      setStatus("workbench file is corrupt — an embedded field failed to decode; not opened");
-      return;
-    }
+    const fileHandle = handle ?? dup?.fileHandle;
+    // The payloads decoded cleanly — now the runtime registration: the active
+    // embedded-fields map (so View works on a machine whose server cache never
+    // staged them) + the per-workbench session registry (survives a switch).
     for (const [key, entry] of registered) setEmbeddedField(key, entry);
     // The slim IDB copy carries no bytes, so a later archive Load of this
     // workbench must re-serve them from the session registry after the switch
     // that cleared the active map.
     rememberWorkbenchFields(id, registered);
-    adopt(project, {
+    // The record goes straight to the archive store — NOT via persist(), which
+    // rewrites the ACTIVE workbench's record (the import must not switch it).
+    // The file just read IS the current content — the record starts "saved".
+    await workbenchStore.save({
       id,
+      name,
+      savedAt: Date.now(),
       source: "file",
-      fileHandle: handle ?? dup?.fileHandle,
-      // the file just read IS the current content — the workbench starts "saved"
+      fileHandle,
       fileSnapshot: json,
+      projectJSON: json,
+    });
+    return {
+      ok: true,
+      id,
+      project: sanitizeProject(proj, ids()),
+      json,
+      fileHandle,
+      imported,
+    };
+  }
+
+  async function adoptOpen(text: string, handle?: FileSystemFileHandle): Promise<void> {
+    const res = await importWorkbenchFile(text, handle);
+    if (!res.ok) {
+      setStatus(res.reason + "; not opened");
+      return;
+    }
+    if (active?.record?.id !== res.id) {
+      resetSolveRun(); // opening a file switches workbench
+      // resetSolveRun cleared the prior workbench's fields from the active map
+      // — re-serve THIS file's from the session registry (the import
+      // remembered them).
+      restoreWorkbenchFields(res.id);
+    }
+    adopt(res.project, {
+      id: res.id,
+      source: "file",
+      fileHandle: res.fileHandle,
+      fileSnapshot: res.json, // the file just read IS the current content — "saved"
     });
     // A failed archive write must not strand the UI on the previous workbench:
     // the project IS adopted in memory, the next edit's persist retries, and the
@@ -2810,8 +3115,8 @@ export function makeWorkbench(
     }
     render();
     setStatus(
-      `opened "${project.name || "(untitled)"}" from file` +
-        (imported > 0 ? ` — imported ${imported} object(s)` : "") +
+      `opened "${res.project.name || "(untitled)"}" from file` +
+        (res.imported > 0 ? ` — imported ${res.imported} object(s)` : "") +
         persistWarn
     );
   }
@@ -2912,9 +3217,18 @@ export function makeWorkbench(
     const fileBlob = new Blob([body], { type: "application/json" });
     const blob = () => fileBlob;
     // A successful write (file, permission-denied download, or plain download)
-    // leaves the on-screen workbench matching a file on disk → "saved".
+    // leaves the on-screen workbench matching a file on disk → "saved". The
+    // dirty flag clears with it: the just-written file embeds the current
+    // configs, so a config-only edit is no longer unsaved. The stamps record
+    // exactly WHICH configs the file embedded, so a later commit to a shared
+    // object in ANOTHER workbench flips this header back to "not saved"
+    // without a reload (the flag is per-workbench, the store is global).
+    const stamps = await configStampsOf(a.project);
     const markSaved = (): void => {
       rec.fileSnapshot = slim;
+      a.dirty = false;
+      a.configStamps = stamps;
+      configStale = false;
     };
 
     const writeHandle = async (h: FileSystemFileHandle): Promise<void> => {
@@ -2923,6 +3237,11 @@ export function makeWorkbench(
       await w.close();
     };
 
+    // Every successful write — file, permission-denied download, or plain
+    // download — falls through to the shared persist + render below, so the
+    // archive's working copy and the header's save state can't lag the file
+    // that just hit disk.
+    let denied = false;
     if (rec.fileHandle) {
       const h = rec.fileHandle as FSPermissionHandle;
       let perm: PermissionState;
@@ -2933,12 +3252,11 @@ export function makeWorkbench(
         perm = "denied";
       }
       if (perm !== "granted") {
-        setStatus("file permission denied — using download instead");
+        denied = true;
         downloadBlob(`${name}.wcc`, blob);
-        markSaved();
-        return;
+      } else {
+        await writeHandle(h);
       }
-      await writeHandle(h);
       markSaved();
     } else if (pickers.showSaveFilePicker) {
       try {
@@ -2947,7 +3265,7 @@ export function makeWorkbench(
         await writeHandle(h);
         markSaved();
       } catch {
-        return;
+        return; // the user cancelled the picker — nothing written, nothing saved
       }
     } else {
       downloadBlob(`${name}.wcc`, blob);
@@ -2955,12 +3273,16 @@ export function makeWorkbench(
     }
     await persist();
     render(); // re-syncs the header's save state (and the archive, if open)
-    setStatus(
-      `saved ${name}.wcc (${formatBytes(fileBlob.size)})` +
-        (missing.length > 0
-          ? ` — ${missing.length} result field(s) unavailable, not embedded`
-          : "")
-    );
+    if (denied) {
+      setStatus("file permission denied — using download instead");
+    } else {
+      setStatus(
+        `saved ${name}.wcc (${formatBytes(fileBlob.size)})` +
+          (missing.length > 0
+            ? ` — ${missing.length} result field(s) unavailable, not embedded`
+            : "")
+      );
+    }
   }
 
   function downloadBlob(fileName: string, blob: () => Blob): void {
@@ -3095,21 +3417,45 @@ export function makeWorkbench(
       }
       void resolveSelect(objectId);
     },
+    pickFile: pickWorkbenchFile,
+    importWorkbench: importWorkbenchFile,
+    openById,
     results(objectId: string): SolvedJob[] {
       return active?.project.results.filter((r) => r.objectId === objectId) ?? [];
     },
-    solvedObjects(): { id: string; name: string; key: string }[] {
-      const p = active?.project;
-      if (!p) return [];
-      const out: { id: string; name: string; key: string }[] = [];
-      for (const id of p.objectIds) {
-        const key = latestDoneKey(p.results.filter((r) => r.objectId === id));
-        if (!key) continue;
-        out.push({ id, name: objects.find((o) => o.id === id)?.name ?? id, key });
+    solvedObjects(): SolvedObjectRef[] {
+      return active ? solvedObjectsOf(active.project) : [];
+    },
+    async solvedViewFor(objectId: string, key: string): Promise<SolvedView | null> {
+      for (const r of await workbenchStore.list()) {
+        const p = projectOfRecord(r);
+        if (!p || !p.results.some((x) => x.resultKey === key)) continue;
+        // A workbench switch (or a fresh session) clears the active
+        // embedded-fields map — re-serve the OWNER's registered bytes before
+        // the Viewer's load, so the field resolves on a machine whose server
+        // cache never staged it (the registry outlives the switch).
+        restoreWorkbenchFields(r.id);
+        return {
+          objects: solvedObjectsOf(p),
+          results: p.results.filter((x) => x.objectId === objectId),
+        };
       }
-      return out;
+      return null;
     },
   };
+
+  /** A project's solved objects for the Viewer's object dropdown — the
+   *  active-workbench method and `solvedViewFor` share it so the two picker
+   *  sources can't drift. */
+  function solvedObjectsOf(p: WorkbenchProject): SolvedObjectRef[] {
+    const out: SolvedObjectRef[] = [];
+    for (const id of p.objectIds) {
+      const key = latestDoneKey(p.results.filter((r) => r.objectId === id));
+      if (!key) continue;
+      out.push({ id, name: objects.find((o) => o.id === id)?.name ?? id, key });
+    }
+    return out;
+  }
 }
 
 /** Dispose a parsed building mesh (geometry + material) after its thumbnail is

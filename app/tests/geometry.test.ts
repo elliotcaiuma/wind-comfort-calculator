@@ -13,6 +13,7 @@ import {
   integrateStreamline,
   planeSeedGrid,
   upwindReach,
+  windArrowSpec,
   type BBox,
   type GridBox,
   type UniformField,
@@ -288,6 +289,43 @@ describe("upwindReach: distance from a point to the face the wind enters through
     const center: Vec3 = [0, 0, 10];
     expect(upwindReach(domain, center, [0, 0, 1])).toBeCloseTo(5, 12); // 10 − 5
     expect(upwindReach(domain, center, [0, 0, -1])).toBeCloseTo(40, 12); // 50 − 10
+  });
+});
+
+describe("windArrowSpec: object-scaled freestream arrow (Setup + Viewer shared)", () => {
+  const placed: BBox = { min: [-20, -10, 0], max: [20, 10, 40] }; // maxDim = 40
+  const center: Vec3 = [0, 0, 20];
+
+  it("axis-aligned +x wind: length = reach + 0.6·maxDim, tail = reach + 0.5·maxDim + length", () => {
+    const { upstream, length } = windArrowSpec(placed, center, [1, 0, 0]);
+    const reach = upwindReach(placed, center, [1, 0, 0]); // 0 − (−20)
+    expect(reach).toBeCloseTo(20, 12);
+    expect(length).toBeCloseTo(20 + 0.6 * 40, 12); // 44
+    expect(upstream).toBeCloseTo(20 + 0.5 * 40 + 44, 12); // 84
+  });
+
+  it("the head (tail − length) stops 0.5·maxDim UPWIND of the upwind face — never inside", () => {
+    const dir: Vec3 = [1, 0, 0];
+    const { upstream, length } = windArrowSpec(placed, center, dir);
+    expect(upstream - length).toBeCloseTo(upwindReach(placed, center, dir) + 0.5 * 40, 12);
+  });
+
+  it("a diagonal direction shortens the reach but keeps both invariants", () => {
+    const dir: Vec3 = [Math.SQRT1_2, 0, Math.SQRT1_2]; // 45° up in x/z
+    const { upstream, length } = windArrowSpec(placed, center, dir);
+    const reach = upwindReach(placed, center, dir); // 20/SQRT1_2 on both axes
+    expect(reach).toBeCloseTo(20 / Math.SQRT1_2, 12);
+    expect(length - reach).toBeCloseTo(0.6 * 40, 12);
+    expect(upstream - length).toBeCloseTo(reach + 0.5 * 40, 12);
+  });
+
+  it("scales with the object: doubling the box (and its centre) doubles both outputs", () => {
+    const big: BBox = { min: [-40, -20, 0], max: [40, 20, 80] }; // 2× placed
+    const bigCenter: Vec3 = [0, 0, 40]; // 2× center
+    const a = windArrowSpec(placed, center, [1, 0, 0]);
+    const b = windArrowSpec(big, bigCenter, [1, 0, 0]);
+    expect(b.upstream).toBeCloseTo(2 * a.upstream, 10);
+    expect(b.length).toBeCloseTo(2 * a.length, 10);
   });
 });
 

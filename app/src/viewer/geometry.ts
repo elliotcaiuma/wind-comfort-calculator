@@ -223,6 +223,27 @@ export function upwindReach(domain: BBox, center: Vec3, dir: Vec3): number {
   return reach;
 }
 
+/** The freestream wind arrow's placement, sized off the OBJECT (not the
+ *  domain): the arrow's LENGTH is `reach + 0.6·maxDim` (it grows with the
+ *  object, so a km-scale upload doesn't get a toy arrow and a mm-scale model
+ *  doesn't get a wall-sized one), and its TAIL sits `reach + 0.5·maxDim +
+ *  length` upstream of `center` — i.e. the HEAD stops a `0.5·maxDim` gap
+ *  UPWIND of the upwind face ({@link upwindReach}), never inside or touching
+ *  the object. This is the ONE placement rule shared by the Setup preview
+ *  (ui/preview.ts) and the Viewer's wind indicator (main.ts →
+ *  viewer/windIndicator.ts) so the two can't drift. Returns the tail's
+ *  upstream distance (feed it to `arrowSpec`) + the length. */
+export function windArrowSpec(
+  placed: BBox,
+  center: Vec3,
+  dir: Vec3
+): { upstream: number; length: number } {
+  const reach = upwindReach(placed, center, dir);
+  const maxDim = bboxMaxDim(placed);
+  const length = reach + 0.6 * maxDim;
+  return { upstream: reach + 0.5 * maxDim + length, length };
+}
+
 /** Inclusive box-membership test: true when `p` is within `box` on every axis
  *  (a point on the boundary counts as inside). The single ROI membership rule,
  *  used by the streamline seed filter AND as the integrator's region stop

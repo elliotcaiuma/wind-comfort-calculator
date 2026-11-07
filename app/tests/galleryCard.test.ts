@@ -8,17 +8,21 @@ import { describe, expect, it } from "vitest";
 import {
   azimuthsOf,
   cardForBuildingGroup,
-  cardForObject,
+  cardForWorkbench,
   elevationsOf,
   galleryCards,
   groupKey,
+  jobRowsOf,
   resolveVariation,
   speedsOf,
   solvedVariations,
   variationOf,
+  workbenchCards,
+  type WorkbenchCardInput,
 } from "../src/ui/galleryCard";
 import { caseFromSidecar, type CaseEntry } from "../src/data/cases";
-import type { SolvedJob } from "../src/data/workbenchModel";
+import { FLUID_PRESETS } from "../src/data/bakeConfig";
+import type { SolvedJob, WorkbenchProject } from "../src/data/workbenchModel";
 import type { UploadedObject } from "../src/data/objectModel";
 import { SIDECAR } from "./fixtures/sidecar";
 
@@ -38,16 +42,6 @@ function caseAt(speed: number, az: number, el = 0): CaseEntry {
       "omni:rtwt:app_state:windDirection": `az=${az};el=${el}`,
     },
   });
-}
-
-function objectFixture(over: Partial<UploadedObject> = {}): UploadedObject {
-  return {
-    id: "obj-1",
-    name: "My tower",
-    ply: new ArrayBuffer(4096),
-    createdAt: Date.parse("2026-11-02T10:00:00Z"),
-    ...over,
-  };
 }
 
 describe("groupKey", () => {
@@ -120,7 +114,7 @@ describe("cardForBuildingGroup (baked)", () => {
   it("stats the solved-case count and points the thumb at the mesh URL", () => {
     const c = cardForBuildingGroup([BAKED]);
     expect(c.stats).toContainEqual({ label: "Solved", value: "1 cases" });
-    expect(c.thumb).toEqual({ kind: "baked", url: "meshes/tower_smooth.ply", zOffset: 0 });
+    expect(c.thumb).toEqual({ url: "meshes/tower_smooth.ply", zOffset: 0 });
   });
   it("sorts variations speed → azimuth → elevation", () => {
     const c = cardForBuildingGroup([caseAt(10, 0), caseAt(5, 90), caseAt(5, 0)]);
@@ -136,54 +130,47 @@ describe("cardForBuildingGroup (baked)", () => {
     expect(c.title).toBe("tower smooth (float h=3)");
     expect(c.id).toBe("tower_smooth_3");
     expect(c.thumb).toEqual({
-      kind: "baked",
       url: "meshes/tower_smooth.ply",
       zOffset: 3,
     });
   });
 });
 
-describe("cardForObject (uploaded)", () => {
-  it("is a view/rename/delete card keyed by the object id, titled by name", () => {
-    const c = cardForObject(objectFixture());
-    expect(c.kind).toBe("uploaded");
-    expect(c.id).toBe("obj-1");
-    expect(c.title).toBe("My tower");
-    expect(c.actions).toEqual(["view", "rename", "delete"]);
-    expect(c.variations).toBeUndefined();
-  });
-  it("stats the upload date (YYYY-MM-DD) and the PLY size", () => {
-    const c = cardForObject(objectFixture());
-    expect(c.stats).toContainEqual({ label: "Uploaded", value: "2026-11-02" });
-    expect(c.stats).toContainEqual({ label: "Size", value: "4 KB" });
-  });
-  it("points the thumb at the object's PLY bytes", () => {
-    const obj = objectFixture();
-    const c = cardForObject(obj);
-    expect(c.thumb).toEqual({ kind: "uploaded", ply: obj.ply });
-  });
-});
-
 describe("galleryCards (grouping + order)", () => {
-  const mkObj = (id: string, createdAt: number): UploadedObject => ({
+  // A solved workbench card input (one done result) + its library objects.
+  const solvedWb = (id: string, at: number, savedAt: number): WorkbenchCardInput => ({
     id,
     name: id,
-    ply: new ArrayBuffer(16),
-    createdAt,
+    savedAt,
+    project: {
+      version: 2,
+      name: id,
+      objectIds: ["o1"],
+      setupDone: true,
+      results: [
+        {
+          objectId: "o1",
+          speed: 10,
+          thetaDeg: 90,
+          phiDeg: 0,
+          status: "done",
+          cd: 0.5,
+          resultKey: "k",
+          error: null,
+          at,
+        },
+      ],
+    },
   });
   it("groups cases with different wind into ONE card per object", () => {
-    const cards = galleryCards(
-      [caseAt(5, 0), caseAt(5, 90), caseAt(10, 0)],
-      []
-    );
+    const cards = galleryCards([caseAt(5, 0), caseAt(5, 90), caseAt(10, 0)], [], []);
     expect(cards).toHaveLength(1);
     expect(cards[0]!.id).toBe("tower_smooth_0");
     expect(cards[0]!.variations).toHaveLength(3);
   });
-  it("lists baked objects first, then uploads newest-first", () => {
-    const objects = [mkObj("b", 1000), mkObj("a", 3000), mkObj("c", 2000)];
-    const ids = galleryCards([BAKED], objects).map((c) => c.id);
-    expect(ids).toEqual(["tower_smooth_0", "a", "c", "b"]);
+  it("lists baked objects first, then workbench cards", () => {
+    const ids = galleryCards([BAKED], [solvedWb("wb", 1, 1)], []).map((c) => c.id);
+    expect(ids).toEqual(["tower_smooth_0", "wb"]);
   });
   it("orders multiple objects by their group key", () => {
     const lowrise = caseFromSidecar({
@@ -193,16 +180,21 @@ describe("galleryCards (grouping + order)", () => {
         "omni:rtwt:app_state:buildingConfig": "lowrise_smooth",
       },
     });
-    const ids = galleryCards([lowrise, BAKED], []).map((c) => c.id);
+    const ids = galleryCards([lowrise, BAKED], [], []).map((c) => c.id);
     expect(ids).toEqual(["lowrise_smooth_0", "tower_smooth_0"]);
   });
-  it("does not mutate the objects argument", () => {
-    const objects = [mkObj("b", 1000), mkObj("a", 3000)];
-    galleryCards([], objects);
-    expect(objects.map((o) => o.id)).toEqual(["b", "a"]);
+  it("gates out unsolved workbenches (no card, ever)", () => {
+    const unsolved: WorkbenchCardInput = {
+      id: "u",
+      name: "u",
+      savedAt: 1,
+      project: { version: 2, name: "u", objectIds: ["o1"], setupDone: true, results: [] },
+    };
+    const ids = galleryCards([], [unsolved], []).map((c) => c.id);
+    expect(ids).toEqual([]);
   });
-  it("is empty when there are no cases and no uploads", () => {
-    expect(galleryCards([], [])).toEqual([]);
+  it("is empty when there are no cases and no solved workbench", () => {
+    expect(galleryCards([], [], [])).toEqual([]);
   });
 });
 
@@ -266,5 +258,217 @@ describe("solvedVariations", () => {
       ]).map((v) => v.speed)
     ).toEqual([5, 10, 15]);
     expect(solvedVariations([])).toEqual([]);
+  });
+});
+
+// ---- workbench cards (.claude/GALLERY-REQUIREMENTS.md) ----
+// One card per archived workbench with ≥1 done result; its objects are the
+// thumbnail carousel (objectIds order, library-present only) and its done
+// results the hover-panel job rows.
+describe("workbench cards", () => {
+  const wbJob = (over: Partial<SolvedJob> = {}): SolvedJob => ({
+    objectId: "o1",
+    speed: 10,
+    thetaDeg: 90,
+    phiDeg: 0,
+    status: "done",
+    cd: 0.554,
+    resultKey: "key-a",
+    error: null,
+    at: 1,
+    ...over,
+  });
+  const wbProject = (over: Partial<WorkbenchProject> = {}): WorkbenchProject => ({
+    version: 2,
+    name: "wb",
+    objectIds: ["o1", "o2"],
+    setupDone: true,
+    results: [],
+    ...over,
+  });
+  const wb = (over: Partial<WorkbenchCardInput> = {}): WorkbenchCardInput => ({
+    id: "rec-1",
+    name: "My workbench",
+    savedAt: 1000,
+    project: wbProject(),
+    ...over,
+  });
+  const libObject = (id: string, name = id): UploadedObject => ({
+    id,
+    name,
+    ply: new ArrayBuffer(16),
+    createdAt: 1,
+  });
+
+  describe("jobRowsOf", () => {
+    it("keeps done + resultKey only (a failed solve and a never-converted done have no field to open)", () => {
+      const rows = jobRowsOf(
+        wbProject({
+          results: [
+            wbJob(),
+            wbJob({ status: "failed", resultKey: null, error: "FPE", at: 2 }),
+            wbJob({ resultKey: null, at: 3 }),
+          ],
+        }),
+        new Map()
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.resultKey).toBe("key-a");
+    });
+    it("orders by objectIds, then by at (oldest → newest within an object)", () => {
+      const rows = jobRowsOf(
+        wbProject({
+          results: [
+            wbJob({ objectId: "o2", at: 5, resultKey: "k-o2a" }),
+            wbJob({ objectId: "o1", at: 9, resultKey: "k-o1b" }),
+            wbJob({ objectId: "o1", at: 4, resultKey: "k-o1a" }),
+          ],
+        }),
+        new Map()
+      );
+      expect(rows.map((r) => r.resultKey)).toEqual([
+        "k-o1a",
+        "k-o1b",
+        "k-o2a",
+      ]);
+    });
+    it("names rows from the library and falls back to a truncated id for a deleted object", () => {
+      const rows = jobRowsOf(
+        wbProject({ results: [wbJob(), wbJob({ objectId: "o2", at: 2 })] }),
+        new Map([["o1", libObject("o1", "demo-1")]])
+      );
+      expect(rows.map((r) => r.objectName)).toEqual([
+        "demo-1",
+        "o2".slice(0, 8),
+      ]);
+    });
+    it("sorts a result whose object left objectIds after the listed ones", () => {
+      const rows = jobRowsOf(
+        wbProject({
+          objectIds: ["o1"],
+          results: [
+            wbJob({ objectId: "ogone", at: 1, resultKey: "k-gone" }),
+            wbJob({ resultKey: "k-kept" }),
+          ],
+        }),
+        new Map()
+      );
+      expect(rows.map((r) => r.objectId)).toEqual(["o1", "ogone"]);
+    });
+    it("carries the record's fluid (the row's tag source); absent stays absent", () => {
+      const rows = jobRowsOf(
+        wbProject({
+          results: [
+            wbJob({ resultKey: "k-w", fluid: FLUID_PRESETS.water, at: 2 }),
+            wbJob({ resultKey: "k-a", at: 1 }),
+          ],
+        }),
+        new Map()
+      );
+      // rows sort by `at` ascending within the object: the air row (at 1)
+      // first, the water row (at 2) second
+      expect(rows.map((r) => r.fluid)).toEqual([undefined, FLUID_PRESETS.water]);
+    });
+    it("carries the wind config + Cd the row's label shows", () => {
+      const [r] = jobRowsOf(
+        wbProject({
+          results: [wbJob({ speed: 15, thetaDeg: 45, phiDeg: 135, cd: null })],
+        }),
+        new Map()
+      );
+      expect(r).toMatchObject({
+        objectId: "o1",
+        speed: 15,
+        thetaDeg: 45,
+        phiDeg: 135,
+        cd: null,
+        resultKey: "key-a",
+      });
+    });
+  });
+
+  describe("cardForWorkbench", () => {
+    const lib = [libObject("o1", "demo-1"), libObject("o2", "demo-2")];
+    it("is null without a done result (the gate — objects alone earn no card)", () => {
+      expect(cardForWorkbench(wb(), lib)).toBeNull();
+      expect(
+        cardForWorkbench(
+          wb({ project: wbProject({ results: [wbJob({ status: "failed", resultKey: null, error: "x" })] }) }),
+          lib
+        )
+      ).toBeNull();
+    });
+    it("is a workbench card: record id + name, one Open action", () => {
+      const c = cardForWorkbench(
+        wb({ project: wbProject({ results: [wbJob()] }) }),
+        lib
+      );
+      expect(c).not.toBeNull();
+      expect(c!.id).toBe("rec-1");
+      expect(c!.title).toBe("My workbench");
+      expect(c!.kind).toBe("workbench");
+      expect(c!.actions).toEqual(["open"]);
+      expect(c!.thumb).toBeUndefined();
+      expect(c!.variations).toBeUndefined();
+    });
+    it("stats Objects = library-present, Solved = done count", () => {
+      const c = cardForWorkbench(
+        wb({
+          project: wbProject({
+            objectIds: ["o1", "o2", "o-gone"],
+            results: [wbJob(), wbJob({ objectId: "o2", at: 2 }), wbJob({ status: "failed", resultKey: null, error: "x", at: 3 })],
+          }),
+        }),
+        lib
+      );
+      expect(c!.stats).toContainEqual({ label: "Objects", value: "2" });
+      expect(c!.stats).toContainEqual({ label: "Solved", value: "2" });
+    });
+    it("carousel = the library-present objects in objectIds order (a deleted one is skipped)", () => {
+      const c = cardForWorkbench(
+        wb({ project: wbProject({ objectIds: ["o2", "o-gone", "o1"], results: [wbJob()] }) }),
+        lib
+      );
+      expect(c!.carousel!.map((o) => o.id)).toEqual(["o2", "o1"]);
+    });
+    it("lists its job rows on the card", () => {
+      const c = cardForWorkbench(
+        wb({ project: wbProject({ results: [wbJob()] }) }),
+        lib
+      );
+      expect(c!.jobRows).toHaveLength(1);
+      expect(c!.jobRows![0]!.objectName).toBe("demo-1");
+    });
+  });
+
+  describe("workbenchCards (gating + order)", () => {
+    const solvedAt = (id: string, at: number, savedAt: number): WorkbenchCardInput =>
+      wb({ id, savedAt, project: wbProject({ results: [wbJob({ at })] }) });
+    it("drops workbenches without a done result", () => {
+      const cards = workbenchCards(
+        [solvedAt("a", 1, 1), wb({ id: "unsolved" })],
+        []
+      );
+      expect(cards.map((c) => c.id)).toEqual(["a"]);
+    });
+    it("orders most-recently-solved first (newest done at, descending)", () => {
+      const cards = workbenchCards(
+        [solvedAt("old", 10, 900), solvedAt("new", 90, 100)],
+        []
+      );
+      expect(cards.map((c) => c.id)).toEqual(["new", "old"]);
+    });
+    it("ties on the newest done by savedAt, descending", () => {
+      const cards = workbenchCards(
+        [solvedAt("a", 5, 10), solvedAt("b", 5, 20)],
+        []
+      );
+      expect(cards.map((c) => c.id)).toEqual(["b", "a"]);
+    });
+    it("does not mutate its inputs", () => {
+      const wbs = [solvedAt("a", 1, 1), solvedAt("b", 2, 2)];
+      workbenchCards(wbs, []);
+      expect(wbs.map((w) => w.id)).toEqual(["a", "b"]);
+    });
   });
 });

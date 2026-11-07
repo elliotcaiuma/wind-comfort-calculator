@@ -26,7 +26,7 @@ import {
   flowDirection,
   foamToThree,
   threeToFoam,
-  upwindReach,
+  windArrowSpec,
   type BBox,
   type Vec3,
 } from "../viewer/geometry";
@@ -230,11 +230,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     const placed = placedBox(st);
     const c = bboxCenter(placed);
     const d = flowDirection(st.conditions.windAzimuth, st.conditions.windElevation);
-    const maxDim = scaledMaxDim(st);
-    const reach = upwindReach(placed, c, d);
-    const gap = 0.5 * maxDim;
-    const len = reach + 0.6 * maxDim;
-    const { base, dir } = arrowSpec(d, c, reach + gap + len);
+    // the shared object-scaled placement (geometry.ts windArrowSpec — the same
+    // rule the Viewer's wind indicator uses): head stops 0.5·maxDim upwind of
+    // the upwind face, length grows with the object.
+    const { upstream, length: len } = windArrowSpec(placed, c, d);
+    const { base, dir } = arrowSpec(d, c, upstream);
     windArrow = new THREE.ArrowHelper(
       new THREE.Vector3(...foamToThree(dir)).normalize(),
       new THREE.Vector3(...foamToThree(base)),

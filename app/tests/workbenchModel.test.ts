@@ -25,7 +25,7 @@ import {
   type SolvedJob,
   type WorkbenchProject,
 } from "../src/data/workbenchModel";
-import { defaultBakeConfig } from "../src/data/bakeConfig";
+import { FLUID_PRESETS, defaultBakeConfig } from "../src/data/bakeConfig";
 
 const p = (): WorkbenchProject => newWorkbench();
 
@@ -305,6 +305,34 @@ describe("results (finished solve jobs — saved into the workbench; SOLVING-REQ
     expect(w.results).toHaveLength(1);
   });
 
+  it("the combo identity includes the fluid — a different ρ/μ is a different combo (same wind)", () => {
+    const air = rec();
+    const water = rec({ fluid: FLUID_PRESETS.water, resultKey: "w1", at: 2000 });
+    expect(comboKey(air)).not.toBe(comboKey(water));
+    // an explicit-air record keys the same as a legacy record with no fluid field
+    expect(comboKey(air)).toBe(comboKey(rec({ fluid: FLUID_PRESETS.air })));
+    // a water solve APPENDS beside the stored air record (no supersede)…
+    const w = addResults(addResults(p(), [air]), [water]);
+    expect(w.results).toHaveLength(2);
+    // …and a fresh air re-solve still supersedes the stored air record in place
+    const w2 = addResults(w, [rec({ cd: 3.1, at: 3000 })]);
+    expect(w2.results).toHaveLength(2);
+    expect(w2.results[0]!).toEqual(rec({ cd: 3.1, at: 3000 }));
+  });
+
+  it("a record's fluid round-trips the .wcc body; a malformed one drops to absent (lenient)", () => {
+    const w = addResults(addObjects(p(), ["o1"]), [rec({ fluid: FLUID_PRESETS.water })]);
+    expect(projectFromJSON(projectToJSON(w))?.results[0]?.fluid).toEqual(FLUID_PRESETS.water);
+    const body = JSON.parse(projectToJSON(w)) as { results: Record<string, unknown>[] };
+    body.results[0]!.fluid = { density: "x", viscosity: 1 };
+    expect(projectFromJSON(JSON.stringify(body))?.results[0]?.fluid).toBeUndefined();
+  });
+
+  it("a record WITHOUT a fluid serializes without the field (old records stay byte-stable)", () => {
+    const w = addResults(addObjects(p(), ["o1"]), [rec()]);
+    expect(projectToJSON(w)).not.toContain('"fluid"');
+  });
+
   it("round-trips a record WITH its convergence series (the post-run plot data — §3.9a)", () => {
     const series = [
       { iter: 1, residuals: { U: 0.42, p: 0.1, k: 0.3, omega: 1.2 } },
@@ -355,10 +383,13 @@ describe("results (finished solve jobs — saved into the workbench; SOLVING-REQ
     expect(w.results).toHaveLength(6);
   });
 
-  it("comboKey is the single supersede identity — objectId|speed|θ|φ, and a JobSpec keys the same way", () => {
-    // the format: objectId + the three swept quantities (mesh/domain/iterations
-    // are NOT in it — SOLVING-REQUIREMENTS §4.15)
-    expect(comboKey({ objectId: "o1", speed: 12, thetaDeg: 90, phiDeg: 0 })).toBe("o1|12|90|0");
+  it("comboKey is the single supersede identity — objectId|speed|θ|φ|ρ|μ, and a JobSpec keys the same way", () => {
+    // the format: objectId + the three swept quantities + the fluid phase
+    // (density, viscosity) (mesh/domain/iterations are NOT in it —
+    // SOLVING-REQUIREMENTS §4.15; the fluid identity was added 2026-11-07)
+    expect(comboKey({ objectId: "o1", speed: 12, thetaDeg: 90, phiDeg: 0 })).toBe(
+      "o1|12|90|0|1.225|0.000018" // no fluid → the standard-air key
+    );
     // any one of the four fields changing gives a different key — the same
     // values a JobSpec carries, so the scene's live rows and the stored
     // records share one key (addResults supersedes by it)
