@@ -99,7 +99,7 @@ stage 3) is a thin view over the pure state below. See
 | `pointSample.ts` | user point (Cartesian or r,θ,φ) → FOAM → sample U/p | P |
 | `slice.ts` | `SliceGrid` model + `sliceNodeCoord` | P |
 | `forceArrows.ts` | `spec`/`length` pure / three.js arrow builder | P / S |
-| `vectors.ts` | `quiverSamples` pure / three.js quiver | P / S |
+| `vectors.ts` | `quiverSamples` pure (field-only solid test — no `solid` bbox, `minSpeed` alone keeps hole flow) / three.js quiver | P / S |
 | `legend.ts` | `scaleForMode` pure / DOM colorbar | P / S |
 | `streamlines.ts` | streamline `LineSegments`, per-vertex color baked to bg | S |
 | `slicePlane.ts` | slice mesh, speed or Cp LUT, bbox-transparent | S |

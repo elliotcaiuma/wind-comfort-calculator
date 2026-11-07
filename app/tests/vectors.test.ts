@@ -48,11 +48,13 @@ describe("quiverSamples", () => {
     expect(out.map((s) => s.pos[0]!)).toEqual([0, 2]);
   });
 
-  it("drops building-interior voxels (strictly inside the bbox)", () => {
-    const f = field([4, 1, 1], () => [5, 0, 0]);
-    const solid: BBox = { min: [0.5, -0.5, -0.5], max: [2.5, 0.5, 0.5] };
-    const out = quiverSamples(f, { step: 1, solid });
-    expect(out.map((s) => s.pos[0]!)).toEqual([0, 3]);
+  it("keeps hole flow — the field (not a bbox) decides what is solid", () => {
+    // A voxel at the building's own location carrying |U| ≥ minSpeed is a HOLE
+    // and stays; a dead voxel (0) is the solid and drops. There is no geometric
+    // bbox drop (removed 2026-11-07 — it erased hole + free-space flow).
+    const f = field([4, 1, 1], (i) => (i === 2 ? [0, 0, 0] : [5, 0, 0]));
+    const out = quiverSamples(f, { step: 1 });
+    expect(out.map((s) => s.pos[0]!)).toEqual([0, 1, 3]); // only the dead x=2 drops
   });
 
   it("restricts to the single snapped voxel layer at planeIndex along planeAxis", () => {
@@ -126,13 +128,13 @@ describe("planeQuiverSamples: the custom-plane quiver", () => {
     expect(planeQuiverSamples(f, plane, { step: 1 })).toEqual([]);
   });
 
-  it("drops building-interior seeds", () => {
-    const f = field([3, 3, 3], () => [5, 0, 0]);
+  it("keeps a flowing seed inside the building (a hole); drops only dead seeds", () => {
+    // the central seed (x,y=1) reads 0 (solid), the rest read flow (5) — only the
+    // dead one drops. There is no geometric bbox drop to erase a hole's flow.
+    const f = field([3, 3, 3], (i, j) => (i === 1 && j === 1 ? [0, 0, 0] : [5, 0, 0]));
     const plane = { normal: [0, 0, 1] as [number, number, number], point: [0, 0, 1] as [number, number, number] };
-    // solid covers the central column (x,y in (0.5,1.5), z all) → drops x,y=1
-    const solid: BBox = { min: [0.5, 0.5, -1], max: [1.5, 1.5, 3] };
-    const out = planeQuiverSamples(f, plane, { step: 1, region, solid });
-    expect(out.length).toBe(8); // 9 minus the single interior seed at (1,1,1)
+    const out = planeQuiverSamples(f, plane, { step: 1, region });
+    expect(out.length).toBe(8); // 9 minus the dead centre seed at (1,1,1)
     for (const s of out) expect(s.pos).not.toEqual([1, 1, 1]);
   });
 

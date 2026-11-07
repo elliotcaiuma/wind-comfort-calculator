@@ -423,12 +423,10 @@ async function main(): Promise<void> {
         // self-defined plane: sample ON it via trilinear interpolation (no voxel
         // layer exists to read — planeQuiverSamples seeds a grid on the plane).
         ? planeQuiverSamples(v.vel, v.plane!, {
-            solid: v.bbox,
             step: quiverStep(v.f.density),
             region: v.region,
           })
         : quiverSamples(v.vel, {
-            solid: v.bbox,
             step: quiverStep(v.f.density),
             // bound to the ROI (full domain by default — where the streamlines
             // reach); on a plane, pin the held axis to the snapped layer.

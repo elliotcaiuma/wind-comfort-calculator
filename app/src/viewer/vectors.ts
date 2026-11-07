@@ -16,7 +16,6 @@ import {
   inRegion,
   planeSeedGrid,
   sampleField,
-  strictlyInside,
   type BBox,
   type UniformField,
   type Vec3,
@@ -35,10 +34,13 @@ export interface QuiverSample {
 export interface QuiverOpts {
   /** keep every `step`-th voxel along each axis (default 6) */
   step?: number;
-  /** drop vectors with |U| below this (m/s; default 0.15) */
+  /** drop vectors with |U| below this (m/s; default 0.15). This is the ONLY
+   *  solid test: a voxel inside the building reads 0 in the field (sample_grid
+   *  zeroes a voxel with no CFD cell), so it drops below minSpeed, while a
+   *  voxel carrying flow through a HOLE reads |U| ≥ minSpeed and is kept. The
+   *  old geometric `solid` bbox drop is gone (2026-11-07) — it erased hole +
+   *  free-space flow the field already distinguishes. */
   minSpeed?: number;
-  /** building bbox (FOAM): voxels strictly inside are dropped */
-  solid?: BBox;
   /** region of interest (FOAM): keep only voxels whose centre is inside it
    *  (inclusive). Bounds both the 3D volume and the in-plane extent to the ROI
    *  (the full domain by default — flowPlane.roiBox) so the quiver covers the
@@ -52,12 +54,13 @@ export interface QuiverOpts {
 }
 
 /** Subsample the velocity grid into quiver samples: a regular `step`-spaced
- *  subgrid, dropping building-interior and near-stagnant points. Reads the
- *  flat x-fastest layout directly (no trilinear — voxels are at exact centers). */
+ *  subgrid, dropping near-stagnant (dead) and off-region/off-plane points. Reads
+ *  the flat x-fastest layout directly (no trilinear — voxels are at exact
+ *  centers), so the solid interior reads exactly 0 and the minSpeed check is the
+ *  whole solid test (see QuiverOpts.minSpeed). */
 export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSample[] {
   const step = Math.max(1, Math.trunc(opts.step ?? 6));
   const minSpeed = opts.minSpeed ?? 0.15;
-  const solid = opts.solid;
   const region = opts.region;
   const planeAxis = opts.planeAxis;
   const planeIndex = opts.planeIndex;
@@ -127,7 +130,6 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
             z < region.min[2]! || z > region.max[2]!)
         )
           continue;
-        if (solid && strictlyInside([x, y, z], solid)) continue;
         const base = (k * ny + j) * nx + i;
         const ux = f.values[base * 3]!;
         const uy = f.values[base * 3 + 1]!;
@@ -146,10 +148,10 @@ export function quiverSamples(f: UniformField, opts: QuiverOpts = {}): QuiverSam
 export interface PlaneQuiverOpts {
   /** target seed spacing = `step` · min-voxel-spacing (default 6) */
   step?: number;
-  /** drop vectors with |U| below this (m/s; default 0.15) */
+  /** drop vectors with |U| below this (m/s; default 0.15). Same field-decides
+   *  semantics as QuiverOpts.minSpeed: a dead seed (solid) drops, a flowing one
+   *  (a hole) is kept — no geometric bbox drop. */
   minSpeed?: number;
-  /** building bbox (FOAM): voxels strictly inside are dropped */
-  solid?: BBox;
   /** region of interest (FOAM): bounds the in-plane footprint (via planeSeedGrid)
    *  AND filters each seed to stay inside it. Required — the custom-plane quiver
    *  has no voxel layer to read, so it must seed on the plane within this box. */
@@ -160,8 +162,8 @@ export interface PlaneQuiverOpts {
  *  `quiverSamples`. Instead of reading voxel centres, it seeds a constant-spacing
  *  grid on the plane (`planeSeedGrid` at `step`·voxel-spacing, so density matches
  *  the axis-aligned quiver), trilinearly samples the field at each seed, and drops
- *  solid-interior / near-stagnant / off-region points. Requires `region` (there is
- *  no voxel layer to fall back on); returns [] without it. */
+ *  near-stagnant / off-region points. Requires `region` (there is no voxel layer
+ *  to fall back on); returns [] without it. */
 export function planeQuiverSamples(
   f: UniformField,
   plane: Plane,
@@ -169,7 +171,6 @@ export function planeQuiverSamples(
 ): QuiverSample[] {
   const step = Math.max(1, Math.trunc(opts.step ?? 6));
   const minSpeed = opts.minSpeed ?? 0.15;
-  const solid = opts.solid;
   const region = opts.region;
   if (!region) return [];
   const vs = Math.min(f.spacing[0]!, f.spacing[1]!, f.spacing[2]!);
@@ -179,7 +180,6 @@ export function planeQuiverSamples(
   const out: QuiverSample[] = [];
   for (const s of seeds) {
     if (!inRegion(s, region)) continue;
-    if (solid && strictlyInside(s, solid)) continue;
     const val = sampleField(f, s);
     if (!val) continue;
     const ux = val[0]!, uy = val[1]!, uz = val[2]!;
