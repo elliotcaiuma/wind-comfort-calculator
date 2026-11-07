@@ -14,9 +14,13 @@ details + the `ui/preview.ts` 3D preview + the SOLVING run engine, job rows and
 header run chip); the always-on typeable number box is
 **`ui/editableValue.ts`** and the labelled row + segmented group are
 **`ui/row.ts`**. The Viewer's object-mode
-top-bar block (object name + the Simulate button in object mode, the **Speed / φ / θ**
-solved-mode pickers in solved mode) is assembled in **`main.ts`**
-(`setObjectModeBlock`) around the shared **`ui/solvedPickers.ts`** picker trio.
+top-bar block (object name + the Simulate button in object mode, the **Object**
+`<select>` + **Speed / φ / θ** solved-mode pickers in solved mode) is assembled
+in **`main.ts`** (`setObjectModeBlock`) around the shared
+**`ui/solvedPickers.ts`** picker trio — the Object select switches between the
+workbench's objects' solved fields (each object's newest done result via
+`latestDoneKey`), so a portable multi-object `.wcc`'s results are browsable from
+the Viewer.
 Every one of these composes the primitives below.
 
 ## 1. Layout
@@ -38,7 +42,9 @@ card-based view router (`overview` / `object` / `conditions` / `solve`) — see
 │  │                 speed / φ / θ; shown ONLY in the Viewer's case mode)
 │  └─ #object-mode  (the object-mode block — built in main.ts. Two variants:
 │                    "Viewing: <name>" + Simulate in object mode, or "Solved:
-│                    <name>" + Re-solve after a live solve; shown in the Viewer's
+│                    <name>" + the Object <select> (switch between the
+│                    workbench's solved objects) + the Speed / φ / θ pickers +
+│                    Re-solve after a live solve; shown in the Viewer's
 │                    object OR solved mode)
 ├─ #pages  (only the .active .page is shown)
 │  ├─ #page-gallery    (the gallery card grid — baked + uploaded)

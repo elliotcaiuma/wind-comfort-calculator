@@ -9,6 +9,7 @@
 // visitor's (view/rename/delete). The thin DOM that renders these cards
 // (ui/gallery.ts, P3.6) is fact-checked on :5174. See .claude/archive/PHASE-3.md §1/§5.
 import { elFromThetaDeg, floatSuffix, type CaseEntry } from "../data/cases";
+import { formatBytes } from "../data/format";
 import type { SolvedJob } from "../data/workbenchModel";
 import type { UploadedObject } from "../data/objectModel";
 
@@ -224,14 +225,3 @@ function isoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/** A byte count as a human size: "512 B", "4 KB", "1.4 MB". */
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const kb = n / 1024;
-  if (kb < 1024) return `${round1(kb)} KB`;
-  return `${round1(kb / 1024)} MB`;
-}
-
-function round1(x: number): string {
-  return String(Math.round(x * 10) / 10);
-}

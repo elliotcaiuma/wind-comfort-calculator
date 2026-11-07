@@ -20,6 +20,36 @@ export interface SolvedPickersCallbacks {
   onPick: (key: string) => void;
 }
 
+/** Append a labelled `<select>` (label then select) to `host` and return the
+ *  bare select — the shared shape of the solved-mode pickers AND the Viewer's
+ *  solved-mode object dropdown, so the two can't drift (UI-GUIDE §7's one
+ *  shared `<select>` skin). */
+export function makeLabelledSelect(host: HTMLElement, label: string): HTMLSelectElement {
+  const lab = document.createElement("label");
+  lab.textContent = label;
+  const s = document.createElement("select");
+  host.append(lab, s);
+  return s;
+}
+
+/** Replace `s`'s options with `entries` (value, label, optional title) and
+ *  select `current` — the shared option-fill both picker groups use. */
+export function fillSelect(
+  s: HTMLSelectElement,
+  entries: [string, string, string?][],
+  current: string
+): void {
+  s.replaceChildren();
+  for (const [value, label, title] of entries) {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = label;
+    if (title !== undefined) o.title = title;
+    s.appendChild(o);
+  }
+  s.value = current;
+}
+
 /** Fill `host` with the Speed/φ/θ cascade over `variations`. No variations →
  *  host is emptied and left empty (a solved object with no loadable result).
  *  `currentKey` seeds the pickers so they reflect the field on screen. */
@@ -32,37 +62,15 @@ export function makeSolvedPickers(
   host.replaceChildren();
   if (variations.length === 0) return;
 
-  const mk = (label: string): HTMLSelectElement => {
-    const lab = document.createElement("label");
-    lab.textContent = label;
-    const s = document.createElement("select");
-    host.append(lab, s);
-    return s;
-  };
-  const speedSel = mk("Speed");
-  const phiSel = mk("φ");
-  const thetaSel = mk("θ");
+  const speedSel = makeLabelledSelect(host, "Speed");
+  const phiSel = makeLabelledSelect(host, "φ");
+  const thetaSel = makeLabelledSelect(host, "θ");
 
   // seed from the field currently on screen (fall back to the cascade's firsts)
   const cur = variations.find((v) => v.key === currentKey) ?? null;
   let speed = cur?.speed ?? 0;
   let az = cur?.az ?? 0;
   let el = cur?.el ?? 0;
-
-  const fillSelect = (
-    s: HTMLSelectElement,
-    entries: [string, string][],
-    current: string
-  ): void => {
-    s.replaceChildren();
-    for (const [value, label] of entries) {
-      const o = document.createElement("option");
-      o.value = value;
-      o.textContent = label;
-      s.appendChild(o);
-    }
-    s.value = current;
-  };
 
   function populate(): void {
     const speeds = speedsOf(variations);

@@ -91,11 +91,15 @@ import {
   isDefaultProject,
   markSetupDone,
   newWorkbench,
-  projectFromJSON,
   projectToJSON,
+  projectToFile,
+  parseFileBody,
+  latestDoneKey,
   removeObject,
   renameWorkbench,
   sanitizeProject,
+  type EmbeddedField,
+  type EmbeddedObject,
 } from "../data/workbenchModel";
 import {
   projectOfRecord,
@@ -114,9 +118,19 @@ import {
   type SweepKey,
   type SyncKey,
 } from "../data/batchConfig";
-import { plyBytesToBase64 } from "../data/plyBase64";
+import { plyBytesToBase64, base64ToBytes } from "../data/plyBase64";
+import { formatBytes } from "../data/format";
 import type * as THREE from "three";
 import type { SolveEvent } from "../solve/contract";
+import {
+  clearEmbeddedFields,
+  forgetWorkbenchFields,
+  getEmbeddedField,
+  rememberWorkbenchFields,
+  restoreWorkbenchFields,
+  setEmbeddedField,
+  type EmbeddedFieldEntry,
+} from "../solve/embeddedFields";
 import { classifySolveFailure } from "../solve/failure";
 import {
   initialSolveState,
@@ -165,6 +179,13 @@ import { type BBox } from "../viewer/geometry";
 import { renderObjectThumb } from "../viewer/thumb";
 import { makePreview, type PreviewConditions } from "./preview";
 
+/** In-memory cache of embedded field bytes, keyed by the 16-hex result key.
+ *  The key IS the field's content identity (it hashes the full solve config),
+ *  so a cached entry is always the right field — re-saving the same workbench
+ *  reuses it instead of re-fetching ~10 MB of npz per result. Persists across
+ *  workbench switches (harmless: a different workbench has different keys). */
+const FIELD_EMBED_CACHE = new Map<string, EmbeddedField>();
+
 /** The File System Access API pickers are Chromium-only and not in the TS
  *  lib.dom — declare the two used here (createWritable IS in lib.dom; the
  *  permission methods are declared separately below). */
@@ -200,6 +221,16 @@ export interface WorkbenchCallbacks {
   onViewResult?: (objectId: string, key: string) => void;
 }
 
+/** One solved object the Viewer can switch to: its id + display name + the
+ *  NEWEST done result key to load — the solved-mode top-bar's object dropdown
+ *  (the key is "" only for the keyless fallback main.ts appends for the viewed
+ *  object when the active workbench changed underneath). */
+export interface SolvedObjectRef {
+  id: string;
+  name: string;
+  key: string;
+}
+
 export interface WorkbenchHandle {
   refresh: () => Promise<void>;
   /** The Viewer's object-mode Simulate: land on the object in the Object detail. */
@@ -210,6 +241,11 @@ export interface WorkbenchHandle {
    *  the records survive the View swap because they live in the project, not
    *  in the solve queue. */
   results: (objectId: string) => SolvedJob[];
+  /** The active workbench's objects that have a solved result, with each one's
+   *  NEWEST done result key — the Viewer's solved-mode object dropdown
+   *  (switch object → its solved field). Project order; objects with no done
+   *  result are omitted; empty while no workbench is open. */
+  solvedObjects: () => SolvedObjectRef[];
 }
 
 /** The four views the page routes between. `overview` is the card home; the
@@ -334,6 +370,17 @@ export function makeWorkbench(
   function resetSolveRun(): void {
     for (const w of terminalWaiters.values()) w(); // unstick the batch loop
     terminalWaiters.clear();
+    // Embedded fields (~10 MB each) belong to the workbench that opened their
+    // file — a switch to another workbench must not serve them to it. (A file
+    // open re-registers its own fields AFTER this, and a file workbench's
+    // archive Load restores them from the session registry, so the clear is
+    // safe in both paths.)
+    clearEmbeddedFields();
+    // The save-time field cache holds base64 bytes (~15 MB per field) gathered
+    // for THIS workbench's results — a switch abandons them, and holding them
+    // across a long session of switches would leak (a shared key's bytes are
+    // simply re-fetched if the other workbench needs them on its save).
+    FIELD_EMBED_CACHE.clear();
     queue = initialQueue();
     solveSelId = null;
     plotJobId = null;
@@ -1955,10 +2002,9 @@ export function makeWorkbench(
       if (st?.phase === "done" && st.key) liveKey = st.key;
     }
     if (liveKey) return liveKey;
-    const rec = a.project.results
-      .filter((r) => r.objectId === id && r.status === "done" && r.resultKey)
-      .sort((x, y) => y.at - x.at)[0];
-    return rec?.resultKey ?? null;
+    // one seam for "newest done result key" — the solved-mode object switcher
+    // (latestDoneKey) and this must not drift.
+    return latestDoneKey(a.project.results.filter((r) => r.objectId === id));
   }
 
   /** A stored record as a plot-ready state (SOLVING-REQUIREMENTS §3.9a):
@@ -1992,8 +2038,9 @@ export function makeWorkbench(
    *  draws its convergence (SOLVING-REQUIREMENTS §3.9a) — the clicked row's
    *  combo, else the object's newest finished one. Null → the canvas shows
    *  "no data yet". A click on a stored row whose combo never iterated (no
-   *  series) honestly goes "no data yet" rather than falling back to another
-   *  job's plot. */
+   *  series) shows the phase-specific empty label ("no convergence data
+   *  recorded for this result" / "(job failed)") rather than falling back to
+   *  another job's plot. */
   function plotJobState(): SolveUiState | null {
     const sel = solveSelectedId();
     if (plotJobId) {
@@ -2022,16 +2069,19 @@ export function makeWorkbench(
       plotRecord = null; // the plot shows live data
       return queue.results.get(plotJobId) ?? null;
     }
-    // no live job for this object — a stored record with a persisted series
-    // (SOLVING §3.9a): the clicked row's combo first, else the newest one
+    // no live job for this object — a stored record (SOLVING §3.9a): the
+    // clicked row's combo first (an explicit click gets even a no-series
+    // record — its plot honestly shows the phase-specific "no convergence
+    // data recorded for this result" rather than the generic "no data yet"),
+    // else the newest one WITH a persisted series (the no-click fallback never
+    // shows an empty plot over a no-data record).
     const a = active;
     if (a && sel) {
-      const withSeries = a.project.results.filter(
-        (r) => r.objectId === sel && (r.series?.length ?? 0) > 0
-      );
       const rec = plotCombo
-        ? withSeries.find((r) => comboKey(r) === plotCombo)
-        : withSeries.sort((x, y) => y.at - x.at)[0];
+        ? a.project.results.find((r) => r.objectId === sel && comboKey(r) === plotCombo)
+        : a.project.results
+            .filter((r) => r.objectId === sel && (r.series?.length ?? 0) > 0)
+            .sort((x, y) => y.at - x.at)[0];
       if (rec) {
         plotRecord = rec;
         return stateFromRecord(rec);
@@ -2592,6 +2642,7 @@ export function makeWorkbench(
               if (!window.confirm(`Delete workbench "${r.name || "(untitled)"}" from the archive? Its objects stay in the library.`))
                 return;
               await workbenchStore.remove(r.id);
+              forgetWorkbenchFields(r.id); // its remembered fields are gone with it
               if (active?.record?.id === r.id) active.record = null;
               archiveOpen = false;
               render();
@@ -2608,7 +2659,13 @@ export function makeWorkbench(
   }
 
   async function loadFlow(r: WorkbenchRecord): Promise<void> {
-    if (active?.record?.id !== r.id) resetSolveRun(); // a run belongs to the workbench it started in
+    if (active?.record?.id !== r.id) {
+      resetSolveRun(); // a run belongs to the workbench it started in
+      // A file workbench's embedded fields live only in the session registry
+      // (the slim IDB copy has no bytes) — re-serve them after the switch
+      // cleared the active map, so its done rows' View keeps working.
+      if (r.source === "file") restoreWorkbenchFields(r.id);
+    }
     adopt(projectOfRecord(r) ?? newWorkbench(), recordOf(r));
     await persist();
     render();
@@ -2666,33 +2723,170 @@ export function makeWorkbench(
   }
 
   async function adoptOpen(text: string, handle?: FileSystemFileHandle): Promise<void> {
-    const p = projectFromJSON(text);
-    if (!p) {
+    const parsed = parseFileBody(text);
+    if (!parsed) {
       setStatus("not a workbench file (.wcc)");
       return;
     }
-    const json = projectToJSON(sanitizeProject(p, ids()));
+    const { project, objects: embObjects, fields: embFields } = parsed;
+    // Decode EVERY embedded object payload BEFORE any write — an atob throw
+    // must fail the OPEN with an honest status, not adopt a half-imported
+    // project. The IDB writes run OUTSIDE this guard: an archive failure is an
+    // archive problem, not a corrupt file, and must not be misreported as one.
+    let decoded: { id: string; name: string; ply: ArrayBuffer; config?: BakeConfig }[];
+    try {
+      decoded = Object.entries(embObjects).map(([id, emb]) => ({
+        id,
+        name: emb.name,
+        ply: base64ToBytes(emb.ply).buffer as ArrayBuffer, // fresh buffer — the decode owns its bytes
+        config: emb.config,
+      }));
+    } catch {
+      setStatus("workbench file is corrupt — an embedded object failed to decode; not opened");
+      return;
+    }
+    // Import the file's embedded objects into the LOCAL library id-preservingly
+    // — a fresh machine has none of them, so without this the project's
+    // objectIds (and their results) would be sanitised away. A local object
+    // with the same id wins (the user's own PLY/name is authoritative); only
+    // MISSING objects are imported. Each imported object also SEEDS the
+    // sender's placement config (only when the receiver has none yet — local
+    // wins), so View places the mesh the way the embedded fields were solved.
+    let imported = 0;
+    try {
+      for (const d of decoded) {
+        if (!(await objectStore.get(d.id))) {
+          await objectStore.add({ id: d.id, name: d.name, ply: d.ply, createdAt: Date.now() });
+          if (d.config && !(await bakeConfigStore.get(d.id))) await bakeConfigStore.save(d.config);
+          imported++;
+        }
+      }
+    } catch {
+      setStatus("could not import the file's objects into the archive; not opened");
+      return;
+    }
+    if (imported > 0) objects = await objectStore.list(); // ids() + sanitize now see them
+    const json = projectToJSON(sanitizeProject(project, ids()));
     const dup = (await workbenchStore.list()).find(
       (r) => r.source === "file" && r.projectJSON === json
     );
     const id = dup?.id ?? crypto.randomUUID();
-    if (active?.record?.id !== id) resetSolveRun(); // opening a file switches workbenches
-    adopt(p, {
+    if (active?.record?.id !== id) resetSolveRun(); // opening a file switches workbench
+    // Register the file's embedded fields in the runtime map so View works on a
+    // machine whose server cache never staged them. AFTER resetSolveRun — it
+    // clears the prior workbench's fields, and this file's must survive.
+    // Decode-all-then-write, same as the objects: a corrupt payload fails the
+    // open with an honest status.
+    const registered: Array<[string, EmbeddedFieldEntry]> = [];
+    try {
+      for (const [key, f] of Object.entries(embFields)) {
+        const entry = { sidecar: f.sidecar, npz: base64ToBytes(f.npz) };
+        registered.push([key, entry]);
+      }
+    } catch {
+      setStatus("workbench file is corrupt — an embedded field failed to decode; not opened");
+      return;
+    }
+    for (const [key, entry] of registered) setEmbeddedField(key, entry);
+    // The slim IDB copy carries no bytes, so a later archive Load of this
+    // workbench must re-serve them from the session registry after the switch
+    // that cleared the active map.
+    rememberWorkbenchFields(id, registered);
+    adopt(project, {
       id,
       source: "file",
       fileHandle: handle ?? dup?.fileHandle,
       // the file just read IS the current content — the workbench starts "saved"
       fileSnapshot: json,
     });
-    await persist();
+    // A failed archive write must not strand the UI on the previous workbench:
+    // the project IS adopted in memory, the next edit's persist retries, and the
+    // status line says the record didn't land rather than staying silent.
+    let persistWarn = "";
+    try {
+      await persist();
+    } catch (e) {
+      persistWarn = ` — could not save to the archive (${(e as Error).name})`;
+    }
     render();
-    setStatus(`opened "${p.name || "(untitled)"}" from file`);
+    setStatus(
+      `opened "${project.name || "(untitled)"}" from file` +
+        (imported > 0 ? ` — imported ${imported} object(s)` : "") +
+        persistWarn
+    );
   }
 
   function fallbackName(): string {
     const d = new Date();
     const pad = (n: number): string => String(n).padStart(2, "0");
     return `Workbench-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  /** Gather the payloads to embed in the portable `.wcc`: each object's PLY +
+   *  its OWN placement config (from the object library / bakeConfigStore — the
+   *  receiver's View must place the mesh the way the fields were solved) +
+   *  each result's solved field. Field bytes are tried in source order: the
+   *  FILE's own bytes (the embedded-fields map, when this workbench was opened
+   *  from a portable file) → `FIELD_EMBED_CACHE` → the local server cache
+   *  (fetched once and cached). The first source matters on a receiving
+   *  machine with no local cache: without it a re-save would drop the fields
+   *  the file itself carries. A field in NO source is reported in `missing` —
+   *  the save proceeds without it and the status line says so, rather than
+   *  silently dropping the result. */
+  async function gatherEmbedded(project: WorkbenchProject): Promise<{
+    objects: Record<string, EmbeddedObject>;
+    fields: Record<string, EmbeddedField>;
+    missing: string[];
+  }> {
+    const objects: Record<string, EmbeddedObject> = {};
+    for (const id of project.objectIds) {
+      const obj = await objectStore.get(id);
+      if (!obj) continue;
+      const emb: EmbeddedObject = { name: obj.name, ply: plyBytesToBase64(obj.ply) };
+      const cfg = await bakeConfigStore.get(id);
+      if (cfg) emb.config = cfg;
+      objects[id] = emb;
+    }
+    const fields: Record<string, EmbeddedField> = {};
+    const missing: string[] = [];
+    const keys = [
+      ...new Set(project.results.map((r) => r.resultKey).filter((k): k is string => k !== null)),
+    ];
+    for (const key of keys) {
+      // The file's own bytes are authoritative when present — a re-save on a
+      // machine that OPENED this workbench from a file (no local cache) must
+      // round-trip the fields, not drop them. (The map's npz buffers are
+      // decode-fresh — base64ToBytes owns the whole buffer.)
+      const embedded = getEmbeddedField(key);
+      if (embedded) {
+        fields[key] = { npz: plyBytesToBase64(embedded.npz.buffer as ArrayBuffer), sidecar: embedded.sidecar };
+        continue;
+      }
+      const cached = FIELD_EMBED_CACHE.get(key);
+      if (cached) {
+        fields[key] = cached;
+        continue;
+      }
+      try {
+        const [npzRes, sidecarRes] = await Promise.all([
+          fetch(`cache/${key}.npz`),
+          fetch(`cache/${key}.json`),
+        ]);
+        if (npzRes.ok && sidecarRes.ok) {
+          const entry: EmbeddedField = {
+            npz: plyBytesToBase64(await npzRes.arrayBuffer()),
+            sidecar: await sidecarRes.text(),
+          };
+          fields[key] = entry;
+          FIELD_EMBED_CACHE.set(key, entry);
+        } else {
+          missing.push(key);
+        }
+      } catch {
+        missing.push(key);
+      }
+    }
+    return { objects, fields, missing };
   }
 
   async function saveFlow(): Promise<void> {
@@ -2704,12 +2898,23 @@ export function makeWorkbench(
     // the header, the archive and the file all agree.
     const name = cleanName(a.project.name) ?? fallbackName();
     if (name !== a.project.name) a.project = renameWorkbench(a.project, name);
-    const body = projectToJSON(a.project);
-    const blob = () => new Blob([body], { type: "application/json" });
+    // The FILE body embeds the objects' PLY + the solved fields so another user
+    // who opens it sees the same workbench (their machine has neither the
+    // IndexedDB objects nor the server cache). The bytes live ONLY in the file —
+    // `fileSnapshot` (the saved-state) stays the SLIM project body, so the
+    // header's "saved" comparison and the IDB working copy never carry them.
+    const { objects: embObjects, fields: embFields, missing } = await gatherEmbedded(a.project);
+    // `slim` is the saved-state snapshot + IDB working copy; `file` is what hits
+    // disk (both computed once in the seam). The Blob is built ONCE — every
+    // write path shares it, and its `size` is the true UTF-8 BYTE count for
+    // the status line (a string's .length would under-report CJK names).
+    const { file: body, slim } = projectToFile(a.project, embObjects, embFields);
+    const fileBlob = new Blob([body], { type: "application/json" });
+    const blob = () => fileBlob;
     // A successful write (file, permission-denied download, or plain download)
     // leaves the on-screen workbench matching a file on disk → "saved".
     const markSaved = (): void => {
-      rec.fileSnapshot = body;
+      rec.fileSnapshot = slim;
     };
 
     const writeHandle = async (h: FileSystemFileHandle): Promise<void> => {
@@ -2750,7 +2955,12 @@ export function makeWorkbench(
     }
     await persist();
     render(); // re-syncs the header's save state (and the archive, if open)
-    setStatus(`saved ${name}.wcc`);
+    setStatus(
+      `saved ${name}.wcc (${formatBytes(fileBlob.size)})` +
+        (missing.length > 0
+          ? ` — ${missing.length} result field(s) unavailable, not embedded`
+          : "")
+    );
   }
 
   function downloadBlob(fileName: string, blob: () => Blob): void {
@@ -2887,6 +3097,17 @@ export function makeWorkbench(
     },
     results(objectId: string): SolvedJob[] {
       return active?.project.results.filter((r) => r.objectId === objectId) ?? [];
+    },
+    solvedObjects(): { id: string; name: string; key: string }[] {
+      const p = active?.project;
+      if (!p) return [];
+      const out: { id: string; name: string; key: string }[] = [];
+      for (const id of p.objectIds) {
+        const key = latestDoneKey(p.results.filter((r) => r.objectId === id));
+        if (!key) continue;
+        out.push({ id, name: objects.find((o) => o.id === id)?.name ?? id, key });
+      }
+      return out;
     },
   };
 }

@@ -22,6 +22,7 @@
 // the stored `series` field keeps the plot's exact data unit.)
 
 import { EQ_KEYS, type SolvePoint } from "../solve/contract";
+import { parseEmbeddedBakeConfig, type BakeConfig } from "./bakeConfig";
 
 /** One FINISHED solve job, stored so the SOLVING tab's job list survives a
  *  reload (.claude/SOLVING-REQUIREMENTS.md §6). It carries a `JobSpec`'s
@@ -350,4 +351,121 @@ export function projectFromJSON(text: string): WorkbenchProject | null {
   } catch {
     return null;
   }
+}
+
+// ---- portable .wcc (embedded objects + solved fields) ----
+//
+// A `.wcc` opened on ANOTHER machine has no local IndexedDB objects (the
+// objectIds are refs into a per-browser library) and no local server cache (the
+// resultKeys 404). To make the file portable — "another user who loads the same
+// file sees the workbench, the job rows, and working View buttons" — the FILE
+// BODY embeds each object's PLY bytes + each result's solved field. The bytes
+// live ONLY in the file body: the IDB working copy (`projectJSON`) and the
+// header's saved-state (`fileSnapshot`) stay the slim `projectToJSON` output, so
+// editing never re-serialises ~10 MB of base64 to IndexedDB.
+
+/** One embedded object in a portable `.wcc` — the PLY bytes (base64) so another
+ *  user gets the building, not just an id ref into a local IndexedDB. `name` is
+ *  the display name at save time (re-used when the import is id-preserving).
+ *  `config` is the sender's OWN placement setup (scale / flip / ground /
+ *  elevation / …) so the receiver places the mesh the way the embedded solved
+ *  fields were — optional: a file without configs still opens, the receiver
+ *  just falls back to its own defaults (see `parseEmbeddedBakeConfig`). */
+export interface EmbeddedObject {
+  name: string;
+  ply: string; // base64
+  config?: BakeConfig;
+}
+
+/** One embedded solved field in a portable `.wcc` — the npz (base64) + the
+ *  sidecar `.json` TEXT, so another user's View opens the exact solved field
+ *  without the local server's cache. Keyed by the 16-hex result key. */
+export interface EmbeddedField {
+  npz: string; // base64
+  sidecar: string; // the <key>.json text
+}
+
+/** The newest FINISHED (done) job's result key, or null when the object has no
+ *  done result to load — the solved-mode top bar's object switcher loads this
+ *  field when the user picks that object. `done` jobs that never converted
+ *  (`resultKey === null`) don't count. */
+export function latestDoneKey(jobs: SolvedJob[]): string | null {
+  let best: SolvedJob | null = null;
+  for (const j of jobs) {
+    if (j.status !== "done" || j.resultKey === null) continue;
+    if (!best || j.at > best.at) best = j;
+  }
+  return best?.resultKey ?? null;
+}
+
+/** Build the portable file body: the project's JSON fields (exactly what
+ *  `projectToJSON` writes) plus the embedded payloads — TOGETHER with the slim
+ *  body itself, which the scene stores as `fileSnapshot` (the saved-state
+ *  comparison + the IDB working copy). Returning both computes the slim
+ *  serialisation ONCE instead of the scene re-serialising the project (the
+ *  file body is derived from it, not a second stringify). An EMPTY map is
+ *  omitted (a save with nothing to embed is byte-identical to the slim body —
+ *  so old files, the save-state comparison, and the IDB projectJSON are all
+ *  unaffected). The scene layer supplies the base64 bytes. */
+export function projectToFile(
+  p: WorkbenchProject,
+  objects: Record<string, EmbeddedObject>,
+  fields: Record<string, EmbeddedField>
+): { file: string; slim: string } {
+  const slim = projectToJSON(p);
+  const body: Record<string, unknown> = JSON.parse(slim);
+  if (Object.keys(objects).length > 0) body.objects = objects;
+  if (Object.keys(fields).length > 0) body.fields = fields;
+  return { file: JSON.stringify(body, null, 2), slim };
+}
+
+/** Parse a portable `.wcc` body: the validated slim project + the embedded
+ *  object / field maps. `validateProject` ignores the extra `objects`/`fields`
+ *  fields (they are lenient, like any unknown field), so the project parse is
+ *  unchanged; the maps are parsed leniently too — a missing or malformed map
+ *  yields `{}` (nothing embedded), a malformed individual entry is dropped, and
+ *  a non-project body still rejects (null) exactly as before. */
+export function parseFileBody(text: string): {
+  project: WorkbenchProject;
+  objects: Record<string, EmbeddedObject>;
+  fields: Record<string, EmbeddedField>;
+} | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const project = validateProject(json);
+  if (!project) return null;
+  const rec = json as Record<string, unknown>;
+  return {
+    project,
+    objects: parseEmbeddedObjects(rec.objects),
+    fields: parseEmbeddedFields(rec.fields),
+  };
+}
+
+function parseEmbeddedObjects(v: unknown): Record<string, EmbeddedObject> {
+  if (!isObj(v)) return {};
+  const out: Record<string, EmbeddedObject> = {};
+  for (const [id, val] of Object.entries(v)) {
+    if (!isObj(val) || !isStr(val.name) || !isStr(val.ply)) continue;
+    const emb: EmbeddedObject = { name: val.name, ply: val.ply };
+    // lenient: a bad config degrades to the receiver's defaults (or, all-malformed,
+    // to absent) — it never rejects the object.
+    const config = parseEmbeddedBakeConfig(val.config, id);
+    if (config) emb.config = config;
+    out[id] = emb;
+  }
+  return out;
+}
+
+function parseEmbeddedFields(v: unknown): Record<string, EmbeddedField> {
+  if (!isObj(v)) return {};
+  const out: Record<string, EmbeddedField> = {};
+  for (const [key, val] of Object.entries(v)) {
+    if (isObj(val) && isStr(val.npz) && isStr(val.sidecar)) out[key] = { npz: val.npz, sidecar: val.sidecar };
+  }
+  return out;
 }

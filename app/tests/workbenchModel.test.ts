@@ -11,10 +11,13 @@ import {
   cardGates,
   comboKey,
   isDefaultProject,
+  latestDoneKey,
   markSetupDone,
   newWorkbench,
+  parseFileBody,
   projectFromJSON,
   projectToJSON,
+  projectToFile,
   removeObject,
   renameWorkbench,
   sanitizeProject,
@@ -22,8 +25,24 @@ import {
   type SolvedJob,
   type WorkbenchProject,
 } from "../src/data/workbenchModel";
+import { defaultBakeConfig } from "../src/data/bakeConfig";
 
 const p = (): WorkbenchProject => newWorkbench();
+
+/** The SolvedJob test fixture (one done job) — module scope: the results,
+ *  portable-file and latestDoneKey describes all build on it. */
+const rec = (over: Partial<SolvedJob> = {}): SolvedJob => ({
+  objectId: "o1",
+  speed: 12,
+  thetaDeg: 90,
+  phiDeg: 0,
+  status: "done",
+  cd: 3.42,
+  resultKey: "abc123def4567890",
+  error: null,
+  at: 1000,
+  ...over,
+});
 
 describe("newWorkbench", () => {
   it("is empty, unnamed, v2, walkthrough not done (no shared conditions)", () => {
@@ -235,19 +254,6 @@ describe("validateProject — the honest load guard", () => {
 });
 
 describe("results (finished solve jobs — saved into the workbench; SOLVING-REQUIREMENTS §6)", () => {
-  const rec = (over: Partial<SolvedJob> = {}): SolvedJob => ({
-    objectId: "o1",
-    speed: 12,
-    thetaDeg: 90,
-    phiDeg: 0,
-    status: "done",
-    cd: 3.42,
-    resultKey: "abc123def4567890",
-    error: null,
-    at: 1000,
-    ...over,
-  });
-
   it("addResults appends a finished job's record", () => {
     const w = addResults(p(), [rec()]);
     expect(w.results).toEqual([rec()]);
@@ -412,5 +418,117 @@ describe("results (finished solve jobs — saved into the workbench; SOLVING-REQ
   it("results make a workbench not-the-default (the New guard warns on leaving it)", () => {
     expect(isDefaultProject(p())).toBe(true);
     expect(isDefaultProject(addResults(p(), [rec()]))).toBe(false);
+  });
+});
+
+// ---- portable .wcc: embedded objects + solved fields ----
+describe("portable .wcc file body (embedded objects + fields)", () => {
+  const project = (): WorkbenchProject =>
+    addResults(addObjects(p(), ["o1", "o2"]), [rec(), rec({ objectId: "o2", resultKey: "fed432cba0987654" })]);
+
+  it("an empty embed yields a file body byte-identical to the slim projectToJSON (and returns the slim body)", () => {
+    const w = project();
+    const { file, slim } = projectToFile(w, {}, {});
+    expect(file).toBe(projectToJSON(w));
+    expect(slim).toBe(projectToJSON(w));
+  });
+
+  it("embeds objects + fields as base64 maps when present", () => {
+    const w = project();
+    const { file: body } = projectToFile(
+      w,
+      { o1: { name: "Tower", ply: "BASE64PLY" } },
+      { abc123def4567890: { npz: "BASE64NPZ", sidecar: '{"prim_path":"/World/Inference"}' } }
+    );
+    const j = JSON.parse(body);
+    // the project fields are all present (the slim body is a subset)
+    expect(j.name).toBe(w.name);
+    expect(j.objectIds).toEqual(["o1", "o2"]);
+    expect(j.results).toHaveLength(2);
+    expect(j.objects).toEqual({ o1: { name: "Tower", ply: "BASE64PLY" } });
+    expect(j.fields).toEqual({ abc123def4567890: { npz: "BASE64NPZ", sidecar: '{"prim_path":"/World/Inference"}' } });
+  });
+
+  it("parseFileBody round-trips the project + both embedded maps", () => {
+    const w = project();
+    const objects = { o1: { name: "Tower", ply: "A" }, o2: { name: "Bridge", ply: "B" } };
+    const fields = { k1: { npz: "N", sidecar: "S1" }, k2: { npz: "M", sidecar: "S2" } };
+    const parsed = parseFileBody(projectToFile(w, objects, fields).file);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.project).toEqual(w);
+    expect(parsed!.objects).toEqual(objects);
+    expect(parsed!.fields).toEqual(fields);
+  });
+
+  it("a slim (pre-portable) file loads with empty embeds, project intact", () => {
+    const w = project();
+    const parsed = parseFileBody(projectToJSON(w));
+    expect(parsed).not.toBeNull();
+    expect(parsed!.project).toEqual(w);
+    expect(parsed!.objects).toEqual({});
+    expect(parsed!.fields).toEqual({});
+  });
+
+  it("a non-project body still rejects (null), with or without embeds", () => {
+    expect(parseFileBody("not json")).toBeNull();
+    expect(parseFileBody(JSON.stringify({ version: 1, name: "x", objects: {} }))).toBeNull();
+    expect(parseFileBody(JSON.stringify({ name: "x", objectIds: [], fields: {} }))).toBeNull();
+  });
+
+  it("embeds + round-trips each object's placement config (the receiver places the mesh as solved)", () => {
+    const w = project();
+    const cfg = { ...defaultBakeConfig("o1", 42, 1000), scale: 0.001, ground: false, floatHeight: 3 };
+    const parsed = parseFileBody(projectToFile(w, { o1: { name: "Tower", ply: "A", config: cfg } }, {}).file);
+    expect(parsed!.objects.o1!.config).toEqual(cfg);
+  });
+
+  it("a malformed embedded config degrades field-by-field to defaults (lenient, never rejects)", () => {
+    const w = p();
+    const { file: body } = projectToFile(w, { o1: { name: "T", ply: "A" } }, {});
+    const j = JSON.parse(body);
+    j.objects = {
+      o1: { name: "T", ply: "A", config: { scale: "big", ground: false, flip: { x: 1, y: "nope", z: 0 } } },
+      o2: { name: "U", ply: "B", config: 42 }, // not an object → no config at all
+    };
+    const parsed = parseFileBody(JSON.stringify(j));
+    const c1 = parsed!.objects.o1!.config;
+    expect(c1).toBeDefined();
+    expect(c1!.scale).toBe(1); // invalid field → the default
+    expect(c1!.ground).toBe(false); // valid field → kept
+    expect(c1!.flip).toEqual({ x: 0, y: 0, z: 0 }); // one bad axis → the whole flip defaults (identity)
+    expect(parsed!.objects.o2!.config).toBeUndefined(); // non-object config → absent (defaults on open)
+  });
+
+  it("drops malformed embedded entries, keeps valid ones (lenient)", () => {
+    const w = p();
+    const { file: body } = projectToFile(w, { o1: { name: "T", ply: "A" } }, {});
+    const j = JSON.parse(body);
+    j.objects = { o1: { name: "T", ply: "A" }, bad: { ply: "no-name" }, worse: 42, str: "s" };
+    j.fields = { ok: { npz: "N", sidecar: "S" }, noNpz: { sidecar: "S" }, num: 7 };
+    const parsed = parseFileBody(JSON.stringify(j));
+    expect(parsed!.objects).toEqual({ o1: { name: "T", ply: "A" } });
+    expect(parsed!.fields).toEqual({ ok: { npz: "N", sidecar: "S" } });
+  });
+});
+
+describe("latestDoneKey (newest done result — the solved-mode object switcher)", () => {
+  it("returns null when there is no done result", () => {
+    expect(latestDoneKey([])).toBeNull();
+    expect(latestDoneKey([rec({ status: "failed", resultKey: null })])).toBeNull();
+    expect(latestDoneKey([rec({ resultKey: null })])).toBeNull(); // done but never converted
+  });
+
+  it("returns the single done result's key", () => {
+    expect(latestDoneKey([rec()])).toBe("abc123def4567890");
+  });
+
+  it("returns the NEWEST done result's key (by at), ignoring failed + unconverted", () => {
+    const jobs = [
+      rec({ at: 1000, resultKey: "old" }),
+      rec({ at: 3000, resultKey: "newest" }),
+      rec({ at: 2000, resultKey: "mid" }),
+      rec({ at: 9999, status: "failed", resultKey: null }), // failed, ignored
+    ];
+    expect(latestDoneKey(jobs)).toBe("newest");
   });
 });

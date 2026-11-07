@@ -75,15 +75,24 @@
         display: flex;
         align-items: center;
         gap: 0.4rem;
+        /* the group must be able to shrink — at a narrow window the selects
+           inside yield (below) instead of the bar running out of bounds. */
+        min-width: 0;
       }
       #object-mode .obj-picks label {
         opacity: 0.72;
         white-space: nowrap;
+        flex: none;
       }
       #object-mode .obj-picks select {
         padding: 0.15rem 0.3rem;
         font-size: 0.8rem;
         font-variant-numeric: tabular-nums;
+        /* the yield element: a long object name clips at 9em (the full name
+           is still in the dropdown) instead of pushing the bar past the
+           window edge. */
+        min-width: 0;
+        max-width: 9em;
       }
       /* the shared control skin (ONE source): every themed select, the typeable
          number boxes (.display-val), and the point-inspector fields share this
@@ -179,10 +188,18 @@
         align-items: center;
         gap: 0.4rem;
         flex: 1;
+        /* allow the controls to yield below their content width — without
+           this a flex item stays at its intrinsic size and the row spills
+           past the panel edge (the Density/Position rows at 236px). */
+        min-width: 0;
       }
       .display-row input[type="range"] {
-        /* 82px (not 96) so the row still fits the always-on number box + unit */
+        /* 82px at roomy widths, but the row's yield element: when the row is
+           narrower than label + slider + number box + unit, the slider
+           shrinks (min 40px) instead of the row spilling out of bounds. */
         width: 82px;
+        min-width: 40px;
+        flex: 0 1 auto;
         accent-color: #2a9df4;
       }
       /* the slider value is an always-on number box (like the coordinate

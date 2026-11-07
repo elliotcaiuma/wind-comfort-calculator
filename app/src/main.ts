@@ -38,7 +38,7 @@ import {
 } from "./ui/pages";
 import { makeGallery } from "./ui/gallery";
 import { solvedVariations, type GalleryCard } from "./ui/galleryCard";
-import { makeSolvedPickers } from "./ui/solvedPickers";
+import { fillSelect, makeLabelledSelect, makeSolvedPickers } from "./ui/solvedPickers";
 import { makeWorkbench } from "./ui/workbench";
 import { bakeConfigStore } from "./data/bakeConfigStore";
 import {
@@ -795,11 +795,33 @@ async function main(): Promise<void> {
     });
     objectMode.append(label, nameEl);
     if (solved) {
+      const id = currentObjectId;
+      // Object dropdown — switch between the ACTIVE workbench's solved objects
+      // (each with its newest done key). A solved view implies the current
+      // object has a done result, so it's in the list; if the workbench changed
+      // underneath (active now holds a different project) it isn't — keep it
+      // selectable (keyless, already on screen) rather than silently jumping
+      // to another object.
+      const solvedObjs = workbench.solvedObjects();
+      if (id && solvedObjs.length > 0 && !solvedObjs.some((o) => o.id === id)) {
+        solvedObjs.push({ id, name, key: "" });
+      }
+      if (id && solvedObjs.length > 0) {
+        const objPicks = document.createElement("div");
+        objPicks.className = "obj-picks";
+        // the same labelled-select shape the Speed/φ/θ pickers use (solvedPickers)
+        const objSelect = makeLabelledSelect(objPicks, "Object");
+        fillSelect(objSelect, solvedObjs.map((o) => [o.id, o.name, o.name]), id);
+        objSelect.addEventListener("change", () => {
+          const o = solvedObjs.find((x) => x.id === objSelect.value);
+          if (o && o.key) void viewSolvedResult(o.id, o.key);
+        });
+        objectMode.append(objPicks);
+      }
       // The baked top-bar's wind-configuration pickers, cascading over this
       // object's FINISHED solves (its SolvedJobs as variations): Speed → φ → θ.
       // Picking a combo loads that job's field — the same key path as the
       // job-row View button (viewSolvedResult).
-      const id = currentObjectId;
       const picks = document.createElement("div");
       picks.className = "obj-picks";
       objectMode.append(picks);

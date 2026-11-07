@@ -35,6 +35,18 @@ export function initialSolveState(): SolveUiState {
   return { phase: "idle", iters: 0, iter: 0, stage: null, points: [], cd: null, error: null };
 }
 
+/** The chart's centred label when a job has NO drawable points (the stroker's
+ *  empty state). Distinguishes the honest cases so a user isn't left guessing:
+ *  a RUNNING job with no points is still meshing; a DONE job with no points was
+ *  finished before the client recorded a `series` (or the stream was missed) —
+ *  the data genuinely isn't there, not a broken plot; FAILED likewise. */
+export function plotEmptyLabel(state: SolveUiState): string {
+  if (state.phase === "running") return "meshing…";
+  if (state.phase === "done") return "no convergence data recorded for this result";
+  if (state.phase === "failed") return "no convergence data (job failed)";
+  return "no data yet";
+}
+
 /** A solve can't leave a terminal phase — done and failed are absorbing. */
 export function isTerminalPhase(phase: SolvePhase): boolean {
   return phase === "done" || phase === "failed";

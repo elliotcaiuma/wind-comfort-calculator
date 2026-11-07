@@ -19,3 +19,14 @@ export function plyBytesToBase64(buf: ArrayBuffer): string {
   }
   return btoa(bin);
 }
+
+/** Decode a base64 string back to raw bytes — the inverse of
+ *  `plyBytesToBase64`. Used to rehydrate an embedded object PLY / solved-field
+ *  npz from a portable `.wcc` (data/workbenchModel.ts). `atob` is a node ≥16
+ *  global too, so the test pins it against `Buffer.from(b64, "base64")`. */
+export function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}

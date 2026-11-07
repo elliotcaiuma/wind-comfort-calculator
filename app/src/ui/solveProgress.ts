@@ -16,7 +16,7 @@ import {
   plotConvergence,
   type LogYDomain,
 } from "../solve/convergenceData";
-import type { SolveUiState } from "../solve/uiState";
+import { plotEmptyLabel, type SolveUiState } from "../solve/uiState";
 
 // ---- chart palette (validated: dataviz/validate_palette.js, dark, CVD ΔE≥8) ----
 // The four equations are categorical identity → 4 fixed-order hues. Series 1 (U,
@@ -73,11 +73,7 @@ export function renderConvergence(canvas: HTMLCanvasElement, state: SolveUiState
     ctx.font = "11px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(
-      state.phase === "running" ? "meshing…" : "no data yet",
-      PAD_L + plotW / 2,
-      PAD_T + plotH / 2
-    );
+    ctx.fillText(plotEmptyLabel(state), PAD_L + plotW / 2, PAD_T + plotH / 2);
     return;
   }
   const plot = plotConvergence(state.points, state.iters, domain, plotW, plotH);

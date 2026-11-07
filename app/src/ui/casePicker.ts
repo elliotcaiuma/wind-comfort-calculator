@@ -11,6 +11,7 @@ import {
   type Manifest,
 } from "../data/cases";
 import { loadCaseNpz, type CaseNpz } from "../data/npz";
+import { getEmbeddedField } from "../solve/embeddedFields";
 
 export interface LoadedCase {
   entry: CaseEntry;
@@ -45,8 +46,19 @@ export async function loadCase(man: Manifest, key: string): Promise<LoadedCase> 
  *  no manifest entry for it. The sidecar `<key>.json` (fetched, then parsed via
  *  `caseFromSidecar`) supplies the CaseEntry (including the decoded
  *  `buildingConfig` / `windDirection` / `floatHeight`), and `<key>.npz` the field
- *  — the same `LoadedCase` shape `loadCase` returns. */
+ *  — the same `LoadedCase` shape `loadCase` returns.
+ *
+ *  An EMBEDDED field (a portable `.wcc` opened on a machine with no local cache)
+ *  is served straight from the runtime map — no fetch — so another user's results
+ *  resolve without the local server ever having staged them. */
 export async function loadSolvedCase(key: string): Promise<LoadedCase> {
+  const embedded = getEmbeddedField(key);
+  if (embedded) {
+    return {
+      entry: caseFromSidecar(parseSidecar(embedded.sidecar)),
+      npz: loadCaseNpz(embedded.npz),
+    };
+  }
   const sidecarRes = await fetch(`cache/${key}.json`);
   if (!sidecarRes.ok) throw new Error(`sidecar: HTTP ${sidecarRes.status} for ${key}`);
   const entry = caseFromSidecar(parseSidecar(await sidecarRes.text()));

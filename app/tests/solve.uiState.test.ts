@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initialSolveState, applySolveEvent, isTerminalPhase } from "../src/solve/uiState";
+import { initialSolveState, applySolveEvent, isTerminalPhase, plotEmptyLabel, type SolveUiState } from "../src/solve/uiState";
 
 // The client reducer is the browser's "brain": it turns a stream of contract
 // events into the UI state the progress bar, convergence graph, Cd readout, and
@@ -102,5 +102,34 @@ describe("uiState.applySolveEvent (client SSE reducer)", () => {
     expect(isTerminalPhase("running")).toBe(false);
     expect(isTerminalPhase("done")).toBe(true);
     expect(isTerminalPhase("failed")).toBe(true);
+  });
+});
+
+describe("plotEmptyLabel (the chart's no-data message, per phase)", () => {
+  const st = (over: Partial<SolveUiState> = {}): SolveUiState => ({
+    phase: "idle",
+    iters: 0,
+    iter: 0,
+    stage: null,
+    points: [],
+    cd: null,
+    error: null,
+    ...over,
+  });
+
+  it("running with no points is still meshing", () => {
+    expect(plotEmptyLabel(st({ phase: "running" }))).toBe("meshing…");
+  });
+
+  it("done with no points names the honest reason (a pre-series record)", () => {
+    expect(plotEmptyLabel(st({ phase: "done" }))).toBe("no convergence data recorded for this result");
+  });
+
+  it("failed with no points says the job failed", () => {
+    expect(plotEmptyLabel(st({ phase: "failed", error: "boom" }))).toBe("no convergence data (job failed)");
+  });
+
+  it("idle (nothing selected / not run) is the generic no-data label", () => {
+    expect(plotEmptyLabel(st())).toBe("no data yet");
   });
 });

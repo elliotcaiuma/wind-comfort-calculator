@@ -251,6 +251,61 @@ export function coalesceBakeConfig(
   return { ...defaults, ...saved };
 }
 
+/** Lenient parse of a portable `.wcc`'s embedded per-object config (the
+ *  `EmbeddedObject.config` in data/workbenchModel.ts): the SENDER's placement
+ *  setup, re-hydrated on a fresh machine so the imported mesh is placed the way
+ *  the embedded solved fields were (View aligns; without it the receiver falls
+ *  back to its own defaults — an mm PLY at Scale 1 would render 1000× too big).
+ *  Field-BY-FIELD lenient, like every other file-body parse here: a missing or
+ *  malformed field falls back to the default rather than rejecting the file;
+ *  the composite fields (flip / the six-value groups / a sweep) are
+ *  all-or-nothing, since a half one is meaningless. The entry must at least be
+ *  an object — anything else yields null (the object is still imported, on
+ *  defaults). */
+export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeConfig | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const v = raw as Record<string, unknown>;
+  const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+  // the six per-direction groups (DomainOffsets / DomainMultipliers — same shape)
+  const six = (x: unknown): x is DomainOffsets =>
+    typeof x === "object" && x !== null &&
+      (["px", "nx", "py", "ny", "pz", "nz"] as const).every((k) => num((x as Record<string, unknown>)[k]));
+  const sweep = (x: unknown): x is QuantitySweep =>
+    typeof x === "object" && x !== null &&
+      typeof (x as Record<string, unknown>).enabled === "boolean" &&
+      num((x as Record<string, unknown>).end) && num((x as Record<string, unknown>).steps);
+
+  const partial: Partial<BakeConfig> = {};
+  const flip = v.flip as Record<string, unknown> | undefined;
+  if (typeof flip === "object" && flip !== null && num(flip.x) && num(flip.y) && num(flip.z)) {
+    partial.flip = { x: flip.x, y: flip.y, z: flip.z };
+  }
+  if (num(v.scale) && v.scale > 0) partial.scale = v.scale;
+  if (typeof v.ground === "boolean") partial.ground = v.ground;
+  if (num(v.floatHeight)) partial.floatHeight = v.floatHeight;
+  if (six(v.domain)) partial.domain = { ...v.domain };
+  if (six(v.domainMult)) partial.domainMult = { ...v.domainMult };
+  if (six(v.domainInc)) partial.domainInc = { ...v.domainInc };
+  if (num(v.windSpeed)) partial.windSpeed = v.windSpeed;
+  if (num(v.windAzimuth)) partial.windAzimuth = v.windAzimuth;
+  if (num(v.windElevation)) partial.windElevation = v.windElevation;
+  if (sweep(v.sweepSpeed)) partial.sweepSpeed = { ...v.sweepSpeed };
+  if (sweep(v.sweepTheta)) partial.sweepTheta = { ...v.sweepTheta };
+  if (sweep(v.sweepPhi)) partial.sweepPhi = { ...v.sweepPhi };
+  if (v.meshRefinement === "coarse" || v.meshRefinement === "medium" || v.meshRefinement === "fine") {
+    partial.meshRefinement = v.meshRefinement;
+  }
+  if (typeof v.boundaryLayer === "boolean") partial.boundaryLayer = v.boundaryLayer;
+  if (v.turbulenceModel === "kOmegaSST" || v.turbulenceModel === "kEpsilon") {
+    partial.turbulenceModel = v.turbulenceModel;
+  }
+  if (num(v.iterations)) partial.iterations = v.iterations;
+  const updatedAt = num(v.updatedAt) ? v.updatedAt : 0;
+  // `domain` is DERIVED (re-derived from `domainMult` before commit/solve), so a
+  // 0-span seed in the defaults is fine — the receiver never reads it raw.
+  return coalesceBakeConfig(partial, defaultBakeConfig(objectId, 0, updatedAt));
+}
+
 /** A one-line reason this config can't be solved yet, or null when supported —
  *  the **client mirror** of `server/lib/makeArgs.js` `unsupportedReason` (Phase
  *  3B Stage 5). The Setup Solve handler blocks these before POSTing (the honest
