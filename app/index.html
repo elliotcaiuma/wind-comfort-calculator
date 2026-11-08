@@ -1081,7 +1081,12 @@
         gap: 0.4rem;
         flex: none;
       }
-      .wb-runrow .reset-view {
+      /* the run row's inline sizing, shared by its .reset-view action buttons
+         AND the "Skip solved" toggle (the shared .tgl is width:100% for
+         display-panel rows — shrunk here to its label so it sits inline beside
+         the buttons). */
+      .wb-runrow .reset-view,
+      .wb-runrow .tgl {
         width: auto;
         padding: 0.4rem 0.9rem;
         font-size: 0.85rem;

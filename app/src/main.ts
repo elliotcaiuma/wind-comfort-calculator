@@ -281,6 +281,14 @@ async function main(): Promise<void> {
   // switch doesn't yank the user's orbited camera back; the "Back to default
   // view" button re-applies it on demand (both use the current building bbox).
   let hasFramed = false;
+  // Claim the one-shot frame: true on the FIRST load of the session (frame the
+  // camera), false on every later one (keep the user's orbited camera). Both
+  // load paths (baked + solved) call this, so they frame identically.
+  const takeFrame = (): boolean => {
+    const frame = !hasFramed;
+    hasFramed = true;
+    return frame;
+  };
 
   // Which thing the Viewer page is showing right now: nothing yet (empty cache),
   // a baked CFD case (full field), or a SOLVED uploaded object (mesh + the
@@ -903,8 +911,7 @@ async function main(): Promise<void> {
       if (!current()) return; // superseded by a newer case
       setBuilding(b);
       // baked cases pre-baked in standard air (the case template's fluid)
-      renderCase(entry, npz, b, !hasFramed, { ...FLUID_PRESETS.air });
-      hasFramed = true; // a baked case has been framed once; later ones keep the camera
+      renderCase(entry, npz, b, takeFrame(), { ...FLUID_PRESETS.air });
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);
@@ -914,11 +921,14 @@ async function main(): Promise<void> {
   // Render a loaded case's full field into the Viewer — the shared body behind
   // both `load` (a baked case) and `viewSolvedResult` (a live-solved upload). The
   // building mesh must already be in the scene (setBuilding) and aligned to the
-  // field's FOAM coordinates. `frame` re-applies the adaptive default framing
-  // (baked cases frame once via hasFramed; a solved upload always frames).
-  // `fluid` feeds the metrics panel's "Fluid phase" section (under Flow
-  // conditions): standard air for baked cases (what the pre-bake solved), the
-  // viewed object's own recorded fluid for a solved upload.
+  // field's FOAM coordinates. `frame` re-applies the adaptive default framing —
+  // the FIRST load of a session frames the camera, and every later object/speed/
+  // angle switch keeps the user's orbited camera (both callers pass `takeFrame()`).
+  // The ground grid + origin axes always follow the object's scale, independent
+  // of the camera. "Back to default view" re-frames on demand. `fluid` feeds the
+  // metrics panel's "Fluid phase" section (under Flow conditions): standard air
+  // for baked cases (what the pre-bake solved), the viewed object's own recorded
+  // fluid for a solved upload.
   function renderCase(
     entry: CaseEntry,
     npz: CaseNpz,
@@ -951,14 +961,19 @@ async function main(): Promise<void> {
     // are correct before the first draw.
     const reach = planeReach(bboxCenter(slBBox), slGrid);
     controls.setPlaneCenter(bboxCenter(slBBox), reach.radius, reach.step);
-    // frame the camera on the building's geometry (the adaptive default). A baked
-    // case frames once (hasFramed); a solved upload always frames (it may be at a
-    // wholly different scale/location than whatever was framed before). The
-    // `hasFramed` flag itself is owned by the callers, not here — a solved upload
-    // frames without consuming the baked-case "frame once" allowance.
+    // the ground grid + origin axes follow the object's scale on EVERY load — a
+    // differently-scaled object needs a matching grid, whether or not the camera
+    // re-frames. sizeGround is a no-op when the object's scale is unchanged
+    // (speed/θ/φ switches reuse the same bbox), and it preserves the Ground-plane
+    // visibility across a real recreate.
+    handles.sizeGround(bboxMaxDim(b.bbox));
+    // frame the camera on the building's geometry (the adaptive default) ONLY on
+    // the first load of the session. Later object/speed/angle switches pass
+    // frame=false so the user's orbited camera stays put; "Back to default view"
+    // re-frames on demand. The callers pass `takeFrame()` — the one-shot flag —
+    // not a raw `!hasFramed`, so they frame identically.
     if (frame) {
       applyDefaultView(handles.camera, handles.controls, b.bbox, handles.scene.fog);
-      handles.sizeGround(bboxMaxDim(b.bbox));
     }
     slQ = 0.5 * RHO * uInf * uInf;
     slVMax = entry.speed;
@@ -1121,11 +1136,10 @@ async function main(): Promise<void> {
       const { mesh: placedMesh, placed } = transformUploadedMesh(mesh, bbox, cfg);
       currentEntry = entry;
       setBuilding({ mesh: placedMesh, bbox: placed });
-      // a solved upload is a fresh object at its own scale — invalidate the baked
-      // "frame once" allowance so the next baked case re-frames instead of keeping
-      // the solved object's (possibly km-scaled) camera.
-      hasFramed = false;
-      renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, true, fluid);
+      // frame the camera only on the first load of the session (like a baked case)
+      // — a later object/speed/angle switch keeps the user's orbited camera, and
+      // "Back to default view" re-frames on demand.
+      renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, takeFrame(), fluid);
       currentObjectId = objectId;
       currentSolvedKey = key; // the solved pickers seed from this
       solvedView = owner; // the pickers offer this workbench's solved set

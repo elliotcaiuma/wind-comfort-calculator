@@ -595,6 +595,10 @@ export function makeWorkbench(
   //      come back (§4.16). Finished jobs persist into the workbench (§6). ----
   let queue: QueueState = initialQueue();
   let solveSelId: string | null = null; // the SOLVING dropdown's object
+  // the "Skip solved" toggle — a SESSION setting (the Grid-toggle precedent:
+  // resets on reload, not persisted, not in the .wcc). When on, a run silently
+  // drops jobs whose combo already has a DONE result instead of warning.
+  let skipSolved = false;
   let plotJobId: string | null = null; // the job the big plot is bound to
   let plotCombo: string | null = null; // the clicked row's combo (routes a
   // stored-only row to its record's series — SOLVING-REQUIREMENTS §3.9a)
@@ -602,7 +606,7 @@ export function makeWorkbench(
   const terminalWaiters = new Map<string, () => void>(); // jobId → resolve
   // live-update handles, set by renderSolve for the active row
   let plotCanvas: HTMLCanvasElement | null = null; // the big plot's canvas
-  let pngBtn: HTMLButtonElement | null = null; // the ⤓ PNG export (re-enabled
+  let pngBtn: HTMLButtonElement | null = null; // the "⤓ Save convergence plot" export (re-enabled
   let liveFill: HTMLDivElement | null = null; // live as the plot draws)
   let liveStatus: HTMLElement | null = null; // the row's status line
   let liveBadge: HTMLElement | null = null; // the row's status badge
@@ -2111,7 +2115,8 @@ export function makeWorkbench(
       rerun.disabled = runInProgress();
       rerun.addEventListener("click", (e) => {
         e.stopPropagation(); // not a plot selection
-        void runSpecsList([m.spec]);
+        // an explicit Re-run is intent to replace — it never honors Skip solved
+        void runSpecsList([m.spec], false);
       });
       const fix = actionBtn("Fix in SETUP");
       fix.title = "open SETUP on this object, Mesh section open";
@@ -2205,23 +2210,6 @@ export function makeWorkbench(
     return a.project.results.length === 0
       ? "no finished jobs yet"
       : `${done} done · ${failed} failed`;
-  }
-
-  /** The selected object's newest solved result key — a live done job (queue
-   *  order = completion order, the run is serialized) else the newest stored
-   *  record. The "View result" button opens it in the Viewer. */
-  function latestSolvedKey(a: Active, id: string | null): string | null {
-    if (!id) return null;
-    let liveKey: string | null = null;
-    for (const [jobId, s] of queue.specs) {
-      if (s.objectId !== id) continue;
-      const st = queue.results.get(jobId);
-      if (st?.phase === "done" && st.key) liveKey = st.key;
-    }
-    if (liveKey) return liveKey;
-    // one seam for "newest done result key" — the solved-mode object switcher
-    // (latestDoneKey) and this must not drift.
-    return latestDoneKey(a.project.results.filter((r) => r.objectId === id));
   }
 
   /** A stored record as a plot-ready state (SOLVING-REQUIREMENTS §3.9a):
@@ -2348,25 +2336,30 @@ export function makeWorkbench(
     });
     const solveBtn = actionBtn("Solve individual");
     solveBtn.title = "run the selected object's jobs (its full speed × θ × φ sweep)";
-    const solveAllBtn = actionBtn("Solve all");
+    // "Skip solved" — a state toggle (the .tgl skin, UI-GUIDE §3b) in the run
+    // row: when on, a run keeps the stored value of any already-solved combo
+    // instead of warning (SOLVING §4.15). Session-only — resets on reload.
+    const skipBtn = document.createElement("button");
+    skipBtn.type = "button";
+    // the inline width is the .wb-runrow .tgl descendant rule (index.html), not
+    // a class on the button — so the class list is just the shared .tgl skin.
+    skipBtn.className = "tgl" + (skipSolved ? " active" : "");
+    skipBtn.textContent = "Skip solved";
+    skipBtn.title =
+      "on: keep the stored value of already-solved jobs and run only the rest (no warning); off: ask before re-solving";
+    skipBtn.addEventListener("click", () => {
+      skipSolved = !skipSolved;
+      skipBtn.classList.toggle("active", skipSolved);
+    });
+    const solveAllBtn = actionBtn("Solve all objects");
     solveAllBtn.title = "run every object's jobs in this workbench";
-    // open the selected object's newest solved result in the Viewer (the same
-    // hand-off the per-row View uses — `onViewResult(objectId, key)`).
-    const viewResultBtn = actionBtn("View result");
-    viewResultBtn.title = "open the selected object's latest solved result in the Viewer";
     const busy = runInProgress();
     solveBtn.disabled = busy;
     solveAllBtn.disabled = busy;
-    const resultKey = latestSolvedKey(a, sel);
-    viewResultBtn.disabled = resultKey === null; // no solved field yet for this object
-    viewResultBtn.addEventListener("click", () => {
-      const k = latestSolvedKey(a, solveSelectedId());
-      if (k) cbs.onViewResult?.(solveSelectedId() ?? "", k);
-    });
     // save the currently shown plot as a PNG — the canvas is DPR-scaled, so
     // the export is sharp. Disabled while the plot has no data ("no data
-    // yet" is not worth a file).
-    pngBtn = actionBtn("⤓ PNG");
+    // yet" is not worth a file). (⤓ prefix, as the original "⤓ PNG" label.)
+    pngBtn = actionBtn("⤓ Save convergence plot");
     pngBtn.title = "save this plot as a PNG image";
     const pngSt = plotJobState();
     pngBtn.disabled = pngSt === null || pngSt.points.length === 0;
@@ -2400,7 +2393,7 @@ export function makeWorkbench(
     });
     solveBtn.addEventListener("click", () => void startRunFor([solveSelectedId() ?? ""]));
     solveAllBtn.addEventListener("click", () => void startRunFor(a.project.objectIds));
-    bar.append(selEl, solveBtn, solveAllBtn, viewResultBtn, pngBtn);
+    bar.append(selEl, solveBtn, solveAllBtn, skipBtn, pngBtn);
     solveBody.appendChild(bar);
 
     const summary = document.createElement("p");
@@ -2474,22 +2467,25 @@ export function makeWorkbench(
       setStatus("no solvable objects");
       return;
     }
-    await runSpecsList(specs);
+    await runSpecsList(specs, skipSolved);
   }
 
   /** Enqueue + run a list of specs to completion — the run tail, shared by
    *  Solve / Solve all (via startRunFor) and a single failed row's Re-run.
-   *  A job whose combo (object, speed, θ, φ, fluid) already has a DONE result
-   *  would REPLACE that stored value — warn before running (§4.15; a Re-run of a
+   *  `skip` mirrors the "Skip solved" toggle: when true, a job whose combo
+   *  (object, speed, θ, φ, fluid) already has a DONE result is DROPPED
+   *  silently (keep the stored value, run the rest) instead of warning.
+   *  Otherwise the supersede path warns before running (§4.15; a Re-run of a
    *  failed job that kept a stored done hits the same warning, which is
-   *  right: that re-run would replace the value). The combo identity is
-   *  speed/θ/φ + the fluid phase: mesh / domain / iteration differences are
-   *  irrelevant, but a different ρ/μ is a different combo (a water solve of
-   *  a solved wind gets no warning — it replaces nothing) (and a stored
-   *  FAILED record is not a solved value — a retry of a failed job asks
-   *  nothing). OK = run everything (replace the listed values);
-   *  Cancel = keep the listed values, run the rest. */
-  async function runSpecsList(specs: JobSpec[]): Promise<void> {
+   *  right: that re-run would replace the value) — which is why Re-run passes
+   *  `skip=false`: an explicit re-run is intent to replace, not to skip. The
+   *  combo identity is speed/θ/φ + the fluid phase: mesh / domain / iteration
+   *  differences are irrelevant, but a different ρ/μ is a different combo (a
+   *  water solve of a solved wind gets no warning — it replaces nothing) (and
+   *  a stored FAILED record is not a solved value — a retry of a failed job
+   *  asks nothing). With the warning on: OK = run everything (replace the
+   *  listed values); Cancel = keep the listed values, run the rest. */
+  async function runSpecsList(specs: JobSpec[], skip: boolean): Promise<void> {
     const a = active;
     if (!a || runInProgress()) return;
     const isSupersede = (sp: JobSpec) =>
@@ -2503,18 +2499,36 @@ export function makeWorkbench(
             `  ${sp.objectName} · ${sp.speed} m/s · θ ${sp.thetaDeg}° · φ ${sp.phiDeg}° · ${fluidLabel(sp.fluid)}`
         )
         .join("\n");
-      if (
+      // Keep the stored value (drop the superseded jobs from this run)? Skip mode
+      // never warns — it keeps them and runs only the rest. Warning mode asks:
+      // OK = replace (run everything); Cancel = keep the stored values (drop the
+      // superseded), run the rest. `skip ||` short-circuits, so confirm() is only
+      // called when the toggle is off.
+      const keepStored =
+        skip ||
         !window.confirm(
           `These jobs already have a solved value — re-solving replaces it:\n${list}\n\nOK = run everything (a finished re-solve replaces the listed values; a failed one keeps them)\nCancel = keep the listed values, run the rest`
-        )
-      ) {
+        );
+      if (keepStored) {
         runSpecs = specs.filter((sp) => !isSupersede(sp));
-        if (runSpecs.length === 0) return;
+        if (runSpecs.length === 0) {
+          if (skip)
+            setStatus(
+              `all ${specs.length} job(s) already solved — skipped (turn off "Skip solved" to re-run)`
+            );
+          return;
+        }
       }
     }
     plotJobId = null; // a fresh run — the plot follows the first job
     plotCombo = null;
     plotRecord = null;
+    // A run owns its OWN queue: start from an empty one so the chip + summary
+    // counts reflect THIS run's jobs, not jobs accumulated from earlier runs
+    // this session (those already persist in project.results and still show as
+    // stored rows). runInProgress() above guarantees no run is in flight, so
+    // nothing live is lost — every prior job is terminal + persisted.
+    queue = initialQueue();
     queue = enqueue(queue, runSpecs);
     renderSolve();
     syncRunChip(); // the header chip appears the moment the run starts
@@ -2524,12 +2538,10 @@ export function makeWorkbench(
   }
 
   /** Take specs into the active slot one at a time until the queue drains —
-   *  the batch loop. The drained signal is an EMPTY `pending`, not "advance
-   *  left the active spec alone": a Re-run of a live failed row re-enqueues
-   *  the SAME spec reference that already sits in the active slot (the row's
-   *  `m.spec` IS `queue.activeSpec`), so an identity compare would read the
-   *  re-advance as a no-op and strand the queue pre-bindJob (activeSpec set,
-   *  activeJobId null — "running" forever, buttons locked). `advance` only
+   *  the batch loop. Each run seeds a FRESH queue (runSpecsList resets it
+   *  before enqueueing), so the active slot is empty on entry and the loop
+   *  simply walks `pending` to exhaustion. The drained signal is an EMPTY
+   *  `pending`, not "advance left the active spec alone": `advance` only
    *  swaps the active spec when it consumes a pending one, so an empty
    *  pending after the in-flight guard means exactly "nothing left to run"
    *  (the last terminal job keeps its slot for the rows + end status). */

@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { DEFAULT_VIEW_DIR, defaultView } from "./cameraView";
 import { bboxMaxDim, type BBox } from "./geometry";
+import { buildPhysicsAxes } from "./axisGizmo";
 
 export interface SceneHandles {
   scene: THREE.Scene;
@@ -53,14 +54,24 @@ export function createScene(container: HTMLElement): SceneHandles {
   // ground at three-y = 0 (foam z = 0). The grid + axes start at the tower's
   // scale (400 m grid, 25 m axes for a 50 m building) but are recreated by
   // sizeGround to follow whatever object the page loads — a fixed 400 m grid is
-  // invisible under a km-scale building and swallows a mm-scale one.
+  // invisible under a km-scale building and swallows a mm-scale one. The origin
+  // axes are the PHYSICS (z-up) frame (buildPhysicsAxes, shared with the corner
+  // gizmo) — NOT three's native y-up AxesHelper, which would show green=up and
+  // disagree with the gizmo.
   let grid = new THREE.GridHelper(400, 40, 0x3d4f61, 0x22303c);
   scene.add(grid);
-  let axes = new THREE.AxesHelper(25);
+  let axes = buildPhysicsAxes(25);
   scene.add(axes);
+  // the last object scale sizeGround recreated the helpers for (0 = the initial
+  // 400 m / 25 m pair). Speed/θ/φ switches reuse the same object's bbox, so their
+  // maxDim is unchanged and the (GPU-allocating) dispose+recreate is skipped —
+  // only a differently-scaled object rebuilds the grid + axes.
+  let lastGroundSize = 0;
 
   const sizeGround = (maxDim: number): void => {
     const m = Math.max(maxDim, 1e-6);
+    if (m === lastGroundSize) return;
+    lastGroundSize = m;
     grid.dispose();
     scene.remove(grid);
     axes.dispose();
@@ -70,7 +81,7 @@ export function createScene(container: HTMLElement): SceneHandles {
     nextGrid.visible = grid.visible;
     scene.add(nextGrid);
     grid = nextGrid;
-    const nextAxes = new THREE.AxesHelper(m * 0.5);
+    const nextAxes = buildPhysicsAxes(m * 0.5);
     nextAxes.visible = axes.visible;
     scene.add(nextAxes);
     axes = nextAxes;

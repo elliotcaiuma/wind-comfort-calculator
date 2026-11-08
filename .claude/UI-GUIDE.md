@@ -183,7 +183,10 @@ For an **independent ON/OFF** (not mutually exclusive). Used for the overlays
   the Viewer's Display-overlay toggles use. The labelled `makeLabelledRow` shape is for generic
   controls whose label carries the meaning (a bare slider under "Speed", a
   Coarse/Medium/Fine seg under "Refinement"). This self-labelling rule applies
-  to **all** buttons, not just toggles (see §7).
+  to **all** buttons, not just toggles (see §7). The full-width skin is for
+  **rows**; in an **inline action cluster** the shared `.tgl` is shrunk to
+  `width: auto` (the SOLVING run-row **Skip solved** toggle — `.wb-runrow .tgl`,
+  the same override the run-row applies to its `.reset-view` action buttons).
 
 ### 3c. Themed dropdown — any `<select>`
 
