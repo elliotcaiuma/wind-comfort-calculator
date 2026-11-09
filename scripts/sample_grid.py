@@ -15,11 +15,17 @@ Reads (pure numpy — no OpenFOAM or VTK needed at post-process time):
       (a v2412 polyMesh has no `cells` file — the cell->face list is
       derived by inverting owner/neighbour, as OpenFOAM does internally)
   <case>/<time>/{U,p}                     (ascii or binary internalField)
+  <case>/<time>/{k,omega}                 (OPTIONAL — the k-ω SST turbulence
+                                           scalars; sampled alongside U/p when
+                                           the case carries them, the B3
+                                           turbulence-viz feed)
 
 and writes postProcessing/grid/<time>/ (or --out):
 
-    grid_U.csv   `# x y z Ux Uy Uz` header + one row per voxel, x-fastest
-    grid_p.csv   `# x y z p`
+    grid_U.csv     `# x y z Ux Uy Uz` header + one row per voxel, x-fastest
+    grid_p.csv     `# x y z p`
+    grid_k.csv     `# x y z k`     (only when the case has a k field)
+    grid_omega.csv `# x y z omega` (only when the case has an omega field)
 
 Grid convention: `--dims` voxels span the case domain (case_info.json
 `domain`), voxel centers at `origin + (i + 0.5) * span / N` per axis.
@@ -580,8 +586,22 @@ def main(argv: list[str] | None = None) -> int:
     cell_off, cf, n_cells = cell_faces(owner, neighbour, int_labels)
     if U.shape[0] != n_cells or p.shape[0] != n_cells:
         sys.exit(f"mesh has {n_cells} cells but U has {U.shape[0]}, p has {p.shape[0]}")
+    # k-ω SST turbulence scalars, sampled alongside U/p when the case carries
+    # them (the B3 turbulence-viz feed). Optional per field: a laminar /
+    # non-k-ω case has no k or omega, so its grid_k / grid_omega CSVs are simply
+    # not written (no hard failure — the viewer omits the turbulence data).
+    tdir = case / args.time
+    turb_fields = []  # (tag, cell-field (n_cells,))
+    for name in ("k", "omega"):
+        fpath = tdir / name
+        if fpath.exists():
+            field = _read_field(fpath)
+            if field.shape[0] != n_cells:
+                sys.exit(f"mesh has {n_cells} cells but {name} has {field.shape[0]}")
+            turb_fields.append((name, field))
     print(f"mesh: {points.shape[0]} points, {face_off.size - 1} faces, "
-          f"{n_cells} cells")
+          f"{n_cells} cells"
+          + (f", sampling {', '.join(t for t, _ in turb_fields)}" if turb_fields else ""))
 
     face_a, face_n = face_planes(points, face_off, face_flat)
     pv_cells, pv_verts = _cell_vertex_pairs(
@@ -600,6 +620,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     u = sample_values(pts, points, cv_off, cv, vc_off, vc, centers, U, assigned)
     pv_ = sample_values(pts, points, cv_off, cv, vc_off, vc, centers, p, assigned)
+    turb_grid = [(tag, sample_values(pts, points, cv_off, cv, vc_off, vc,
+                                     centers, field, assigned))
+                 for tag, field in turb_fields]
     n_missing = int((assigned < 0).sum())
     print(f"zero-filled {n_missing}/{pts.shape[0]} voxels "
           f"(no containing cell / building interior)")
@@ -611,6 +634,11 @@ def main(argv: list[str] | None = None) -> int:
                np.column_stack([pts, pv_]),
                header="x y z p", comments="# ", fmt="%.6f")
     print(f"wrote {out / 'grid_U.csv'} and {out / 'grid_p.csv'}")
+    for tag, vals in turb_grid:
+        csv = out / f"grid_{tag}.csv"
+        np.savetxt(csv, np.column_stack([pts, vals]),
+                   header=f"x y z {tag}", comments="# ", fmt="%.6f")
+        print(f"wrote {csv}")
     return 0
 
 

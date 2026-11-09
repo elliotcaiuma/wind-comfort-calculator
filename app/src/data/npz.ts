@@ -6,9 +6,12 @@
  *   | header dict padded to the 64-byte boundary | raw data.
  * The cache writes (all C-order, x-fastest, little-endian):
  *   velocity (N,3) f32 | pressure (N,) f32 | velocity_magnitude (N,) f32
+ *   k (N,) f32 | omega (N,) f32   [OPTIONAL — k-ω SST turbulence scalars,
+ *                                  present only when the case was sampled
+ *                                  with them; the B3 turbulence-viz feed]
  *   EXTENT_MIN (3,) i32 | EXTENT_MAX (3,) i32   [IJK index space]
  * Voxels inside the building are zero-filled by the converter.
- * f8 (float64) arrays are accepted too — the test fixture uses them.
+ * f8 (float64) arrays are accepted too — the tiny.npz fixture uses them.
  */
 import { unzipSync } from "fflate";
 
@@ -17,6 +20,13 @@ export interface CaseNpz {
   velocity: Float32Array;
   pressure: Float32Array;
   mag: Float32Array;
+  /** k-ω SST turbulent kinetic energy (N,). Absent (undefined) when the case
+   *  was not sampled with k — never zero-filled, so B3 can tell "no data" from
+   *  "zero TKE". */
+  k?: Float32Array;
+  /** k-ω SST specific dissipation rate (N,). Absent (undefined) when not
+   *  sampled, like {@link k}. */
+  omega?: Float32Array;
   /** IJK index bounds, inclusive. extent = (max - min + 1) per axis. */
   extentMin: [number, number, number];
   extentMax: [number, number, number];
@@ -107,6 +117,8 @@ export function loadCaseNpz(bytes: Uint8Array): CaseNpz {
     if (!f) throw new Error(`npz: missing entry ${k}.npy`);
     return f;
   };
+  // turbulence entries are optional — undefined (not an error) when absent
+  const maybeEntry = (k: string): Uint8Array | undefined => files[`${k}.npy`];
 
   // velocity's shape is authoritative: (N,3) — N voxels, x-fastest
   const velData = entry("velocity");
@@ -122,6 +134,18 @@ export function loadCaseNpz(bytes: Uint8Array): CaseNpz {
   const mag = new Float32Array(n);
   readNpy(entry("velocity_magnitude"), "velocity_magnitude", mag);
 
+  // k-ω SST turbulence scalars — read only when the .npz carries them (a case
+  // sampled before the k/omega thread-through simply has no k/omega entries)
+  const readOptional = (name: "k" | "omega"): Float32Array | undefined => {
+    const d = maybeEntry(name);
+    if (!d) return undefined;
+    const arr = new Float32Array(n);
+    readNpy(d, name, arr);
+    return arr;
+  };
+  const k = readOptional("k");
+  const omega = readOptional("omega");
+
   const extentMin = new Int32Array(3);
   readNpy(entry("EXTENT_MIN"), "EXTENT_MIN", extentMin);
   const extentMax = new Int32Array(3);
@@ -133,6 +157,8 @@ export function loadCaseNpz(bytes: Uint8Array): CaseNpz {
     mag,
     extentMin: triple(extentMin),
     extentMax: triple(extentMax),
+    ...(k !== undefined ? { k } : {}),
+    ...(omega !== undefined ? { omega } : {}),
   };
 }
 

@@ -10,6 +10,10 @@ import { loadCaseNpz } from "../src/data/npz";
 // EXTENT_MIN (0,0,0) i4, EXTENT_MAX (1,2,3) i4.
 const here = dirname(fileURLToPath(import.meta.url));
 const bytes = readFileSync(join(here, "fixtures", "tiny.npz"));
+// tiny_turb.npz: same velocity/pressure/magnitude/extents as tiny.npz, plus
+// the optional k-ω SST turbulence scalars (f32, (24,)): k = arange(24)*0.5+2.0,
+// omega = arange(24)*1.25+3.0.
+const turbBytes = readFileSync(join(here, "fixtures", "tiny_turb.npz"));
 
 describe("loadCaseNpz", () => {
   const c = loadCaseNpz(bytes);
@@ -38,5 +42,33 @@ describe("loadCaseNpz", () => {
 
   it("rejects truncated input", () => {
     expect(() => loadCaseNpz(bytes.slice(0, 40))).toThrow();
+  });
+
+  it("omits k/omega when the case was not sampled with them", () => {
+    // tiny.npz has no k/omega entries — undefined, not zero-filled, so a
+    // turbulence-viz consumer can tell "no data" from "zero TKE".
+    expect(c.k).toBeUndefined();
+    expect(c.omega).toBeUndefined();
+    expect("k" in c).toBe(false);
+    expect("omega" in c).toBe(false);
+  });
+});
+
+describe("loadCaseNpz with k-ω SST turbulence scalars", () => {
+  const t = loadCaseNpz(turbBytes);
+
+  it("decodes the optional k and omega arrays", () => {
+    expect(t.k).toHaveLength(24);
+    expect(t.omega).toHaveLength(24);
+    expect(t.k![0]).toBeCloseTo(2.0, 5);
+    expect(t.k![3]).toBeCloseTo(3.5, 5);
+    expect(t.omega![0]).toBeCloseTo(3.0, 5);
+    expect(t.omega![3]).toBeCloseTo(6.75, 5);
+  });
+
+  it("keeps velocity/pressure/mag identical to the non-turb fixture", () => {
+    expect(t.velocity).toEqual(loadCaseNpz(bytes).velocity);
+    expect(t.pressure).toEqual(loadCaseNpz(bytes).pressure);
+    expect(t.mag).toEqual(loadCaseNpz(bytes).mag);
   });
 });

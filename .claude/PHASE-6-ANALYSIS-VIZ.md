@@ -255,7 +255,16 @@ omits the section when absent — never blanks).
    `<select>` + a single-hue 16-sector **polar wind-rose** (SVG) + a Weibull k/A + dominant readout;
    UI-GUIDE §3l). The datasets are **approximate** demo profiles — the section caption says so.
 2. **`scripts/sample_grid.py`** — also sample **k** (and ω) alongside U/p. Small; re-run on
-   existing cases or at the next solve. *(Unlocks B3.)*
+   existing cases or at the next solve. *(Unlocks B3.)* ✅ **done 2026-11-09** — k/ω
+   **threaded end-to-end as NON-keying `.npz` arrays** (the cache key stays on the fixed
+   3-name output set, so existing entries need no re-solve / re-key): `sample_grid.py`
+   writes `grid_k.csv`/`grid_omega.csv` only when the case has k/ω (reuses `_read_field`
+   + `sample_values`); `convert_building_cfd.py` `TURB_OUTPUTS` (optional `--k-csv`/
+   `--omega-csv`, resampled in the `--web` path, listed in the sidecar `requested_outputs`);
+   `run_case.sh` appends the args when the CSVs exist; `data/npz.ts` `CaseNpz.k?`/`omega?`
+   (read only when present — `undefined`, never zero-filled, so B3 distinguishes "no data"
+   from "zero TKE"). The **render is B3's** — this seam stops at `CaseNpz`. No demo case
+   carries k/ω yet, so the live field appears at the next k-ω solve.
 3. **`postprocess_mesh.py`** (new) — read `polyMesh` (`points` / `faces` / `owner` /
    `neighbour` + the `checkMesh` level info), emit a compact **per-cell center + level + edge
    list** (+ optional skewness) as a new manifest block, gated by a cell-count LOD (skip the

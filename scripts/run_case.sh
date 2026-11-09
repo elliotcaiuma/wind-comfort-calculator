@@ -16,7 +16,7 @@
 #   5. decomposePar
 #   6. mpirun -np <procs> simpleFoam -parallel > log.simpleFoam 2>&1
 #   7. reconstructPar -latestTime
-#   8. foamToVTK + sample_grid.py -> postProcessing/grid/<t>/{grid_U,grid_p}.csv
+#   8. foamToVTK + sample_grid.py -> postProcessing/grid/<t>/{grid_U,grid_p[,grid_k,grid_omega]}.csv
 #   9. postprocess_forces.py     -> forces.json + grid.json
 #  10. convert_building_cfd.py   -> <key>.npz + <key>.json (+ <key>_cp.ply later)
 #
@@ -218,6 +218,17 @@ CONV_ARGS=(
     --mesh-quality "$CASE/mesh_quality.json"
     --output-dir "$CACHE_DIR"
 )
+# k-ω SST turbulence scalars: carried in the .npz (non-keying — NOT in the cache
+# key) when the solver produced them. sample_grid.py writes grid_k.csv /
+# grid_omega.csv alongside grid_U/grid_p; absent on a non-k-ω / laminar case.
+K_CSV="postProcessing/grid/$TS/grid_k.csv"
+if [ -f "$K_CSV" ]; then
+    CONV_ARGS+=(--k-csv "$K_CSV")
+fi
+OMEGA_CSV="postProcessing/grid/$TS/grid_omega.csv"
+if [ -f "$OMEGA_CSV" ]; then
+    CONV_ARGS+=(--omega-csv "$OMEGA_CSV")
+fi
 # floating building: distinct cache key via the floatHeight app_state attr
 if [ "$FH" != "0" ]; then
     CONV_ARGS+=(--float-height "$FH")

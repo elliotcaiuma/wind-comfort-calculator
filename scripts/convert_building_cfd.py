@@ -7,6 +7,8 @@ disk: RTWT `scripts/convert_cube_cfd.py` + the surviving cache examples.
 
 Cache contract (do not change without updating CLAUDE.md):
   <key>.npz   float32: velocity (N,3), pressure (N,), velocity_magnitude (N,),
+              k (N,) / omega (N,) (OPTIONAL — k-ω SST turbulence scalars, present
+              only when the case was sampled with them),
               int32:   EXTENT_MIN (3,), EXTENT_MAX (3,)   [IJK index space]
   <key>.json  {prim_path, requested_outputs, app_state, created, grid, forces?, mesh_quality?}
   <key>_cp.ply  (optional) same geometry as the surface PLY + float rgb
@@ -31,6 +33,8 @@ Usage (OpenFOAM-sampled CSVs):
       --origin -60 -60 0 --spacing 1.895 1.25 1.587 --extent 96 96 64 \
       --wind-direction "az=270;el=0" --wind-speed 10 \
       --terrain Open --building-config tower_smooth \
+      [--k-csv case/postProcessing/sample/0/grid_k.csv \
+       --omega-csv case/postProcessing/sample/0/grid_omega.csv] \
       [--forces case/forces.json] \
       [--mesh-quality case/mesh_quality.json] \
       [--surface-ply data/building_meshes/tower_smooth.ply \
@@ -53,7 +57,13 @@ import numpy as np
 
 RHO_DEFAULT = 1.225  # kg/m3 (SI, per RTWT convention)
 PRIM_PATH = "/World/Inference"
+# The three RTWT-runtime outputs that feed the cache KEY. Kept fixed: adding a
+# field to the key would re-key every pre-turbulence case and break the 16-char
+# keys the viewer already resolves (backward compatibility).
 OUTPUTS = ["nvdb_pressure", "nvdb_velocity", "nvdb_velocity_magnitude"]
+# Optional k-ω SST turbulence outputs — carried in the .npz + listed in the
+# sidecar when present, but deliberately EXCLUDED from the key (see above).
+TURB_OUTPUTS = {"k": "nvdb_k", "omega": "nvdb_omega"}
 APP_STATE_PREFIX = "omni:rtwt:app_state:"
 FIXED_ATTRS = {"mirrors": "On", "rims": "Standard", "spoiler": "On"}
 
@@ -155,47 +165,66 @@ def _grid_indices(xyz: np.ndarray, origin: np.ndarray, spacing: np.ndarray) -> n
 
 
 def load_fields_openfoam(
-    u_csv: Path, p_csv: Path, origin, spacing, extent
-) -> tuple[np.ndarray, np.ndarray]:
-    """Fit sampled (x,y,z,Ux,Uy,Uz) and (x,y,z,p) CSVs onto the regular grid.
+    u_csv: Path, p_csv: Path, origin, spacing, extent,
+    k_csv: Path | None = None, omega_csv: Path | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Fit sampled (x,y,z,Ux,Uy,Uz) and (x,y,z,p) CSVs (+ optional
+    (x,y,z,k) / (x,y,z,omega)) onto the regular grid.
 
     The `array` sample set drops points whose findCell() == -1 (inside the
     building), so fewer than nx*ny*nz rows are expected; missing voxels stay 0
     (zero velocity and gauge pressure in the solid — the physically sensible
     fill for streamlines/slices, which mask the building bbox anyway).
-    Returns (velocity (N,3) f64, pressure (N,) f64) in x-fastest order."""
+    `k_csv` / `omega_csv` (the k-ω SST turbulence scalars) are optional and
+    sampled on the SAME grid; when absent their arrays are None.
+    Returns (velocity (N,3) f64, pressure (N,) f64, k (N,) f64 or None,
+    omega (N,) f64 or None) in x-fastest order."""
     nx, ny, nz = extent
     n = nx * ny * nz
     u = _read_grid_csv(u_csv, 6)
-    p = _read_grid_csv(p_csv, 4)
-    if len(u) != len(p):
-        raise ValueError(f"U rows {len(u)} != p rows {len(p)} (same grid expected)")
     if len(u) > n:
         raise ValueError(f"grid has {nx}x{ny}x{nz}={n} voxels, got {len(u)} rows")
     iu = _grid_indices(u[:, :3], origin, spacing)
-    ip = _grid_indices(p[:, :3], origin, spacing)
-    for tag, i in (("U", iu), ("p", ip)):
+    if (iu < 0).any() or (iu >= np.array(extent)).any():
+        bad = int((iu < 0).any(axis=1).sum() + (iu >= np.array(extent)).any(axis=1).sum())
+        raise ValueError(f"U: {bad} sample points fall outside the grid bounds")
+    key_u = iu[:, 0] + iu[:, 1] * nx + iu[:, 2] * nx * ny
+    if len(np.unique(key_u)) != len(key_u):
+        raise ValueError("duplicate sample points (non-unique grid voxels)")
+    vel = np.zeros((n, 3))
+    vel[key_u] = u[:, 3:]
+
+    def fit_scalar(csv: Path, tag: str) -> np.ndarray:
+        a = _read_grid_csv(csv, 4)
+        if len(a) != len(u):
+            raise ValueError(f"{tag} rows {len(a)} != U rows {len(u)} (same grid expected)")
+        i = _grid_indices(a[:, :3], origin, spacing)
         if (i < 0).any() or (i >= np.array(extent)).any():
             bad = int((i < 0).any(axis=1).sum() + (i >= np.array(extent)).any(axis=1).sum())
             raise ValueError(f"{tag}: {bad} sample points fall outside the grid bounds")
-    key_u = iu[:, 0] + iu[:, 1] * nx + iu[:, 2] * nx * ny
-    key_p = ip[:, 0] + ip[:, 1] * nx + ip[:, 2] * nx * ny
-    if len(np.unique(key_u)) != len(key_u) or len(np.unique(key_p)) != len(key_p):
-        raise ValueError("duplicate sample points (non-unique grid voxels)")
-    vel = np.zeros((n, 3))
-    pres = np.zeros(n)
-    vel[key_u] = u[:, 3:]
-    pres[key_p] = p[:, 3]
-    return vel, pres
+        key = i[:, 0] + i[:, 1] * nx + i[:, 2] * nx * ny
+        if len(np.unique(key)) != len(key):
+            raise ValueError(f"{tag}: duplicate sample points (non-unique grid voxels)")
+        out = np.zeros(n)
+        out[key] = a[:, 3]
+        return out
+
+    pres = fit_scalar(p_csv, "p")
+    k = fit_scalar(k_csv, "k") if k_csv is not None else None
+    omega = fit_scalar(omega_csv, "omega") if omega_csv is not None else None
+    return vel, pres, k, omega
 
 
-def load_fields_npz(npz_path: Path) -> tuple[np.ndarray, np.ndarray]:
+def load_fields_npz(npz_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
     d = np.load(npz_path)
     vel = d["velocity"].astype(np.float64)
     pres = d["pressure"].astype(np.float64)
     if vel.shape[0] != pres.shape[0]:
         raise ValueError("npz: velocity and pressure row counts differ")
-    return vel, pres
+    # carry the turbulence scalars through a re-conversion when already present
+    k = d["k"].astype(np.float64) if "k" in d.files else None
+    omega = d["omega"].astype(np.float64) if "omega" in d.files else None
+    return vel, pres, k, omega
 
 
 def load_fields_vtk(vtk_path: Path, origin, spacing, extent) -> tuple[np.ndarray, np.ndarray]:
@@ -215,10 +244,31 @@ def load_fields_vtk(vtk_path: Path, origin, spacing, extent) -> tuple[np.ndarray
     u = np.asarray(mesh["velocity"], dtype=np.float64)
     vel[key] = u if u.ndim == 1 else np.stack([u[0], u[1], u[2]], axis=1)
     pres[key] = np.asarray(mesh["pressure"], dtype=np.float64).ravel()
-    return vel, pres
+    return vel, pres, None, None  # turbulence scalars are CSV/npz-sourced only
 
 
 # --------------------------------------------------------------------------- web
+
+
+def _resample_grid(nx: int, ny: int, nz: int, new) -> np.ndarray:
+    """Float sample coords g (new0,new1,new2,3) spanning a flat x-fastest grid
+    of (nx,ny,nz) resampled to `new` — shared by downsample + _resample_scalar
+    so the grid construction can't drift between them."""
+    gx = np.linspace(0, nx - 1, new[0])[:, None, None]
+    gy = np.linspace(0, ny - 1, new[1])[None, :, None]
+    gz = np.linspace(0, nz - 1, new[2])[None, None, :]
+    return np.stack(np.broadcast_arrays(gx, gy, gz), axis=-1)  # (nx', ny', nz', 3)
+
+
+def _resample_scalar(flat: np.ndarray, extent, new) -> np.ndarray:
+    """Trilinear-resample a flat x-fastest scalar field (N,) to grid `new`.
+    Returns (new,) f64 in the same flat layout. No-op passthrough (same array)
+    when the grid is unchanged."""
+    nx, ny, nz = extent
+    if tuple(new) == (nx, ny, nz):
+        return flat
+    a3 = flat.reshape(nz, ny, nx).transpose(2, 1, 0)
+    return _trilinear(a3, _resample_grid(nx, ny, nz, new)).ravel().astype(np.float64)
 
 
 def downsample(vel: np.ndarray, pres: np.ndarray, extent, target_max: int):
@@ -234,10 +284,7 @@ def downsample(vel: np.ndarray, pres: np.ndarray, extent, target_max: int):
     # flat x-fastest (ix + iy*nx + iz*nx*ny) -> indexable as [ix, iy, iz]
     a3 = vel.reshape(nz, ny, nx, 3).transpose(2, 1, 0, 3)
     b3 = pres.reshape(nz, ny, nx).transpose(2, 1, 0)
-    gx = np.linspace(0, nx - 1, new[0])[:, None, None]
-    gy = np.linspace(0, ny - 1, new[1])[None, :, None]
-    gz = np.linspace(0, nz - 1, new[2])[None, None, :]
-    g = np.stack(np.broadcast_arrays(gx, gy, gz), axis=-1)  # (nx', ny', nz', 3)
+    g = _resample_grid(nx, ny, nz, new)
     newv = np.stack([_trilinear(a3[..., c], g) for c in range(3)], axis=-1)
     newp = _trilinear(b3, g)
     return (
@@ -372,6 +419,12 @@ def main(argv=None) -> int:
     ap.add_argument("--input-format", choices=["openfoam", "npz", "vtk"], required=True)
     ap.add_argument("--u-csv", type=Path)
     ap.add_argument("--p-csv", type=Path)
+    ap.add_argument("--k-csv", type=Path,
+                    help="sampled `x y z k` CSV — k-ω SST TKE (optional; "
+                         "carried in the .npz, not in the cache key)")
+    ap.add_argument("--omega-csv", type=Path,
+                    help="sampled `x y z omega` CSV — k-ω SST dissipation "
+                         "(optional; carried in the .npz, not in the cache key)")
     ap.add_argument("--npz", type=Path)
     ap.add_argument("--vtk", type=Path)
     ap.add_argument("--origin", type=float, nargs=3, default=[0.0, 0.0, 0.0])
@@ -404,11 +457,14 @@ def main(argv=None) -> int:
     if args.input_format == "openfoam":
         if not args.u_csv or not args.p_csv:
             ap.error("openfoam input needs --u-csv and --p-csv")
-        vel, pres = load_fields_openfoam(args.u_csv, args.p_csv, origin, spacing, extent)
+        vel, pres, k, omega = load_fields_openfoam(
+            args.u_csv, args.p_csv, origin, spacing, extent,
+            k_csv=args.k_csv, omega_csv=args.omega_csv,
+        )
     elif args.input_format == "npz":
         if not args.npz:
             ap.error("npz input needs --npz")
-        vel, pres = load_fields_npz(args.npz)
+        vel, pres, k, omega = load_fields_npz(args.npz)
         d = np.load(args.npz)
         if "EXTENT_MAX" in d.files:
             extent = tuple(int(v) + 1 for v in d["EXTENT_MAX"])
@@ -420,11 +476,17 @@ def main(argv=None) -> int:
     else:
         if not args.vtk:
             ap.error("vtk input needs --vtk")
-        vel, pres = load_fields_vtk(args.vtk, origin, spacing, extent)
+        vel, pres, k, omega = load_fields_vtk(args.vtk, origin, spacing, extent)
 
     velocity = vel.astype("<f4")
     pressure = pres.astype("<f4")
     vmag = np.linalg.norm(velocity, axis=1).astype("<f4")
+    # optional turbulence scalars -> f4 arrays keyed by field name ({} when absent)
+    turb = {
+        tag: arr.astype("<f4")
+        for tag, arr in (("k", k), ("omega", omega))
+        if arr is not None
+    }
     nx, ny, nz = extent
     ext_min = np.array([0, 0, 0], dtype="<i4")
     ext_max = np.array([nx - 1, ny - 1, nz - 1], dtype="<i4")
@@ -439,10 +501,15 @@ def main(argv=None) -> int:
         terrain=args.terrain,
         float_height=args.float_height,
     )
+    # key stays on the fixed OUTPUTS (3 RTWT outputs) — the turbulence scalars
+    # are non-keying, so a case keeps its key whether or not it carries k/omega
     key = cache_key(app_state_plain)
+    # sidecar lists every output actually in the .npz (the 3 keying ones + any
+    # turbulence scalars present) so it accurately describes the file
+    requested = list(OUTPUTS) + [TURB_OUTPUTS[t] for t in turb]
     sidecar = {
         "prim_path": PRIM_PATH,
-        "requested_outputs": OUTPUTS,
+        "requested_outputs": requested,
         "app_state": {f"{APP_STATE_PREFIX}{k}": v for k, v in app_state_plain.items()},
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "grid": {
@@ -466,6 +533,7 @@ def main(argv=None) -> int:
         velocity_magnitude=vmag,
         EXTENT_MIN=ext_min,
         EXTENT_MAX=ext_max,
+        **turb,
     )
     json_path.write_text(json.dumps(sidecar, indent=2))
     print(f"cache key: {key}")
@@ -480,6 +548,10 @@ def main(argv=None) -> int:
 
     if args.web:
         wvel, wpres, wext = downsample(vel, pres, extent, args.web)
+        # turbulence scalars resample on the same grid as pressure, so a --web
+        # copy carries k/omega consistently with the full-res field (passthrough
+        # when the grid is unchanged)
+        wturb = {t: _resample_scalar(a, extent, wext) for t, a in turb.items()}
         wdir = args.web_output_dir or args.output_dir
         wdir.mkdir(parents=True, exist_ok=True)
         wnx, wny, wnz = wext
@@ -492,6 +564,7 @@ def main(argv=None) -> int:
             velocity_magnitude=np.linalg.norm(wvel, axis=1).astype("<f4"),
             EXTENT_MIN=np.array([0, 0, 0], dtype="<i4"),
             EXTENT_MAX=np.array([wnx - 1, wny - 1, wnz - 1], dtype="<i4"),
+            **{t: a.astype("<f4") for t, a in wturb.items()},
         )
         wside = dict(sidecar)
         # downsample keeps the first+last point (np.linspace(0, n-1, new)), so

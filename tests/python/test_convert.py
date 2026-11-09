@@ -58,10 +58,13 @@ def test_key_no_collision_across_24_directions():
 
 # ------------------------------------------------------------- synthetic fields
 
-def make_grid(tmp: Path, nx=4, ny=3, nz=2, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0)):
+def make_grid(tmp: Path, nx=4, ny=3, nz=2, origin=(0.0, 0.0, 0.0), spacing=(1.0, 1.0, 1.0), turb=False):
     ox, oy, oz = origin
     sx, sy, sz = spacing
     u_lines, p_lines = [], []
+    k_lines = omega_lines = None
+    if turb:
+        k_lines, omega_lines = [], []
     for iz in range(nz):
         for iy in range(ny):
             for ix in range(nx):  # x-fastest
@@ -70,8 +73,15 @@ def make_grid(tmp: Path, nx=4, ny=3, nz=2, origin=(0.0, 0.0, 0.0), spacing=(1.0,
                 p = -(ix + 2 * iy + 3 * iz)
                 u_lines.append(f"{x} {y} {z} {ux} {uy} {uz}")
                 p_lines.append(f"{x} {y} {z} {p}")
+                if turb:
+                    # distinct ramps so a wrong-axis fit is caught
+                    k_lines.append(f"{x} {y} {z} {100.0 + ix + 2 * iy + 3 * iz}")
+                    omega_lines.append(f"{x} {y} {z} {200.0 + ix - iy + 0.5 * iz}")
     (tmp / "u.csv").write_text("\n".join(u_lines))
     (tmp / "p.csv").write_text("\n".join(p_lines))
+    if turb:
+        (tmp / "k.csv").write_text("\n".join(k_lines))
+        (tmp / "omega.csv").write_text("\n".join(omega_lines))
 
 
 def test_openfoam_roundtrip(tmp_path):
@@ -106,6 +116,116 @@ def test_openfoam_roundtrip(tmp_path):
         "origin": [0.0, 0.0, 0.0], "spacing": [1.0, 1.0, 1.0], "dims": [4, 3, 2]
     }
     assert "created" in side and len(side["requested_outputs"]) == 3
+    # no --k-csv/--omega-csv -> no turbulence arrays (the pre-turbulence default)
+    assert "k" not in npz.files and "omega" not in npz.files
+
+
+def test_openfoam_turbulence_roundtrip(tmp_path):
+    """k-ω SST scalars sampled alongside U/p: carried in the .npz (f32, correct
+    x-fastest values), the cache key UNCHANGED (turbulence is non-keying), and
+    the sidecar lists them."""
+    make_grid(tmp_path, turb=True)
+    out = run_conv(
+        "--input-format", "openfoam",
+        "--u-csv", str(tmp_path / "u.csv"),
+        "--p-csv", str(tmp_path / "p.csv"),
+        "--k-csv", str(tmp_path / "k.csv"),
+        "--omega-csv", str(tmp_path / "omega.csv"),
+        "--origin", "0", "0", "0",
+        "--spacing", "1", "1", "1",
+        "--extent", "4", "3", "2",
+        "--wind-direction", "az=270;el=0",
+        "--wind-speed", "10",
+        "--building-config", "tower_smooth",
+        "--output-dir", str(tmp_path / "cache"),
+    )
+    # KEY unchanged: turbulence is non-keying -> the same on-ground tower golden
+    # key as the no-turbulence case
+    assert "dc799526c5707992" in out
+    npz = np.load(tmp_path / "cache" / "dc799526c5707992.npz")
+    assert npz["k"].dtype == np.float32
+    assert npz["omega"].dtype == np.float32
+    assert npz["k"].shape == (24,) and npz["omega"].shape == (24,)
+    # x-fastest: first row = (ix=0,iy=0,iz=0) -> k=100, omega=200
+    assert np.isclose(npz["k"][0], 100.0, atol=1e-4)
+    assert np.isclose(npz["omega"][0], 200.0, atol=1e-4)
+    # a non-zero interior slot (ix=1,iy=2,iz=0) -> slot 1+2*4=9
+    # k = 100+1+4+0 = 105 ; omega = 200+1-2+0 = 199
+    assert np.isclose(npz["k"][9], 105.0, atol=1e-4)
+    assert np.isclose(npz["omega"][9], 199.0, atol=1e-4)
+    side = json.loads((tmp_path / "cache" / "dc799526c5707992.json").read_text())
+    assert side["requested_outputs"] == [
+        "nvdb_pressure", "nvdb_velocity", "nvdb_velocity_magnitude",
+        "nvdb_k", "nvdb_omega",
+    ]
+
+
+def test_web_copies_turbulence(tmp_path):
+    """--web resamples the turbulence scalars too, so the web copy carries
+    k/omega at the reduced resolution (a uniform field stays uniform); the
+    full-res copy also carries them."""
+    n = 16
+    u_lines, p_lines, k_lines, o_lines = [], [], [], []
+    for iz in range(n):
+        for iy in range(n):
+            for ix in range(n):
+                u_lines.append(f"{ix} {iy} {iz} 10.0 0.0 0.0")
+                p_lines.append(f"{ix} {iy} {iz} 5.0")
+                k_lines.append(f"{ix} {iy} {iz} 4.2")
+                o_lines.append(f"{ix} {iy} {iz} 1.7")
+    (tmp_path / "u.csv").write_text("\n".join(u_lines))
+    (tmp_path / "p.csv").write_text("\n".join(p_lines))
+    (tmp_path / "k.csv").write_text("\n".join(k_lines))
+    (tmp_path / "o.csv").write_text("\n".join(o_lines))
+    wdir = tmp_path / "web"
+    run_conv(
+        "--input-format", "openfoam",
+        "--u-csv", str(tmp_path / "u.csv"),
+        "--p-csv", str(tmp_path / "p.csv"),
+        "--k-csv", str(tmp_path / "k.csv"),
+        "--omega-csv", str(tmp_path / "o.csv"),
+        "--origin", "0", "0", "0",
+        "--spacing", "1", "1", "1",
+        "--extent", str(n), str(n), str(n),
+        "--wind-direction", "az=270;el=0",
+        "--wind-speed", "10",
+        "--building-config", "tower_smooth",
+        "--web", "8",
+        "--web-output-dir", str(wdir),
+        "--output-dir", str(tmp_path / "cache"),
+    )
+    # web copy: same key, at 8^3, uniform k/omega
+    wnpz = np.load(wdir / "dc799526c5707992.npz")
+    assert wnpz["EXTENT_MAX"].tolist() == [7, 7, 7]
+    assert wnpz["k"].shape == (8 ** 3,)
+    assert np.allclose(wnpz["k"], 4.2, atol=1e-5)
+    assert np.allclose(wnpz["omega"], 1.7, atol=1e-5)
+    # full-res copy: at 16^3, uniform k/omega
+    full = np.load(tmp_path / "cache" / "dc799526c5707992.npz")
+    assert full["k"].shape == (16 ** 3,)
+    assert np.allclose(full["k"], 4.2, atol=1e-5)
+
+
+def test_resample_scalar_uniform_and_passthrough():
+    # the turbulence web-resampler keeps a uniform field uniform (mirrors
+    # test_web_downsample for a scalar) and is a passthrough on an unchanged grid
+    n = 16
+    f = np.full(n ** 3, 7.5)
+    out = conv._resample_scalar(f, (n, n, n), (8, 8, 8))
+    assert out.shape == (512,)
+    assert np.allclose(out, 7.5, atol=1e-6)
+    assert conv._resample_scalar(f, (n, n, n), (n, n, n)) is f
+
+
+def test_resample_scalar_linear_field():
+    # trilinear is exact for a linear-in-x scalar: k(x)=3x stays k(x)=3x after
+    # the axis-aligned resample (a wrong-axis swap would break this)
+    nx = 16
+    x = np.linspace(0.0, 15.0, nx)
+    f = (3.0 * x).copy()  # ny=nz=1 -> flat layout is (nx,)
+    out = conv._resample_scalar(f, (nx, 1, 1), (8, 1, 1))
+    xnew = np.linspace(0.0, 15.0, 8)
+    assert np.allclose(out, 3.0 * xnew, atol=1e-6)
 
 
 def test_mesh_quality_merged_into_sidecar(tmp_path):

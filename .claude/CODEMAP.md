@@ -35,7 +35,7 @@ three.js or DOM anywhere else here.
 | `cachekey.ts` | 16-hex-char case key — **must byte-match** `scripts/convert_building_cfd.py` | P |
 | `cases.ts` | `CaseEntry` / `GridInfo` / `ForcesInfo` model + manifest & sidecar parsing | P |
 | `metrics.ts` | Lawson comfort, facade Cp, percentile (port of RTWT `wind_metrics.py`) | P |
-| `npz.ts` | `.npz` (float32) loader via `fflate` | P |
+| `npz.ts` | `.npz` (float32) loader via `fflate` — `CaseNpz { velocity, pressure, mag, extentMin, extentMax, k?, omega? }`; the **optional `k`/`omega`** (k-ω SST TKE + dissipation, (N,)) are read only when the `.npz` carries them (a case sampled before the §4.2 thread-through has no `k`/`omega` entries → `undefined`, never zero-filled, so a turbulence-viz consumer can tell "no data" from "zero TKE"); **non-keying** — the cache key stays on the fixed 3-name output set | P |
 | `objectModel.ts` | uploaded-object model — `UploadedObject` record + `defaultName`/`cleanName` (pure; the P3.3 IndexedDB store persists it) | P |
 | `objectStore.ts` | IndexedDB persistence for uploads — `add · list · get · rename · remove` (browser API, fact-checked) | S |
 | `plyBase64.ts` | base64 of an object's PLY / a solved field's npz — `plyBytesToBase64(ArrayBuffer)` (chunked `btoa` over 0x8000-byte slices; a PLY can be MBs) + `base64ToBytes` (the inverse — a portable `.wcc`'s embedded payloads decode on open, `atob`-based so a corrupt payload THROWS, which `adoptOpen` turns into an honest "file is corrupt" status) | P |
@@ -198,6 +198,10 @@ staged case and are skipped when `app/public/cache` isn't staged.
 - **Why did a job fail / what do I change in SETUP?** → `solve/failure.ts`
   (the classifier — summary + actionable hint) with `data/meshEstimate.ts`
   (the pre-solve cell budget + the scale sanity warning).
+- **Where are the k-ω turbulence scalars sampled and read?** → `sample_grid.py`
+  (writes `grid_k.csv`/`grid_omega.csv` only when the case has k/ω) →
+  `convert_building_cfd.py` (`TURB_OUTPUTS`, optional + **non-keying**) →
+  `data/npz.ts` `CaseNpz.k?`/`omega?`. The render (B3) is the consumer.
 
 ## Contracts (silent-to-break, expensive to rediscover)
 
@@ -233,6 +237,11 @@ staged case and are skipped when `app/public/cache` isn't staged.
   `postprocess_*.py`) · type it in `data/cases.ts` · render it in `ui/metricsPanel.ts`.
 - **Change a cache field** → `data/cachekey.ts` **and** `scripts/convert_building_cfd.py`
   **and** both golden-vector test files.
+- **Add a NON-keying `.npz` array** (the §4.2 k/ω turbulence scalars, the B3 feed) →
+  `scripts/sample_grid.py` + `scripts/convert_building_cfd.py` (`TURB_OUTPUTS`, optional)
+  + `data/npz.ts` optional `CaseNpz` field. The cache key stays on the fixed 3-name
+  output set, so **no** key change and **no** re-key of existing entries — an old `.npz`
+  without the array simply loads it as `undefined`.
 - **Restyle any control** → read `UI-GUIDE.md` first.
 
 ## Verifying

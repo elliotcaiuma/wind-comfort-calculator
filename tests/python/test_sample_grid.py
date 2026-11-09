@@ -42,9 +42,15 @@ def _hex_block(
     cell0: tuple,
     u_of_center,
     p_of_center,
+    k_of_center=None,
+    omega_of_center=None,
 ) -> Path:
     """Write a synthetic case: nx x ny x nz hex cells of `size` m starting
     at `cell0`, with per-cell U/p from the given center-value functions.
+
+    `k_of_center` / `omega_of_center` (default None) optionally add the
+    k-ω SST turbulence scalar fields, so a test can exercise the optional
+    grid_k / grid_omega sampling.
 
     Face windings are owner->neighbour (the OpenFOAM invariant), so the
     containment sign test has well-defined outward normals.
@@ -142,6 +148,11 @@ def _hex_block(
 
     ncells = nx * ny * nz
     u_lines, p_lines = [], []
+    k_lines = omega_lines = None
+    if k_of_center is not None:
+        k_lines = []
+    if omega_of_center is not None:
+        omega_lines = []
     for k in range(nz):
         for j in range(ny):
             for i in range(nx):
@@ -151,6 +162,19 @@ def _hex_block(
                 ux, uy, uz = u_of_center(cx, cy, cz)
                 u_lines.append(f"    ({ux} {uy} {uz})")
                 p_lines.append(f"    {p_of_center(cx, cy, cz)}")
+                if k_lines is not None:
+                    k_lines.append(f"    {k_of_center(cx, cy, cz)}")
+                if omega_lines is not None:
+                    omega_lines.append(f"    {omega_of_center(cx, cy, cz)}")
+
+    def _scalar(name: str, dims: str, lines: list) -> None:
+        (case / "500" / name).write_text(
+            _hdr(name, "volScalarField")
+            + f"dimensions      {dims};\n\n"
+            + f"internalField   nonuniform List<scalar>\n{ncells}\n(\n"
+            + "\n".join(lines)
+            + "\n);\n\nboundaryField\n{\n}\n"
+        )
 
     (case / "500" / "U").write_text(
         _hdr("U", "volVectorField")
@@ -159,13 +183,11 @@ def _hex_block(
         + "\n".join(u_lines)
         + "\n);\n\nboundaryField\n{\n}\n"
     )
-    (case / "500" / "p").write_text(
-        _hdr("p", "volScalarField")
-        + "dimensions      [0 2 -2 0 0 0 0];\n\n"
-        + f"internalField   nonuniform List<scalar>\n{ncells}\n(\n"
-        + "\n".join(p_lines)
-        + "\n);\n\nboundaryField\n{\n}\n"
-    )
+    _scalar("p", "[0 2 -2 0 0 0 0]", p_lines)
+    if k_lines is not None:
+        _scalar("k", "[0 2 -2 0 0 0 0]", k_lines)
+    if omega_lines is not None:
+        _scalar("omega", "[0 0 -1 0 0 0 0]", omega_lines)
 
     (case / "case_info.json").write_text(json.dumps({"domain": domain}))
     return case
@@ -368,6 +390,51 @@ def test_hole_flow_inside_bbox_kept(tmp_path):
     assert _row(p, 0.5, 0.5, 0.5)[3] == pytest.approx(101.0)
     assert np.allclose(_row(u, 0.5, 1.5, 0.5)[3:], (1.0, 1.0, 1.0))
     assert _row(p, 0.5, 1.5, 0.5)[3] == pytest.approx(101.0)
+
+
+def test_sample_grid_turbulence_scalars(tmp_path):
+    """k-ω SST turbulence scalars: sampled alongside U/p when the case has
+    them, zero-filled outside the mesh like U/p. k(x,y,z)=x+2y+3z,
+    omega(x,y,z)=10x; the single cell center is (1,1,1) -> k=6, omega=10."""
+    case = _hex_block(
+        tmp_path,
+        domain={"x": (0.0, 4.0), "y": (0.0, 4.0), "z": (0.0, 4.0)},
+        nx=1, ny=1, nz=1, size=2.0, cell0=(0.0, 0.0, 0.0),
+        u_of_center=lambda x, y, z: (1.0, 1.0, 1.0),
+        p_of_center=lambda x, y, z: 101.0,
+        k_of_center=lambda x, y, z: x + 2 * y + 3 * z,
+        omega_of_center=lambda x, y, z: 10.0 * x,
+    )
+    assert sg.main(["--case", str(case), "--time", "500", "--dims", "4", "4", "4"]) == 0
+    grid = case / "postProcessing/grid/500"
+    k = np.loadtxt(grid / "grid_k.csv", comments="#", ndmin=2)
+    om = np.loadtxt(grid / "grid_omega.csv", comments="#", ndmin=2)
+    assert k.shape == (64, 4)
+    assert om.shape == (64, 4)
+    # inside the cell: the cell-center value
+    assert _row(k, 0.5, 0.5, 0.5)[3] == pytest.approx(6.0)
+    assert _row(om, 0.5, 0.5, 0.5)[3] == pytest.approx(10.0)
+    # outside: zero-filled (no containing cell), same rule as U/p
+    assert _row(k, 2.5, 2.5, 0.5)[3] == 0.0
+    assert _row(om, 2.5, 2.5, 0.5)[3] == 0.0
+
+
+def test_sample_grid_turbulence_optional_absent(tmp_path):
+    """A case with no k/omega fields writes only grid_U/grid_p (no hard
+    failure, no empty turbulence CSVs) — the laminar / non-k-ω path."""
+    case = _hex_block(
+        tmp_path,
+        domain={"x": (0.0, 4.0), "y": (0.0, 4.0), "z": (0.0, 4.0)},
+        nx=1, ny=1, nz=1, size=2.0, cell0=(0.0, 0.0, 0.0),
+        u_of_center=lambda x, y, z: (1.0, 1.0, 1.0),
+        p_of_center=lambda x, y, z: 1.0,
+    )
+    assert sg.main(["--case", str(case), "--time", "500", "--dims", "4", "4", "4"]) == 0
+    grid = case / "postProcessing/grid/500"
+    assert (grid / "grid_U.csv").exists()
+    assert (grid / "grid_p.csv").exists()
+    assert not (grid / "grid_k.csv").exists()
+    assert not (grid / "grid_omega.csv").exists()
 
 
 def test_read_field_binary(tmp_path):
