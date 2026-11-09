@@ -247,7 +247,13 @@ omits the section when absent — never blanks).
 
 1. **Wind-rose dataset** — a small JSON of ~5–10 named cities (16-sector direction
    probabilities + Weibull `k`/`A`), built-in; CSV paste as an alternative. *(No solver change.
-   Unlocks A1/A2.)*
+   Unlocks A1/A2.)* ✅ **done 2026-11-09** — **built-in list only** (CSV/JSON import deferred to a
+   follow-up, §5): `data/windRose.ts` (pure — `WIND_ROSES`, 10 cities, 16-sector UNNORMALISED
+   direction-frequency weights + Weibull `k`/`A`; the seams A1/A2 sample: `probabilities` /
+   `dominantSector` / `sectorCenterAzimuth` / `normalizeSectors` / `windRoseByName`) + the Viewer's
+   **Wind climate** section (`ui/windRose.ts` `mountWindClimate` — a persistent aside block: a city
+   `<select>` + a single-hue 16-sector **polar wind-rose** (SVG) + a Weibull k/A + dominant readout;
+   UI-GUIDE §3l). The datasets are **approximate** demo profiles — the section caption says so.
 2. **`scripts/sample_grid.py`** — also sample **k** (and ω) alongside U/p. Small; re-run on
    existing cases or at the next solve. *(Unlocks B3.)*
 3. **`postprocess_mesh.py`** (new) — read `polyMesh` (`points` / `faces` / `owner` /
@@ -263,7 +269,8 @@ omits the section when absent — never blanks).
 
 ## 5. Open decisions
 
-- [ ] **Wind-rose source** — built-in city list only, or full CSV/JSON import from day one?
+- [x] **Wind-rose source** — **built-in city list only** (shipped §4.1, 2026-11-09); full
+      CSV/JSON import is the deferred follow-up.
 - [ ] **Default criteria** — Lawson 5% is our current snapshot; default the map to **Lawson**
       (consistency) or **AIJ 95%** (more common in practice), always showing the others on
       demand?

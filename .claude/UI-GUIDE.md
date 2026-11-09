@@ -95,6 +95,11 @@ page the top-bar blocks are always hidden.
    entirely without one.
 4. `.roi-block` — region-of-interest sliders + focus/reset buttons.
 5. `.point-inspector` — the point-probe inputs + readout.
+6. `.wind-climate` — the **Wind climate** block (Phase 6 §4.1, §3l): a site
+   wind-rose. A persistent sibling below the point inspector (the same
+   `border-top` separator), built once by `ui/windRose.ts` — a city `<select>`
+   (shared skin) + a 16-sector polar wind-rose (single accent hue) + a Weibull
+   k/A + dominant-direction readout.
 
 When adding an aside block, append it in this order and give it the shared
 `border-top: 1px solid #22303c` separator if it's a sibling below the body.
@@ -384,6 +389,33 @@ bridge the panel is unreachable** — the mouse crosses 8px that belong to
 neither card nor panel, the card's `:hover` drops, and the panel's
 `pointer-events: none` kicks in before the pointer can land on it. New
 hover-reveal surfaces must bridge their gap the same way.
+
+### 3l. Viewer Wind climate — site wind-rose (`.wind-climate`)
+
+Phase 6 §4.1. A PERSISTENT aside block below the point inspector (§1 item 6) —
+`ui/windRose.ts` `mountWindClimate` appends it once; `renderMetricsPanel` never
+rebuilds it, so the chosen city survives case reloads. It is the **site** wind
+climate (independent of the loaded field): a **city `<select>`** (the shared
+`#metrics select` skin) picking from the 10 built-in cities in `data/windRose.ts`
+(the default, index 0, is London), then a **polar wind-rose** (`.wr-rose`
+inline SVG, `max-width: 196px`, square via its viewBox) + a `dl.metrics` readout
+(Weibull `k` / `A` / **Dominant** direction + its share of time).
+
+The chart is dataviz "compare magnitude, one hue": a **single-series radial bar
+chart** — 16 thin accent (`#2a9df4`) spokes (`.wr-bar`, round caps), one per
+sector, bar length ∝ the share of time the wind comes from that direction (the
+most-frequent sector spans to the outer ring). It is CVD-immune by construction
+(one hue) and so needs **no legend** (the title + compass labels name it).
+Recessive concentric rings (`.wr-ring`, border-soft) mark 50% / 100% of the peak;
+8 compass labels (`.wr-label` — N NE E SE S SW W NW, text ink, never the series
+color) are the direct labels; each bar carries a native SVG `<title>` tooltip
+(`"SW · 14% of time"`). A one-line caption under the chart is the honest axis
+title ("bar length ∝ share of time … outer ring = most frequent") AND the
+honest-claims note that the datasets are approximate demo profiles.
+
+The chosen city is **session state** in a closure (a display choice, like the
+Grid toggle) — not persisted in the `BakeConfig`/`.wcc`. A1/A2 (comfort maps, a
+full wind-climate study) will sample the same `data/windRose.ts` seams.
 
 ## 4. The Display panel, row by row
 

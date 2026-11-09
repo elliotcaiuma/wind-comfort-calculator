@@ -26,6 +26,7 @@ import {
 } from "./ui/flowConfig";
 import { planeLayer, planeReach, resolveFlowPlane, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
+import { mountWindClimate } from "./ui/windRose";
 import { loadBuildingPly, parseBuildingPly, type BuildingMesh } from "./viewer/building";
 import { makeNav } from "./ui/nav";
 import {
@@ -226,6 +227,11 @@ async function main(): Promise<void> {
     pointInspector = buildPointInspector(metricsEl);
     pointInspector.setMode(coordMode); // follow the shared coordinate mode
   }
+
+  // wind-climate block (Phase 6 §4.1): a site wind-rose (16-sector direction
+  // frequencies + Weibull k/A) — a persistent sibling, appended after the point
+  // inspector, so it survives case reloads like the coordinate / point blocks.
+  if (metricsEl) mountWindClimate(metricsEl);
 
   // click-to-probe readout (tooltip; hidden until the first successful probe)
   const probeEl = document.createElement("div");
