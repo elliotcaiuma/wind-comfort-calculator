@@ -123,9 +123,10 @@ tick-ready (add ✅ at the right when it lands + live-verifies).
     domain box around the object — + a per-zone **cell-size readout** (base / wake / surface,
     m) beside the existing `~N cells` estimate. A "Mesh preview" toggle (session, on by
     default) shows/hides the box; it's the pre-solve analogue of the estimate. Seam:
-    `data/meshPreview.ts` (`meshRefinementPlan` + `wakeBoxOf`, reusing the calibrated
-    `meshEstimate.meshCellBreakdown`) → `ui/preview.ts` (`setMeshPreview` + amber `Box3Helper`)
-    → `ui/workbench.ts` (Mesh-section toggle + `.wb-meshplan` readout). **[done]**
+    `data/meshPreview.ts` (`wakeBoxOf` — the box's POSITION; the cell SIZES reuse the
+    calibrated `meshEstimate.meshCellBreakdown` directly, so the readout and the `~N cells`
+    total can't drift) → `ui/preview.ts` (`setMeshPreview` + amber `Box3Helper`) →
+    `ui/workbench.ts` (Mesh-section toggle + `.wb-meshplan` readout). **[done]**
   - **B1b — actual solved-mesh viz (Viewer, future).** A post step emits per-cell **center +
     refinement level** (+ optional skewness proxy) + an **edge list**; drawn as **one
     `LineSegments` call color-coded by level** (coarse → fine), with **LOD** + a

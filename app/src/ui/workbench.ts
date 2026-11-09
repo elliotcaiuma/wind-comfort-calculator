@@ -78,7 +78,8 @@ import {
 } from "../data/bakeConfig";
 import { thetaDeg } from "../data/cases";
 import {
-  estimateMeshCells,
+  meshCellBreakdown,
+  type MeshEstimateInput,
   MAX_MESH_CELLS,
   scaleSanityWarning,
   triangleSurfaceArea,
@@ -634,6 +635,22 @@ export function makeWorkbench(
     gridOn = !gridOn;
     gridTgl.classList.toggle("active", gridOn);
     preview.setGrid(gridOn);
+  });
+
+  // The "Mesh preview" toggle (Phase 6 B1) — show/hide the predicted
+  // refinement wake box in the SETUP 3D preview. Session display state like
+  // Grid: created once here (so it survives an object switch, which rebuilds
+  // the per-object sections) but APPENDED into the Mesh section's body in
+  // buildPerObjectSection. The per-zone cell-size readout it accompanies is
+  // per-object (it follows the selected object's config).
+  const { row: meshPreviewRow, tgl: meshPreviewTgl } = makeTglRow("Mesh preview");
+  meshPreviewTgl.classList.add("active"); // the preview starts on
+  let meshPreviewOn = true;
+  preview.setMeshPreview(meshPreviewOn); // the workbench owns the default — push it down on init
+  meshPreviewTgl.addEventListener("click", () => {
+    meshPreviewOn = !meshPreviewOn;
+    meshPreviewTgl.classList.toggle("active", meshPreviewOn);
+    preview.setMeshPreview(meshPreviewOn);
   });
 
   // The object switcher is a `<select>` dropdown (the viewer's case/velocity
@@ -1445,10 +1462,16 @@ export function makeWorkbench(
       blTgl.classList.toggle("active", cfg.boundaryLayer);
       commit();
     });
-    // The pre-solve mesh estimate (~N cells) — mirrors make_case.py's recipe
-    // (meshEstimate.ts, calibrated against a real medium solve). This is the
-    // number the server's MAX_CELLS guard refuses; over the cap it turns red
-    // here and runOne refuses the job before POSTing.
+    // The predicted per-zone cell sizes (Phase 6 B1) — base / wake / surface
+    // cell sizes (m) from the SAME breakdown as the total below, so they can't
+    // drift. The "Mesh preview" toggle (panel-level, above) shows/hides the
+    // amber wake box in the 3D preview; this readout is always shown.
+    const meshPlanReadout = document.createElement("div");
+    meshPlanReadout.className = "wb-meshplan";
+    // The pre-solve mesh estimate (~N cells) + the per-zone cell sizes — mirrors
+    // make_case.py's recipe (meshEstimate.ts, calibrated against a real medium
+    // solve). The total is the number the server's MAX_CELLS guard refuses;
+    // over the cap it turns red here and runOne refuses the job before POSTing.
     const estReadout = document.createElement("div");
     estReadout.className = "wb-estcells";
     function syncMeshEstimate(): void {
@@ -1459,20 +1482,19 @@ export function makeWorkbench(
         cfg.ground
       );
       const off = multiplierOffsets(placed, cfg.domainMult, cfg.domainInc, cfg.ground);
-      const est = meshCellsFor(
-        placed,
-        off,
-        baseSA * cfg.scale * cfg.scale,
-        cfg.meshRefinement
+      const b = meshCellBreakdown(
+        meshEstimateArgs(placed, off, baseSA * cfg.scale * cfg.scale, cfg.meshRefinement)
       );
       estReadout.textContent =
-        `~${est.toLocaleString("en-US")} cells` +
-        (est > MAX_MESH_CELLS
+        `~${b.total.toLocaleString("en-US")} cells` +
+        (b.total > MAX_MESH_CELLS
           ? ` — over the ${MAX_MESH_CELLS.toLocaleString("en-US")}-cell solver cap`
           : "");
-      estReadout.classList.toggle("over", est > MAX_MESH_CELLS);
+      estReadout.classList.toggle("over", b.total > MAX_MESH_CELLS);
+      meshPlanReadout.textContent =
+        `base ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m`;
     }
-    meshGroup.body.append(refineRow, blRow, estReadout);
+    meshGroup.body.append(refineRow, blRow, meshPreviewRow, meshPlanReadout, estReadout);
 
     // ---- Fluid phase (per object) ----
     // The fluid the case represents — density ρ + dynamic viscosity μ, set by
@@ -2554,19 +2576,20 @@ export function makeWorkbench(
     }
   }
 
-  /** The placed-box → estimate tail, shared by the SETUP Mesh readout and
-   *  the pre-solve cap block (SOLVING §8) so the two numbers can't drift:
-   *  per-axis domain span = the placed dim + that face's two clearances. */
-  function meshCellsFor(
+  /** The placed-box → estimate input, shared by the SETUP Mesh readout (the
+   *  total + the per-zone cell sizes) and the pre-solve cap block (SOLVING §8)
+   *  so the numbers can't drift: per-axis domain span = the placed dim + that
+   *  face's two clearances. */
+  function meshEstimateArgs(
     placed: BBox,
     domain: DomainOffsets,
     surfaceArea: number,
     refinement: MeshRefinement
-  ): number {
+  ): MeshEstimateInput {
     const w = placed.max[0]! - placed.min[0]!;
     const d = placed.max[1]! - placed.min[1]!;
     const h = placed.max[2]! - placed.min[2]!;
-    return estimateMeshCells({
+    return {
       dims: [w, d, h],
       domain: [
         w + domain.px + domain.nx,
@@ -2575,7 +2598,16 @@ export function makeWorkbench(
       ],
       surfaceArea,
       refinement,
-    });
+    };
+  }
+
+  function meshCellsFor(
+    placed: BBox,
+    domain: DomainOffsets,
+    surfaceArea: number,
+    refinement: MeshRefinement
+  ): number {
+    return meshCellBreakdown(meshEstimateArgs(placed, domain, surfaceArea, refinement)).total;
   }
 
   /** Raw PLY area per object id (file units) — a 16-job sweep parses the

@@ -20,6 +20,7 @@ import {
   type BakeConfig,
 } from "../data/bakeConfig";
 import { objectStore } from "../data/objectStore";
+import { wakeBoxOf } from "../data/meshPreview";
 import { parseBuildingPly } from "../viewer/building";
 import {
   bboxCenter,
@@ -70,6 +71,13 @@ export interface PreviewHandle {
    *  persists). `sizeGround` copies the grid's visibility onto any grid it
    *  recreates, so this one-shot set survives resizes + refits. */
   setGrid: (visible: boolean) => void;
+  /** Show / hide the predicted mesh-refinement wake box (the workbench's "Mesh
+   *  preview" toggle — session display state, not part of the `BakeConfig`, so
+   *  it never persists). The box is the near-building region snappyHexMesh
+   *  refills at base/2 (placed bbox ± WAKE_MARGIN, clamped to the domain); it
+   *  tracks the config through `rebuildAll`, so a later `setConfig`/`load`
+   *  keeps showing it if it's on. */
+  setMeshPreview: (visible: boolean) => void;
 }
 
 /** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
@@ -77,6 +85,26 @@ function disposeLine(line: THREE.LineSegments): void {
   line.geometry.dispose();
   const m = line.material;
   (Array.isArray(m) ? m : [m]).forEach((mm) => mm.dispose());
+}
+
+// A foam box → a three Box3: remap BOTH corners through `foamToThree` (which
+// flips the y sign, so the box's own min/max don't survive the remap) and take
+// min/max over both. The shared box build for the domain + wake wireframes.
+function threeBox3(foamBox: BBox): THREE.Box3 {
+  const a = foamToThree(foamBox.min);
+  const b = foamToThree(foamBox.max);
+  return new THREE.Box3(
+    new THREE.Vector3(
+      Math.min(a[0]!, b[0]!),
+      Math.min(a[1]!, b[1]!),
+      Math.min(a[2]!, b[2]!)
+    ),
+    new THREE.Vector3(
+      Math.max(a[0]!, b[0]!),
+      Math.max(a[1]!, b[1]!),
+      Math.max(a[2]!, b[2]!)
+    )
+  );
 }
 
 export function makePreview(container: HTMLElement): PreviewHandle {
@@ -123,7 +151,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   // per-object preview objects, each recreated by the control that changes it.
   let objMesh: THREE.Mesh | null = null;
   let domBox: THREE.LineSegments | null = null;
+  let wakeBox: THREE.LineSegments | null = null;
   let windArrow: THREE.ArrowHelper | null = null;
+  // the "Mesh preview" toggle (workbench session state) — on by default, so
+  // the predicted refinement zone is visible the moment an object loads.
+  let meshPreviewVisible = true;
 
   // the object's placed (baked) bbox for the current scale + flip + float.
   interface St {
@@ -199,20 +231,30 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     const placed = placedBox(st);
     const offsets = multiplierOffsets(placed, st.config.domainMult, st.config.domainInc, st.config.ground);
     const dom = domainBox(placed, offsets, st.config.ground);
-    const a = foamToThree(dom.min);
-    const b = foamToThree(dom.max);
-    const tmin = new THREE.Vector3(
-      Math.min(a[0]!, b[0]!),
-      Math.min(a[1]!, b[1]!),
-      Math.min(a[2]!, b[2]!)
-    );
-    const tmax = new THREE.Vector3(
-      Math.max(a[0]!, b[0]!),
-      Math.max(a[1]!, b[1]!),
-      Math.max(a[2]!, b[2]!)
-    );
-    domBox = new THREE.Box3Helper(new THREE.Box3(tmin, tmax), new THREE.Color(0x2a9df4));
+    domBox = new THREE.Box3Helper(threeBox3(dom), new THREE.Color(0x2a9df4));
     handles.scene.add(domBox);
+  }
+
+  // The predicted near-building refinement (wake) box — the placed bbox ±
+  // WAKE_MARGIN, clamped to the domain (make_case.py `wake_box`), the region
+  // snappyHexMesh refills at base/2. An amber wireframe (UI-GUIDE §6 warning
+  // amber) so it reads as the "refined zone" inside the blue domain box. Only
+  // drawn while the workbench's "Mesh preview" toggle is on; it rebuilds with
+  // the mesh + domain box, so it tracks flip/scale/ground/domain like them.
+  function rebuildWakeBox(): void {
+    if (!st) return;
+    if (wakeBox) {
+      handles.scene.remove(wakeBox);
+      disposeLine(wakeBox);
+      wakeBox = null;
+    }
+    if (!meshPreviewVisible) return;
+    const placed = placedBox(st);
+    const off = multiplierOffsets(placed, st.config.domainMult, st.config.domainInc, st.config.ground);
+    const dom = domainBox(placed, off, st.config.ground);
+    const wb = wakeBoxOf(placed, dom);
+    wakeBox = new THREE.Box3Helper(threeBox3(wb), new THREE.Color(0xe8b45a));
+    handles.scene.add(wakeBox);
   }
 
   // The freestream wind arrow: an arrow whose tail sits a short gap upstream of
@@ -249,6 +291,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   function rebuildAll(): void {
     rebuildMesh();
     rebuildDomainBox();
+    rebuildWakeBox();
     rebuildWindArrow();
   }
 
@@ -273,6 +316,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       handles.scene.remove(domBox);
       disposeLine(domBox);
       domBox = null;
+    }
+    if (wakeBox) {
+      handles.scene.remove(wakeBox);
+      disposeLine(wakeBox);
+      wakeBox = null;
     }
     if (windArrow) {
       handles.scene.remove(windArrow);
@@ -329,6 +377,10 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     },
     setGrid: (visible) => {
       handles.grid.visible = visible; // sizeGround preserves this across recreations
+    },
+    setMeshPreview: (visible) => {
+      meshPreviewVisible = visible;
+      rebuildWakeBox(); // show/hide the amber wake box for the loaded object
     },
   };
 }

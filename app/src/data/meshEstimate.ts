@@ -45,7 +45,8 @@ export interface MeshEstimateInput {
   refinement: MeshRefinement;
 }
 
-/** Upper-bound estimate of the snapped-mesh cell count.
+/** The per-refinement-zone breakdown of the snapped-mesh cell count (the
+ *  zones `make_case.py` actually generates):
  *
  *  background: the blockMesh hex, one cell per base per axis.
  *  wake: the near-building refinement box (placed bbox + WAKE_MARGIN,
@@ -55,11 +56,42 @@ export interface MeshEstimateInput {
  *  surfaceArea / cell². An upper bound (a real shell is thinner than a
  *  full-area layer), so erring high is the point: a solve we estimate
  *  under MAX_MESH_CELLS is safe, one we estimate over is likely to be
- *  refused. */
-export function estimateMeshCells(i: MeshEstimateInput): number {
+ *  refused.
+ *
+ *  Also returns each zone's CELL SIZE (m) — the `base` background hex,
+ *  `base/2` wake box, and `base/2^level` surface — which the SETUP mesh
+ *  preview shows alongside the counts. */
+export interface MeshCellBreakdown {
+  /** snappy build level (coarse 2 / medium 3 / fine 4); 0 for a degenerate object */
+  level: number;
+  /** background hex cell size (m) = placedMaxDim / BASE_CELL_FRACTION */
+  baseCell: number;
+  /** wake-box cell size (m) = baseCell / 2 */
+  wakeCell: number;
+  /** surface (refinementSurfaces) cell size (m) = baseCell / 2^level */
+  surfaceCell: number;
+  /** estimated cell count in each zone */
+  background: number;
+  wake: number;
+  shell: number;
+  total: number;
+}
+
+export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
   const [Lx, Ly, Lz] = i.dims;
   const maxDim = Math.max(Lx, Ly, Lz);
-  if (!(maxDim > 0)) return 0;
+  if (!(maxDim > 0)) {
+    return {
+      level: 0,
+      baseCell: 0,
+      wakeCell: 0,
+      surfaceCell: 0,
+      background: 0,
+      wake: 0,
+      shell: 0,
+      total: 0,
+    };
+  }
   const base = maxDim / BASE_CELL_FRACTION;
 
   let background = 1;
@@ -78,7 +110,22 @@ export function estimateMeshCells(i: MeshEstimateInput): number {
   for (let l = 1; l < L; l++) shell += i.surfaceArea / (c(l) * c(l));
   shell += (2 * i.surfaceArea) / (c(L) * c(L));
 
-  return Math.round(background + wake + shell);
+  return {
+    level: L,
+    baseCell: base,
+    wakeCell: base / 2,
+    surfaceCell: c(L),
+    background,
+    wake,
+    shell,
+    total: Math.round(background + wake + shell),
+  };
+}
+
+/** Upper-bound estimate of the snapped-mesh cell count (the breakdown's
+ *  `total`) — the SETUP readout + pre-solve cap block. */
+export function estimateMeshCells(i: MeshEstimateInput): number {
+  return meshCellBreakdown(i).total;
 }
 
 /** A scale-sanity warning for the Object setting: the real 2026-11-06

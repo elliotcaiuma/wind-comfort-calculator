@@ -339,6 +339,16 @@ label-shrunk **View** action (`.wb-jobview`, opened via
 - **`.wb-jobacts`** — the row's action cluster (`Re-run` with the object's
   CURRENT setup · `Fix in SETUP`), a flex row of label-shrunk `.reset-view`
   buttons — the same shrunk skin as `.wb-jobview` (one grouped CSS rule).
+- **`.wb-meshplan`** — the SETUP Mesh section's predicted per-zone cell sizes
+  (`base X m · wake Y m · surface Z m` — muted small tabular-nums, the line
+  ABOVE the `~N cells` total) — from the SAME `meshEstimate.meshCellBreakdown`
+  as the total (Phase 6 B1a, so the two can't drift). It sits under the
+  **Mesh preview** toggle — a self-labelled `.tgl` (§3b), **on by default,
+  session-only** (not in the `BakeConfig` / `.wcc`) — that shows/hides the
+  amber (`warning`) near-building refinement box in the SETUP 3D preview: the
+  predicted region `make_case.py` refills at base/2 (`wakeBoxOf` — placed bbox
+  ± `WAKE_MARGIN`, clamped to the domain), nested inside the blue (`accent`)
+  domain box.
 - **`.wb-estcells`** — the SETUP Mesh section's live cell-count estimate
   (`~N cells`, tabular-nums, the number the pre-solve cap block tests);
   **danger** red + `— over the 2,500,000-cell solver cap` when the job would
