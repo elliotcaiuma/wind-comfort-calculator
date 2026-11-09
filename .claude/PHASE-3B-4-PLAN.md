@@ -9,6 +9,11 @@ updates ~instantly). It consolidates `archive/PHASE-3B-LIVE-SOLVE.md` (Stage 5/6
 the former `PHASE-4-AI-SURROGATE.md` (now §2 below), so there is one document from
 "now" to "shipped".
 
+> **Companion axis:** `PHASE-6-ANALYSIS-VIZ.md` is the *analysis-depth* roadmap — turn the
+> solved fields into the real wind-comfort deliverables (comfort maps, mesh preview, gust, CFD
+> post-processing). This doc is the *interactive-geometry* axis (the AI surrogate). They are
+> **independent** — either can ship without the other.
+
 ---
 
 ## 0. Roadmap at a glance

@@ -12,6 +12,10 @@ and a plain-Node server (`server/`) in the Dockerized `foam` container runs a re
 `solve` — `make_case.py` → `run_case.sh` (blockMesh → snappyHexMesh → `mpirun
 simpleFoam`) → `convert_building_cfd.py` — and streams residuals/Cd back over SSE.
 
+Two forward roadmaps: **`PHASE-3B-4-PLAN.md`** (interactive geometry — the AI surrogate) and
+**`PHASE-6-ANALYSIS-VIZ.md`** (analysis & visualization depth — comfort maps, mesh preview,
+gust, CFD post-processing). Independent axes; read both before scoping the next phase.
+
 **Fluid phase scope (honest, 2026-11-07).** Each object's `BakeConfig` carries
 `fluid: { density, viscosity }` (default standard air; Air/Water presets +
 custom sliders in SETUP, Sync-synced, rides the portable `.wcc`). The Viewer's
