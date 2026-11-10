@@ -68,15 +68,20 @@
         white-space: nowrap; /* "Re-solve" must not wrap to two lines when the
                                 block is squeezed (it stretched the top bar) */
       }
-      /* the solved-mode wind-configuration pickers (Speed / φ / θ selects,
-         built by ui/solvedPickers.ts): the same cascade the baked top-bar and
-         the gallery hover panel use, compacted to fit the top-bar row. */
+      /* the solved-mode wind-configuration controls (the Speed / φ / θ
+         quick-scrub chip groups, built by ui/solvedPickers.ts, + the object
+         dropdown): the same cascade the baked top-bar and the gallery hover
+         panel use, compacted to fit the top-bar row. The group WRAPS (not the
+         bar) when a sweep has many directions, so a long φ set drops to a
+         second line instead of the bar running out of bounds. */
       #object-mode .obj-picks {
         display: flex;
         align-items: center;
-        gap: 0.4rem;
-        /* the group must be able to shrink — at a narrow window the selects
-           inside yield (below) instead of the bar running out of bounds. */
+        flex-wrap: wrap;
+        gap: 0.3rem 0.4rem;
+        /* the group must be able to shrink — at a narrow window the controls
+           inside yield / wrap (below) instead of the bar running out of
+           bounds. */
         min-width: 0;
       }
       #object-mode .obj-picks label {
@@ -93,6 +98,20 @@
            window edge. */
         min-width: 0;
         max-width: 9em;
+      }
+      /* the quick-scrub chip group (C8): a label + a compact `.seg` of one
+         chip per solved value. Tightly packed (smaller than the default
+         .seg-btn) so a Speed / φ / θ trio fits the top-bar row. */
+      #object-mode .obj-scrub {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        min-width: 0;
+      }
+      #object-mode .obj-scrub .seg-btn {
+        padding: 0.14rem 0.42rem;
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
       }
       /* the shared control skin (ONE source): every themed select, the typeable
          number boxes (.display-val), and the point-inspector fields share this

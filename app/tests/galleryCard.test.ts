@@ -13,6 +13,7 @@ import {
   galleryCards,
   groupKey,
   jobRowsOf,
+  resolveScrub,
   resolveVariation,
   speedsOf,
   solvedVariations,
@@ -98,6 +99,75 @@ describe("panel option lists + resolution", () => {
     expect(hit!.el).toBe(45);
     expect(resolveVariation(vs, 5, 90, 45)).toBeNull(); // no 5 m/s el 45
     expect(resolveVariation(vs, 15, 0, 0)).toBeNull();
+  });
+});
+
+describe("resolveScrub (C8 quick-scrub resolution)", () => {
+  // Same matrix as above: speeds 5 & 10; az 0 & 90 at both; el 0 everywhere,
+  // el 45 only at (speed 10, az 90). Lets us pin each cascade level.
+  const vs = [
+    variationOf(caseAt(5, 0)),
+    variationOf(caseAt(5, 90)),
+    variationOf(caseAt(10, 0)),
+    variationOf(caseAt(10, 90)),
+    variationOf(caseAt(10, 90, 45)),
+  ];
+
+  it("keeps the full combo unchanged when no axis is passed and it is solved", () => {
+    expect(resolveScrub(vs, { speed: 10, az: 90, el: 45 }, {})).toEqual({
+      speed: 10,
+      az: 90,
+      el: 45,
+    });
+  });
+
+  it("changing speed keeps az/el that are still solved for the new speed", () => {
+    // 5→10, cur az 0 el 0: (10,0) is solved at el 0 → all kept.
+    expect(resolveScrub(vs, { speed: 5, az: 0, el: 0 }, { speed: 10 })).toEqual({
+      speed: 10,
+      az: 0,
+      el: 0,
+    });
+  });
+
+  it("changing speed cascades az→el off the NEW speed (el 45 unsolved at 5)", () => {
+    // 10→5, cur az 90 el 45: (5,90) is solved but only at el 0 → az kept, el→0.
+    expect(resolveScrub(vs, { speed: 10, az: 90, el: 45 }, { speed: 5 })).toEqual({
+      speed: 5,
+      az: 90,
+      el: 0,
+    });
+  });
+
+  it("changing az cascades el off the new az (el 45 unsolved at az 0)", () => {
+    // cur (10,90,45), az 90→0: (10,0) is solved only at el 0 → el→0, speed kept.
+    expect(resolveScrub(vs, { speed: 10, az: 90, el: 45 }, { az: 0 })).toEqual({
+      speed: 10,
+      az: 0,
+      el: 0,
+    });
+  });
+
+  it("changing el keeps speed + az when the elevation is solved", () => {
+    // (10,90,0) → el 45: (10,90) is solved at el 45 → all kept.
+    expect(resolveScrub(vs, { speed: 10, az: 90, el: 0 }, { el: 45 })).toEqual({
+      speed: 10,
+      az: 90,
+      el: 45,
+    });
+  });
+
+  it("an unsolvable requested axis falls back to the first valid value", () => {
+    // el 45 at (10,0) isn't solved → el falls to 0.
+    expect(resolveScrub(vs, { speed: 10, az: 0, el: 0 }, { el: 45 })).toEqual({
+      speed: 10,
+      az: 0,
+      el: 0,
+    });
+  });
+
+  it("returns null when there are no variations", () => {
+    expect(resolveScrub([], { speed: 5, az: 0, el: 0 }, {})).toBeNull();
   });
 });
 

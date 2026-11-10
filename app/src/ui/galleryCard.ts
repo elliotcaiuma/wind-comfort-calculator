@@ -194,6 +194,32 @@ export function resolveVariation(
   );
 }
 
+/** Resolve a quick-scrub click into a concrete (speed, az, el): apply ONE
+ *  changed axis from `next` (the chip the user picked), keeping the other axes
+ *  at `cur` where they are still solved for the result, else cascading down to
+ *  the first valid value (speed → az → el). The cascade order matters — a new
+ *  speed can invalidate the current azimuth, which in turn can invalidate the
+ *  current elevation — so each level re-falls back off the RESOLVED level above
+ *  it. Returns null when there are no variations. This is the pure heart of the
+ *  solved-mode quick-scrub chips (C8): the chip DOM calls it on every click,
+ *  then `resolveVariation` to get the field key. */
+export function resolveScrub(
+  variations: CaseVariation[],
+  cur: { speed: number; az: number; el: number },
+  next: { speed?: number; az?: number; el?: number }
+): { speed: number; az: number; el: number } | null {
+  if (variations.length === 0) return null;
+  const speeds = speedsOf(variations);
+  const speed = speeds.includes(next.speed ?? cur.speed)
+    ? (next.speed ?? cur.speed)!
+    : (speeds[0] ?? 0);
+  const azs = azimuthsOf(variations, speed);
+  const az = azs.includes(next.az ?? cur.az) ? (next.az ?? cur.az)! : (azs[0] ?? 0);
+  const els = elevationsOf(variations, speed, az);
+  const el = els.includes(next.el ?? cur.el) ? (next.el ?? cur.el)! : (els[0] ?? 0);
+  return { speed, az, el };
+}
+
 /** Map a baked *object* (all cases that share a group key) to one card. The
  *  title matches casePicker's convention (building facade, + a float suffix);
  *  the solved cases become its variations, sorted speed → azimuth → elevation.

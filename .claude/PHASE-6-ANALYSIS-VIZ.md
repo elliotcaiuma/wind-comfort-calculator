@@ -170,8 +170,12 @@ tick-ready (add ✅ at the right when it lands + live-verifies).
   water, fine vs coarse) — the RTWT "comparison view"; data exists per combo. **[have]**
 - **C7. Volume rendering of |U|.** Raymarched density on the grid (already ≤ 256³), fullscreen
   shader. The strongest "wow"; desktop-GPU-bound, degrade gracefully. **[big]**
-- **C8. Velocity / θ / φ quick-scrub chips.** Jump to 5 / 10 / 15 m/s (and a few θ/φ) presets
-  in the Viewer — the fields are already cached per combo. Small. **[have]**
+- **C8. Velocity / θ / φ quick-scrub chips.** One-tap **`.seg` chip groups** (Speed / φ / θ) in the
+  Viewer's solved-mode top bar jump between the object's already-solved combos — one chip per solved
+  value, the on-screen one highlighted; a click keeps the other two axes where still solved else
+  cascades down via the pure **`resolveScrub`** seam (in `galleryCard.ts`) and loads that job's field
+  immediately. Reuses the `solvedVariations` bridge + `speedsOf`/`azimuthsOf`/`elevationsOf` cascade
+  (no drift vs the gallery hover panel) and the §3a segmented primitive (no new shape). ✅ (2026-11-10)
 - **C9. "What a wind tunnel does" explainer.** Animated tuft lines on the pedestrian plane + a
   short panel (spire/trips, Froude vs Reynolds, why full-scale CFD skips model similarity, the
   honest RANS-sheltered caveat). Low effort, high trust-building. **[have + copy]**
