@@ -288,9 +288,29 @@ export interface BakeConfig {
   updatedAt: number;
 }
 
-/** The default config for an object with no saved one yet: no flip, scale 1,
- *  grounded, a medium domain sized off the object, 10 m/s, wind toward +x at
- *  the horizon. */
+/** The mm-scale smell threshold (metres): an object whose (raw or placed) max
+ *  dim is at or above this is almost certainly a millimetre PLY read as metres
+ *  at Scale 1.0 — 1000 m is 10× the largest sane pedestrian-scale object.
+ *  Shared by the import-time auto-scale ({@link defaultScaleForMaxDim}) and the
+ *  SETUP warning (`scaleSanityWarning` in data/meshEstimate.ts), so the two
+ *  can't drift. */
+export const MM_SNIFF_THRESHOLD_M = 1000;
+
+/** The scale to DEFAULT a freshly-imported object to, off its RAW (un-scaled)
+ *  max dim: a PLY whose raw size is ≥ {@link MM_SNIFF_THRESHOLD_M} is assumed
+ *  to be authored in millimetres → 0.001, so it lands at metre size without the
+ *  user touching the Scale slider; anything smaller is assumed already in
+ *  metres → 1. Used ONLY where there is no saved config to coalesce over (a
+ *  stored scale always wins — see `coalesceBakeConfig`), and a size of 0
+ *  (unknown) can't be sniffed, so it stays 1. */
+export function defaultScaleForMaxDim(rawMaxDimM: number): number {
+  return rawMaxDimM >= MM_SNIFF_THRESHOLD_M ? 0.001 : 1;
+}
+
+/** The default config for an object with no saved one yet: no flip, scale
+ *  auto-sniffed from the raw max dim (metre → 1, mm → 0.001 — see
+ *  {@link defaultScaleForMaxDim}), grounded, a medium domain sized off the
+ *  object, 10 m/s, wind toward +x at the horizon. */
 export function defaultBakeConfig(
   objectId: string,
   maxDimM: number,
@@ -299,7 +319,7 @@ export function defaultBakeConfig(
   return {
     objectId,
     flip: { ...IDENTITY_FLIP },
-    scale: 1,
+    scale: defaultScaleForMaxDim(maxDimM),
     ground: true,
     floatHeight: 0,
     // `domain` is DERIVED from `domainMult`; this is a best-effort UNIFORM seed

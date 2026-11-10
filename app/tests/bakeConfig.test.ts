@@ -9,11 +9,13 @@ import { describe, expect, it } from "vitest";
 import {
   IDENTITY_FLIP,
   DEFAULT_DOMAIN_MULT,
+  MM_SNIFF_THRESHOLD_M,
   applyFlip,
   bakeTransform,
   FLUID_PRESETS,
   coalesceBakeConfig,
   defaultBakeConfig,
+  defaultScaleForMaxDim,
   domainBox,
   fluidLabel,
   fluidPresetOf,
@@ -146,6 +148,26 @@ describe("presetOf (which S/M/L preset the six multipliers match)", () => {
   });
 });
 
+describe("defaultScaleForMaxDim (auto-scale a fresh mm-PLY import to metre size)", () => {
+  it("a metre-scale raw size (well under the mm threshold) stays at scale 1", () => {
+    expect(defaultScaleForMaxDim(42)).toBe(1); // a 42 m tower authored in metres
+    expect(defaultScaleForMaxDim(1)).toBe(1); // a 1 m cube authored in metres
+  });
+  it("an unknown size (0) can't be sniffed — stays at scale 1", () => {
+    expect(defaultScaleForMaxDim(0)).toBe(1);
+  });
+  it("just under the threshold stays at scale 1", () => {
+    expect(defaultScaleForMaxDim(MM_SNIFF_THRESHOLD_M - 1)).toBe(1);
+  });
+  it("at the threshold it is assumed mm → scale 0.001", () => {
+    // the user's case: a 1 m cube authored in mm = 1000 raw units → 0.001 → 1 m
+    expect(defaultScaleForMaxDim(MM_SNIFF_THRESHOLD_M)).toBe(0.001);
+  });
+  it("well over the threshold (an mm tower) → scale 0.001", () => {
+    expect(defaultScaleForMaxDim(42000)).toBe(0.001); // a 42 m tower authored in mm
+  });
+});
+
 describe("defaultBakeConfig", () => {
   it("starts un-flipped, scale 1, grounded, medium domain, 10 m/s toward +x", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
@@ -163,6 +185,11 @@ describe("defaultBakeConfig", () => {
     expect(c.windAzimuth).toBe(0);
     expect(c.windElevation).toBe(0);
     expect(c.updatedAt).toBe(123);
+  });
+  it("defaults the scale off the raw max dim (metre size → 1, mm size → 0.001)", () => {
+    expect(defaultBakeConfig("obj-9", 42, 123).scale).toBe(1); // metre PLY
+    expect(defaultBakeConfig("obj-9", 1000, 123).scale).toBe(0.001); // mm PLY (at threshold)
+    expect(defaultBakeConfig("obj-9", 42000, 123).scale).toBe(0.001); // mm PLY
   });
   it("defaults the mesh + solver detail (medium, boundary layer, k-ω SST, 500 iters)", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
@@ -187,6 +214,23 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
 
   it("returns the defaults when nothing is saved", () => {
     expect(coalesceBakeConfig(undefined, defaults)).toEqual(defaults);
+  });
+
+  it("the mm auto-detect default applies when nothing is saved (a fresh import)", () => {
+    // a fresh mm PLY (raw 42000, no saved config) → the default's scale 0.001
+    // wins, so it lands at metre size without the user touching the Scale slider.
+    const mmDefaults = defaultBakeConfig("obj-mm", 42000, 123);
+    expect(coalesceBakeConfig(undefined, mmDefaults).scale).toBe(0.001);
+  });
+
+  it("a saved scale always wins over the mm auto-detect default", () => {
+    // an existing object that the user deliberately left at scale 1 (or set to
+    // 2×) must NOT be silently re-scaled just because its raw size is mm-ish.
+    const mmDefaults = defaultBakeConfig("obj-mm", 42000, 123);
+    expect(coalesceBakeConfig({ scale: 1 }, mmDefaults).scale).toBe(1);
+    expect(coalesceBakeConfig({ scale: 2 }, mmDefaults).scale).toBe(2);
+    // and a saved 0.001 (a prior manual fix) is preserved too
+    expect(coalesceBakeConfig({ scale: 0.001 }, mmDefaults).scale).toBe(0.001);
   });
 
   it("saved fields override the defaults, new fields fall back", () => {

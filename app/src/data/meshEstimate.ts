@@ -16,6 +16,7 @@
 // the scale-sanity warning below is what does).
 //
 // Pure — node-tested in tests/meshEstimate.test.ts.
+import { MM_SNIFF_THRESHOLD_M } from "./bakeConfig";
 
 export const MESH_REFINEMENT = ["coarse", "medium", "fine"] as const;
 export type MeshRefinement = (typeof MESH_REFINEMENT)[number];
@@ -133,9 +134,10 @@ export function estimateMeshCells(i: MeshEstimateInput): number {
  *  passed the cell cap — the mesh is size-agnostic, so the ONLY pre-solve
  *  signal is "this object is absurdly big". 1000 m is 10× the largest
  *  sane pedestrian-scale object; at or above it, the PLY is almost
- *  certainly in mm. */
+ *  certainly in mm. The cutoff is the shared `MM_SNIFF_THRESHOLD_M` (the
+ *  same value the import-time auto-scale sniffs off — the two can't drift). */
 export function scaleSanityWarning(placedMaxDim: number): string | null {
-  if (!(placedMaxDim >= 1000)) return null;
+  if (!(placedMaxDim >= MM_SNIFF_THRESHOLD_M)) return null;
   return `the object is ${Math.round(placedMaxDim)} m across — likely a PLY in millimetres at Scale 1.0; try Scale 0.001`;
 }
 

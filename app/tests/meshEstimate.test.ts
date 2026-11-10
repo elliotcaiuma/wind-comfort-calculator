@@ -15,6 +15,7 @@ import {
   triangleSurfaceArea,
   WAKE_MARGIN,
 } from "../src/data/meshEstimate";
+import { MM_SNIFF_THRESHOLD_M } from "../src/data/bakeConfig";
 
 const GOOD = {
   dims: [42, 21, 22] as [number, number, number],
@@ -98,6 +99,13 @@ describe("scaleSanityWarning", () => {
     const w = scaleSanityWarning(42_000)!;
     expect(w).toMatch(/0\.001/);
     expect(w).toMatch(/millimetres/i);
+  });
+
+  it("fires exactly at the shared mm threshold (the import auto-scale's cutoff)", () => {
+    // the warning and defaultScaleForMaxDim both key off MM_SNIFF_THRESHOLD_M,
+    // so the boundary is pinned to the constant — if either drifts this fails.
+    expect(scaleSanityWarning(MM_SNIFF_THRESHOLD_M - 1)).toBeNull();
+    expect(scaleSanityWarning(MM_SNIFF_THRESHOLD_M)).not.toBeNull();
   });
 });
 
