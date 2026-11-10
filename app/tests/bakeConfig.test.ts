@@ -9,13 +9,14 @@ import { describe, expect, it } from "vitest";
 import {
   IDENTITY_FLIP,
   DEFAULT_DOMAIN_MULT,
-  DEFAULT_ELEMENT_SIZE_PCT,
+  DEFAULT_ELEMENT_SIZE_M,
   MM_SNIFF_THRESHOLD_M,
   applyFlip,
   bakeTransform,
   FLUID_PRESETS,
   coalesceBakeConfig,
   defaultBakeConfig,
+  defaultElementSizeForMaxDim,
   defaultScaleForMaxDim,
   domainBox,
   fluidLabel,
@@ -198,7 +199,8 @@ describe("defaultBakeConfig", () => {
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
     expect(c.iterations).toBe(500);
-    expect(c.elementSizePct).toBe(DEFAULT_ELEMENT_SIZE_PCT); // 5% = the old maxDim/20
+    // element size is seeded in METRES at maxDim/20 (the old maxDim/20, now absolute)
+    expect(c.elementSize).toBeCloseTo(defaultElementSizeForMaxDim(4), 6);
   });
   it("starts with all three wind sweeps OFF (each object runs its base value alone)", () => {
     // off = the single base value; end/steps are pre-seeded so the first ON run
@@ -280,9 +282,9 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.iterations).toBe(1500);
   });
 
-  it("a stale record (no elementSizePct) falls back to the 5% default, a saved one wins", () => {
-    expect(coalesceBakeConfig({ objectId: "obj-9" }, defaults).elementSizePct).toBe(5);
-    expect(coalesceBakeConfig({ elementSizePct: 10 }, defaults).elementSizePct).toBe(10);
+  it("a stale record (no elementSize) falls back to the maxDim/20 seed, a saved one wins", () => {
+    expect(coalesceBakeConfig({ objectId: "obj-9" }, defaults).elementSize).toBeCloseTo(0.2, 6);
+    expect(coalesceBakeConfig({ elementSize: 10 }, defaults).elementSize).toBe(10);
   });
 
   it("a pre-sweep record back-fills all three wind sweeps from the defaults (off)", () => {
@@ -620,14 +622,14 @@ describe("fluid phase (per-object density + viscosity)", () => {
     expect(parseEmbeddedBakeConfig({ fluid: null }, "o")?.fluid).toEqual(FLUID_PRESETS.air);
     expect(parseEmbeddedBakeConfig({}, "o")?.fluid).toEqual(FLUID_PRESETS.air); // absent
   });
-  it("parseEmbeddedBakeConfig accepts elementSizePct (lenient numeric > 0, else 5)", () => {
-    expect(parseEmbeddedBakeConfig({ elementSizePct: 10 }, "o")?.elementSizePct).toBe(10);
-    expect(parseEmbeddedBakeConfig({}, "o")?.elementSizePct).toBe(DEFAULT_ELEMENT_SIZE_PCT);
-    expect(parseEmbeddedBakeConfig({ elementSizePct: 0 }, "o")?.elementSizePct).toBe(
-      DEFAULT_ELEMENT_SIZE_PCT
+  it("parseEmbeddedBakeConfig accepts elementSize (lenient numeric > 0, else the seed)", () => {
+    expect(parseEmbeddedBakeConfig({ elementSize: 10 }, "o")?.elementSize).toBe(10);
+    expect(parseEmbeddedBakeConfig({}, "o")?.elementSize).toBe(DEFAULT_ELEMENT_SIZE_M);
+    expect(parseEmbeddedBakeConfig({ elementSize: 0 }, "o")?.elementSize).toBe(
+      DEFAULT_ELEMENT_SIZE_M
     ); // ≤ 0 → default
-    expect(parseEmbeddedBakeConfig({ elementSizePct: "x" }, "o")?.elementSizePct).toBe(
-      DEFAULT_ELEMENT_SIZE_PCT
+    expect(parseEmbeddedBakeConfig({ elementSize: "x" }, "o")?.elementSize).toBe(
+      DEFAULT_ELEMENT_SIZE_M
     ); // non-number → default
   });
 });

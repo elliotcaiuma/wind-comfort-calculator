@@ -1452,7 +1452,7 @@ export function makeWorkbench(
     // change (no live preview — the mesh display doesn't change).
     const meshGroup = collapsible("Mesh", "perobj-mesh", priorOpen);
     perObjHost.appendChild(meshGroup.det);
-    const { row: refineRow, slot: refineSlot } = makeLabelledRow("Refinement");
+    const { row: refineRow, slot: refineSlot } = makeLabelledRow("Surface refinement");
     const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
       [
         ["coarse", "Coarse"],
@@ -1468,13 +1468,14 @@ export function makeWorkbench(
     );
     refineSlot.appendChild(refineSeg);
     refineBtns.forEach((b, v) => b.classList.toggle("active", v === cfg.meshRefinement));
-    // Element size — the background (blockMesh) cell as a % of the object's own
-    // max dim, a SEPARATE, clearly-labelled knob from Coarse/Medium/Fine (which
-    // is the surface-refinement level). base = maxDim × pct/100. Changes the
-    // estimate (the base cell feeds every zone), so re-sync it live.
-    const elemRow = sliderRow("Element size", 0.5, 20, 0.5, " % of object size", 1);
-    wireCfgSlider(elemRow, () => cfg.elementSizePct, (v) => {
-      cfg.elementSizePct = v;
+    // Element size — the background (blockMesh) cell in METRES, a SEPARATE,
+    // clearly-labelled knob from Coarse/Medium/Fine (which is the
+    // surface-refinement level). base = elementSize. Log-scale (0.05–50 m spans
+    // the sane range for a building-scale object). Changes the estimate (the
+    // base cell feeds every zone), so re-sync it live.
+    const elemRow = sliderRow("Element size", 0.05, 50, 1, " m", 2, { log: true });
+    wireCfgSlider(elemRow, () => cfg.elementSize, (v) => {
+      cfg.elementSize = v;
       syncMeshEstimate();
     }, false);
     const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
@@ -1510,7 +1511,7 @@ export function makeWorkbench(
           off,
           baseSA * cfg.scale * cfg.scale,
           cfg.meshRefinement,
-          cfg.elementSizePct
+          cfg.elementSize
         )
       );
       estReadout.textContent =
@@ -1519,8 +1520,11 @@ export function makeWorkbench(
           ? ` — over the ${MAX_MESH_CELLS.toLocaleString("en-US")}-cell solver cap`
           : "");
       estReadout.classList.toggle("over", b.total > MAX_MESH_CELLS);
+      // surface FIRST — it's the refined element the surface-refinement level
+      // controls (background is the Element-size slider's cell), so a
+      // Coarse/Medium/Fine pick visibly changes the leading value.
       meshPlanReadout.textContent =
-        `base ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m`;
+        `surface ${fmtM(b.surfaceCell)} m · wake ${fmtM(b.wakeCell)} m · background ${fmtM(b.baseCell)} m`;
     }
     meshGroup.body.append(refineRow, elemRow.row, blRow, meshPreviewRow, meshPlanReadout, estReadout);
 
@@ -2613,7 +2617,7 @@ export function makeWorkbench(
     domain: DomainOffsets,
     surfaceArea: number,
     refinement: MeshRefinement,
-    elementSizePct: number
+    elementSize: number
   ): MeshEstimateInput {
     const w = placed.max[0]! - placed.min[0]!;
     const d = placed.max[1]! - placed.min[1]!;
@@ -2627,7 +2631,7 @@ export function makeWorkbench(
       ],
       surfaceArea,
       refinement,
-      elementSizePct,
+      elementSize,
     };
   }
 
@@ -2636,10 +2640,10 @@ export function makeWorkbench(
     domain: DomainOffsets,
     surfaceArea: number,
     refinement: MeshRefinement,
-    elementSizePct: number
+    elementSize: number
   ): number {
     return meshCellBreakdown(
-      meshEstimateArgs(placed, domain, surfaceArea, refinement, elementSizePct)
+      meshEstimateArgs(placed, domain, surfaceArea, refinement, elementSize)
     ).total;
   }
 
@@ -2686,7 +2690,7 @@ export function makeWorkbench(
       cfg.domain,
       raw * cfg.scale * cfg.scale,
       cfg.meshRefinement,
-      cfg.elementSizePct
+      cfg.elementSize
     );
   }
 

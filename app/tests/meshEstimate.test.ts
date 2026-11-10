@@ -15,7 +15,11 @@ import {
   triangleSurfaceArea,
   WAKE_MARGIN,
 } from "../src/data/meshEstimate";
-import { DEFAULT_ELEMENT_SIZE_PCT, MM_SNIFF_THRESHOLD_M } from "../src/data/bakeConfig";
+import {
+  DEFAULT_ELEMENT_SIZE_DIVISOR,
+  defaultElementSizeForMaxDim,
+  MM_SNIFF_THRESHOLD_M,
+} from "../src/data/bakeConfig";
 
 const GOOD = {
   dims: [42, 21, 22] as [number, number, number],
@@ -88,15 +92,16 @@ describe("estimateMeshCells", () => {
     expect(estimateMeshCells({ dims: [0, 0, 0], domain: [10, 10, 10], surfaceArea: 0, refinement: "medium" })).toBe(0);
   });
 
-  it("the base cell scales with elementSizePct (smaller % → smaller cell → more cells)", () => {
-    // 42 m max dim: 5% → 2.1 m base; 2.5% → 1.05 m base (half → ~8× background cells).
-    const five = estimateMeshCells({ ...GOOD, elementSizePct: 5 });
-    const half = estimateMeshCells({ ...GOOD, elementSizePct: 2.5 });
-    expect(half).toBeGreaterThan(five);
-    // the breakdown's base cell reads the percentage directly
-    expect(meshCellBreakdown({ ...GOOD, elementSizePct: 5 }).baseCell).toBeCloseTo(2.1, 6);
-    expect(meshCellBreakdown({ ...GOOD, elementSizePct: 2.5 }).baseCell).toBeCloseTo(1.05, 6);
-    // missing/≤0 falls back to the 5% default (the old maxDim/20)
+  it("the base cell reads the element size in metres (smaller → more cells)", () => {
+    // 42 m max dim: the default seed is 42/20 = 2.1 m; an explicit 1.05 m base
+    // halves the cell (→ ~8× the background cells).
+    const coarse = estimateMeshCells({ ...GOOD, elementSize: 2.1 });
+    const fine = estimateMeshCells({ ...GOOD, elementSize: 1.05 });
+    expect(fine).toBeGreaterThan(coarse);
+    // the breakdown's base cell IS the element size (metres)
+    expect(meshCellBreakdown({ ...GOOD, elementSize: 2.1 }).baseCell).toBeCloseTo(2.1, 6);
+    expect(meshCellBreakdown({ ...GOOD, elementSize: 1.05 }).baseCell).toBeCloseTo(1.05, 6);
+    // missing/≤0 falls back to the maxDim/20 seed (the old maxDim/20, in metres)
     expect(meshCellBreakdown({ ...GOOD }).baseCell).toBeCloseTo(2.1, 6);
   });
 });
@@ -140,8 +145,10 @@ describe("triangleSurfaceArea", () => {
 });
 
 describe("constants mirror the pipeline", () => {
-  it("DEFAULT_ELEMENT_SIZE_PCT = 5 (make_case.py --element-size default)", () =>
-    expect(DEFAULT_ELEMENT_SIZE_PCT).toBe(5));
+  it("DEFAULT_ELEMENT_SIZE_DIVISOR = 20 (the maxDim/20 seed, 5%)", () =>
+    expect(DEFAULT_ELEMENT_SIZE_DIVISOR).toBe(20));
+  it("defaultElementSizeForMaxDim seeds maxDim/20 in metres (2.1 m for a 42 m tower)", () =>
+    expect(defaultElementSizeForMaxDim(42)).toBeCloseTo(2.1, 6));
   it("WAKE_MARGIN = 15 m (make_case.py)", () => expect(WAKE_MARGIN).toBe(15));
   it("MAX_MESH_CELLS = 2,500,000 (run_case.sh MAX_CELLS)", () =>
     expect(MAX_MESH_CELLS).toBe(2_500_000));

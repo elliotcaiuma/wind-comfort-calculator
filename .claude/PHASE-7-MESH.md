@@ -27,8 +27,9 @@ silently rebuilds the mesh from scratch.
 
 ## Decisions (confirmed with user)
 
-1. **Element size is a separate control** — "Element size" = background cell as %
-   of object size; "Refinement" (Coarse/Medium/Fine) = surface-refinement level.
+1. **Element size is a separate control** — "Element size" = background cell in
+   metres (absolute; seeded at maxDim/20 per object); "Refinement"
+   (Coarse/Medium/Fine) = surface-refinement level.
 2. **Preview = surface wireframe + readout** (refined building surface + per-zone
    cell sizes / total / quality). No full cell-lattice in this cut.
 3. **Meshing methods = deferred.** One method now ("snappyHexMesh (refined)"); a
@@ -36,8 +37,9 @@ silently rebuilds the mesh from scratch.
 
 ## Approach
 
-**Element size.** New `BakeConfig.elementSizePct: number` (default 5 = today's
-`maxDim/20`). `base = maxDim × pct/100` replaces the fixed `/20` in *both*
+**Element size.** New `BakeConfig.elementSize: number` — the background cell in
+**metres** (absolute, seeded at `maxDim/20` per object; a metre slider, not a
+percentage). `base = elementSize` replaces the fixed `/20` in *both*
 `meshEstimate.ts` and `make_case.py`. Coarse/Medium/Fine is untouched.
 
 **Mesh-only job.** A `mode: "mesh" | "solve"` field on the POST. `mode:"mesh"` runs
@@ -47,7 +49,7 @@ patch) into a triangulated PLY + stats from `mesh_quality.json`. `done` returns
 `{ mesh: {key, cells, quality…}, surface }`.
 
 **Mesh cache + reuse.** The server hashes the *mesh-relevant* config subset (PLY +
-scale/flip/ground/floatHeight/domainMult/domainInc/elementSizePct/meshRefinement/
+scale/flip/ground/floatHeight/domainMult/domainInc/elementSize/meshRefinement/
 boundaryLayer — **not** wind/sweep/iterations/fluid) into a `meshKey`. Every mesh
 built is cached at `CASES_ROOT/meshcache/<meshKey>/`; a solve whose config matches a
 cached key passes `--mesh-from <dir>` and skips meshing.

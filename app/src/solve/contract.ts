@@ -47,7 +47,7 @@ export interface MeshResult {
   key: string;
   /** Total snapped-mesh cells (from checkMesh). */
   cells: number;
-  /** Background hex cell size (m) — `base = maxDim × elementSizePct/100`. */
+  /** Background hex cell size (m) — `base = elementSize` (m). */
   base: number;
   /** Wake-box cell size (m) = base/2. */
   wake: number;

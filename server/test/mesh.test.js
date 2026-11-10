@@ -22,7 +22,7 @@ const CONFIG = {
   floatHeight: 0,
   domainMult: { px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 },
   domainInc: { px: 0, nx: 0, py: 0, ny: 0, pz: 0, nz: 0 },
-  elementSizePct: 5,
+  elementSize: 2,
   meshRefinement: "medium",
   boundaryLayer: true,
   windSpeed: 10,
@@ -56,7 +56,7 @@ test("meshKeyOf changes when any mesh-relevant field changes", () => {
   const base = meshKeyOf(CONFIG, PLY);
   assert.notEqual(base, meshKeyOf({ ...CONFIG, scale: 2 }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, flip: { x: 0, y: 0, z: 0 } }, PLY));
-  assert.notEqual(base, meshKeyOf({ ...CONFIG, elementSizePct: 10 }, PLY));
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, elementSize: 3 }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, meshRefinement: "fine" }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, boundaryLayer: false }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, domainMult: { px: 4, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 } }, PLY));
@@ -69,7 +69,7 @@ test("meshConfigSubset carries only the mesh-relevant fields", () => {
     "boundaryLayer",
     "domainInc",
     "domainMult",
-    "elementSizePct",
+    "elementSize",
     "flip",
     "floatHeight",
     "ground",
