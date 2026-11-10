@@ -172,7 +172,15 @@ tick-ready (add ✅ at the right when it lands + live-verifies).
   follow-up); all non-"3d" plane kinds via the shared `resolveFlowPlane` seam.
 - **C4. Lagrangian particle tracing.** Seed points advected client-side by trilinear-U (RK
   stepping — the same integrator as streamlines) — shows debris/dust through corner jets.
-  **[have]**
+  **[have]** ✅ (2026-11-10)
+  A **"Particles"** `.tgl` (off by default) in the Flow section — a `THREE.Points` of dust, a
+  **volume effect** (shown in every plane mode incl. "3d", unlike the C3 contour). Count tracks the
+  density sub-control; seeded inside the ROI, reseeded out-of-domain / aged-out / slow-in-solid
+  (velocity-aware hole rule). Pure seam `viewer/particles.ts` (`stepParticle` RK2-midpoint
+  time-parameterized advection — the streamline integrator family; `makeParticles` /
+  `advanceParticles`) + thin `viewer/particlesScene.ts`; `main.ts` `rebuildParticles` (mirrors
+  `rebuildContour`) + `stepParticlesFrame` (clamped real-time dt). Colored by the SAME
+  `speedLut` + `flowEmphasis` the streamlines bake, so the dust reads like the lines.
 - **C5. Animated streaks on streamlines.** Time-offset seed + head fade — a cheap shader,
   straight from RTWT, big "alive" feel. **[have]**
 - **C6. Two-combo difference view.** Signed-difference **|U|** (or Cp) of two combos (air vs
