@@ -86,6 +86,22 @@ describe("uiState.applySolveEvent (client SSE reducer)", () => {
     expect(s3.key).toBeUndefined();
   });
 
+  it("a done event carries the mesh stats + surface path (and a mesh-less done leaves them unset)", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 2 } });
+    const mesh = { key: "m1", cells: 1234, base: 2.1, wake: 1.05, surface: 0.26, method: "snappyHexMesh (refined)" };
+    s = applySolveEvent(s, {
+      name: "done",
+      payload: { jobId: "j", key: "dc799526c5707992", mesh, surface: "cache/mesh_m1.ply" },
+    });
+    expect(s.mesh).toEqual(mesh);
+    expect(s.surface).toBe("cache/mesh_m1.ply");
+
+    const s2 = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "k", iters: 2 } });
+    const s3 = applySolveEvent(s2, { name: "done", payload: { jobId: "k" } });
+    expect(s3.mesh).toBeUndefined();
+    expect(s3.surface).toBeUndefined();
+  });
+
   it("a failed event records the stage + error", () => {
     let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
     s = applySolveEvent(s, {

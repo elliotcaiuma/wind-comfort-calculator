@@ -25,6 +25,7 @@ import { stageForMarker } from "./lib/stage.js";
 import { configToArgs, unsupportedReason } from "./lib/makeArgs.js";
 import { createJobStore } from "./lib/jobs.js";
 import { parseDoneLine, stageResult } from "./lib/result.js";
+import { cachedPolyMeshDir, meshCacheDir, meshKeyOf, stageMeshSurface } from "./lib/mesh.js";
 import { tailFile } from "./lib/tail.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -113,7 +114,14 @@ function startSolve(job) {
 
   // run_case.sh emits `=== <stage> ===` markers on stdout; simpleFoam's residuals
   // land in log.simpleFoam; forceCoeffs appends coefficient.dat.
-  const child = spawn("bash", ["scripts/run_case.sh", caseDir], {
+  const args = ["scripts/run_case.sh", caseDir, "--mesh-key", job.meshKey];
+  if (job.mode === "mesh") {
+    args.push("--mesh-only");
+  } else if (fs.existsSync(cachedPolyMeshDir(CASES_ROOT, job.meshKey))) {
+    // a previous job built this exact mesh — skip snappyHexMesh and reuse it.
+    args.push("--mesh-from", meshCacheDir(CASES_ROOT, job.meshKey));
+  }
+  const child = spawn("bash", args, {
     cwd: REPO,
     env: { ...process.env, CASES_ROOT },
   });
@@ -162,7 +170,34 @@ function startSolve(job) {
       // Copy the solved cache files into the served dir so the viewer can fetch
       // them, then hand the key back (absent only if conversion never ran).
       if (job.key) stageResult(job.key, job.resultDir, PUBLIC_CACHE);
-      job.emit({ name: "done", payload: { jobId, ...(job.key ? { key: job.key } : {}) } });
+      // The mesh block: cache the snapped mesh for --mesh-from reuse, stage the
+      // surface into the served cache, and read the stats sidecar for the done
+      // payload. Any mesh hiccup must NOT swallow the solve's `done` (the key
+      // is the critical bit) — so the whole block is best-effort.
+      let mesh = null;
+      if (job.meshKey) {
+        try {
+          const srcPM = path.join(job.caseDir, "constant", "polyMesh");
+          if (fs.existsSync(srcPM)) {
+            const destPM = cachedPolyMeshDir(CASES_ROOT, job.meshKey);
+            fs.mkdirSync(path.dirname(destPM), { recursive: true });
+            fs.cpSync(srcPM, destPM, { recursive: true });
+          }
+          stageMeshSurface(job.caseDir, job.meshKey, PUBLIC_CACHE);
+          mesh = JSON.parse(
+            fs.readFileSync(path.join(job.caseDir, `mesh_${job.meshKey}.json`), "utf8")
+          );
+        } catch {
+          mesh = null; // no surface stats — the mesh block is absent
+        }
+      }
+      const payload = { jobId };
+      if (job.key) payload.key = job.key;
+      if (mesh) {
+        payload.mesh = mesh;
+        payload.surface = `cache/mesh_${job.meshKey}.ply`;
+      }
+      job.emit({ name: "done", payload });
     } else {
       // The honest failure text is usually in log.simpleFoam: run_case.sh
       // redirects mpirun/simpleFoam's output there, so a solver crash (FPE
@@ -225,11 +260,17 @@ const server = http.createServer((req, res) => {
         const reason = unsupportedReason(config);
         if (reason) return sendJson(res, 400, { error: reason });
 
+        // mode "mesh" runs a mesh-only job (build + surface, no solve); the
+        // default "solve" runs the full pipeline and also produces the surface.
+        const mode = parsed.mode === "mesh" ? "mesh" : "solve";
+
         const job = store.create();
         if (!job) return sendJson(res, 409, { error: "a job is already running" });
 
         job.caseDir = path.join(CASES_ROOT, job.id, "case");
         job.iters = Math.max(1, Math.min(100000, Math.floor(Number(config.iterations) || 1)));
+        job.mode = mode;
+        job.meshKey = meshKeyOf(config, Buffer.from(ply, "base64"));
         job.lastStage = "meshing";
         job.listeners = new Set();
         job.events = [];

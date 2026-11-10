@@ -6,7 +6,7 @@
 //
 // Pure (node-testable).
 
-import type { SolveEvent, SolvePoint } from "./contract";
+import type { MeshResult, SolveEvent, SolvePoint } from "./contract";
 
 export type SolvePhase = "idle" | "running" | "done" | "failed";
 
@@ -29,6 +29,10 @@ export interface SolveUiState {
   /** The 16-hex cache key of the solved result, set on `done` (absent when a
    *  solve finished without a conversion, e.g. --no-convert). */
   key?: string;
+  /** The built mesh's stats, set on `done` (Phase 7 S2). */
+  mesh?: MeshResult;
+  /** The built surface PLY's cache path, set on `done` alongside `mesh`. */
+  surface?: string;
 }
 
 export function initialSolveState(): SolveUiState {
@@ -79,8 +83,13 @@ export function applySolveEvent(state: SolveUiState, ev: SolveEvent): SolveUiSta
         cd: cd !== undefined ? cd : state.cd,
       };
     }
-    case "done":
-      return { ...state, phase: "done", ...(ev.payload.key !== undefined ? { key: ev.payload.key } : {}) };
+    case "done": {
+      const next: SolveUiState = { ...state, phase: "done" };
+      if (ev.payload.key !== undefined) next.key = ev.payload.key;
+      if (ev.payload.mesh !== undefined) next.mesh = ev.payload.mesh;
+      if (ev.payload.surface !== undefined) next.surface = ev.payload.surface;
+      return next;
+    }
     case "failed":
       return { ...state, phase: "failed", stage: ev.payload.stage, error: ev.payload.error };
   }

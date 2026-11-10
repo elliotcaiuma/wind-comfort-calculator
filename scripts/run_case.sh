@@ -4,6 +4,7 @@
 # Usage:
 #   scripts/run_case.sh CASE_DIR [--cache-dir DIR] [--skip-mesh]
 #                       [--mesh-from DIR] [--no-convert]
+#                       [--mesh-key KEY] [--mesh-only]
 #
 # Steps:
 #   1. blockMesh                 (only if constant/polyMesh is missing)
@@ -39,12 +40,16 @@ CACHE_DIR=""
 SKIP_MESH=0
 MESH_FROM=""
 NO_CONVERT=0
+MESH_KEY=""
+MESH_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --cache-dir)  CACHE_DIR="$2"; shift 2 ;;
         --skip-mesh)  SKIP_MESH=1; shift ;;
         --mesh-from)  MESH_FROM="$2"; shift 2 ;;
         --no-convert) NO_CONVERT=1; shift ;;
+        --mesh-key)   MESH_KEY="$2"; shift 2 ;;
+        --mesh-only)  MESH_ONLY=1; shift ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
 done
@@ -139,6 +144,20 @@ step "check_mesh.py (quality stats -> mesh_quality.json)"
 # 4. finalise wall patches ---------------------------------------------------
 step "make_case.py --finalise"
 "$PY" "$REPO/scripts/make_case.py" --case-dir "$CASE" --finalise
+
+# 4b. building-surface extraction (Phase 7 S2) — runs in BOTH modes (with a
+# --mesh-key) so a full solve also produces the surface for a later Build/
+# Preview. `--mesh-only` stops here, before decomposePar: the mesh is final,
+# nothing else runs.
+if [ -n "$MESH_KEY" ]; then
+    step "postprocess_mesh.py (building surface + stats)"
+    "$PY" "$REPO/scripts/postprocess_mesh.py" --case "$CASE" --key "$MESH_KEY" --out-dir "$CASE"
+fi
+if [ "$MESH_ONLY" = 1 ]; then
+    echo
+    echo "done: mesh key $MESH_KEY"
+    exit 0
+fi
 
 # 5-7. solve -----------------------------------------------------------------
 PROCS="$("$PY" -c "import json; print(json.load(open('case_info.json'))['procs'])")"

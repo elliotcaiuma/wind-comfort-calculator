@@ -1,0 +1,103 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  cachedPolyMeshDir,
+  meshCacheDir,
+  meshConfigSubset,
+  meshKeyOf,
+  stageMeshSurface,
+} from "../lib/mesh.js";
+
+const PLY = Buffer.from("ply\nformat ascii 1.0\n...");
+
+const CONFIG = {
+  scale: 0.001,
+  flip: { x: 1, y: 0, z: 2 },
+  ground: true,
+  floatHeight: 0,
+  domainMult: { px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 },
+  domainInc: { px: 0, nx: 0, py: 0, ny: 0, pz: 0, nz: 0 },
+  elementSizePct: 5,
+  meshRefinement: "medium",
+  boundaryLayer: true,
+  windSpeed: 10,
+  windAzimuth: 90,
+  windElevation: 0,
+  sweepSpeed: { enabled: false, end: 15, steps: 1 },
+  turbulenceModel: "kOmegaSST",
+  fluid: { density: 1.225, viscosity: 1.5e-5 },
+  iterations: 500,
+};
+
+test("meshKeyOf is independent of the wind/sweep/fluid/iterations (a sweep shares one mesh)", () => {
+  const a = meshKeyOf(CONFIG, PLY);
+  const b = meshKeyOf(
+    {
+      ...CONFIG,
+      windSpeed: 5,
+      windAzimuth: 180,
+      windElevation: 30,
+      sweepSpeed: { enabled: true, end: 15, steps: 2 },
+      turbulenceModel: "kEpsilon",
+      fluid: { density: 998, viscosity: 1.0e-3 },
+      iterations: 2000,
+    },
+    PLY
+  );
+  assert.equal(a, b);
+});
+
+test("meshKeyOf changes when any mesh-relevant field changes", () => {
+  const base = meshKeyOf(CONFIG, PLY);
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, scale: 2 }, PLY));
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, flip: { x: 0, y: 0, z: 0 } }, PLY));
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, elementSizePct: 10 }, PLY));
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, meshRefinement: "fine" }, PLY));
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, boundaryLayer: false }, PLY));
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, domainMult: { px: 4, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 } }, PLY));
+  assert.notEqual(base, meshKeyOf(CONFIG, Buffer.from("different ply")));
+});
+
+test("meshConfigSubset carries only the mesh-relevant fields", () => {
+  const s = meshConfigSubset(CONFIG);
+  assert.deepEqual(Object.keys(s).sort(), [
+    "boundaryLayer",
+    "domainInc",
+    "domainMult",
+    "elementSizePct",
+    "flip",
+    "floatHeight",
+    "ground",
+    "meshRefinement",
+    "scale",
+  ]);
+});
+
+test("meshCacheDir nests under meshcache/<key>", () => {
+  assert.equal(meshCacheDir("/cases", "abc123"), path.join("/cases", "meshcache", "abc123"));
+});
+
+test("cachedPolyMeshDir points at the cached constant/polyMesh", () => {
+  assert.equal(
+    cachedPolyMeshDir("/cases", "abc123"),
+    path.join("/cases", "meshcache", "abc123", "constant", "polyMesh")
+  );
+});
+
+test("stageMeshSurface copies the ply + json, skipping a missing one", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mesh-stage-"));
+  const caseDir = path.join(tmp, "case");
+  const target = path.join(tmp, "public");
+  fs.mkdirSync(caseDir, { recursive: true });
+  fs.writeFileSync(path.join(caseDir, "mesh_abc.ply"), "ply");
+  // no mesh_abc.json — the json must be skipped, not an error
+
+  const copied = stageMeshSurface(caseDir, "abc", target);
+  assert.deepEqual(copied, ["mesh_abc.ply"]);
+  assert.equal(fs.readFileSync(path.join(target, "mesh_abc.ply"), "utf8"), "ply");
+  assert.equal(fs.existsSync(path.join(target, "mesh_abc.json")), false);
+});

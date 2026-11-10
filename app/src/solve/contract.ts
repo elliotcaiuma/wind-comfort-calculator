@@ -38,11 +38,41 @@ export interface IterEvent {
   /** Drag coefficient — present every 50th iteration (forceCoeffs). */
   cd?: number;
 }
+
+/** The built mesh's result (Phase 7 S2) — the server's `mesh_<key>.json` stats
+ *  sidecar, carried on `done` so a solve or mesh-only build hands the surface +
+ *  numbers back in one payload. The SETUP mesh preview reads these. */
+export interface MeshResult {
+  /** The 16-hex mesh key (the mesh-relevant config hash). */
+  key: string;
+  /** Total snapped-mesh cells (from checkMesh). */
+  cells: number;
+  /** Background hex cell size (m) — `base = maxDim × elementSizePct/100`. */
+  base: number;
+  /** Wake-box cell size (m) = base/2. */
+  wake: number;
+  /** Surface (refinementSurfaces) cell size (m) = base / 2^level. */
+  surface: number;
+  /** The meshing method ("snappyHexMesh (refined)"). */
+  method: string;
+  /** Max skewness, present when checkMesh reported it. */
+  max_skewness?: number;
+  /** Max non-orthogonality, present when checkMesh reported it. */
+  max_non_orthogonality?: number;
+  /** Whether checkMesh's verdict was "Mesh OK". */
+  mesh_ok?: boolean;
+}
 export interface DoneEvent {
   jobId: string;
   /** The 16-hex cache key of the solved result (absent only if conversion never
    *  ran). The frontend fetches `cache/<key>.{json,npz}` with it. */
   key?: string;
+  /** The built mesh's stats (Phase 7 S2) — absent when the job produced no
+   *  surface (e.g. a solve that failed before meshing finished). */
+  mesh?: MeshResult;
+  /** The Vite cache path of the built surface PLY (`cache/mesh_<key>.ply`),
+   *  present alongside `mesh`. */
+  surface?: string;
 }
 export interface FailedEvent {
   jobId: string;
