@@ -20,7 +20,7 @@
 
 6. **D** One card per **archived workbench that has ≥1 done result** (`results[].status === "done"`). The card's `id` is the workbench record id; its title is the workbench name. ✅
 7. **D** Card stats: **Objects** (how many of the workbench's objects are present in the library) and **Solved** (how many done results). ✅
-8. **D** Card action: a single **Open** button — loads that workbench in the **Workbench tab** (the same path the archive's **Load** uses), so the user can manage objects / re-solve there. ✅
+8. **D** Card actions: **Open** + **Delete**. Open loads that workbench in the **Workbench tab** (the same path the archive's **Load** uses), so the user can manage objects / re-solve there. Delete removes the workbench from the **archive** — the same guard + side effects as the Workbench tab's archive **Delete** (a `confirm`; its objects stay in the library; its remembered embedded fields are forgotten; the card re-renders away). Only workbench cards have actions — a **baked** card does not (it's pre-baked demo data, not an archive record). ✅ (2026-11-10)
 9. **D** The card is **hover-reveal** like the baked cards: hovering slides out the solved-results panel (§4). ✅
 
 ## 3. Thumbnail + carousel
@@ -67,10 +67,11 @@
 1. **Carousel while hovered** — keep the 2 s cycling running while the solved-results panel is open (§13), or **pause** it on hover so the user can read the panel against a stable image? (Default: keep running.)
 2. **Open action target** — "Open" loads the workbench as the **active** Workbench (§8). Confirm that's the desired behaviour (vs. a read-only preview).
 3. **Workbench with a done result whose object was later deleted** — the row falls back to a truncated object id (§16). Accept the fallback, or drop such rows?
-4. (Out of scope — flag if wanted): per-card delete of a workbench from the Gallery (the archive already has Delete), grouping a workbench's objects into sub-cards, a lightbox/zoom on the carousel.
+4. (Out of scope — flag if wanted): ~~per-card delete of a workbench from the Gallery~~ (now in — §8, 2026-11-10), grouping a workbench's objects into sub-cards, a lightbox/zoom on the carousel.
 
 ## 10. Decision log
 
 | Date | Decision |
 |---|---|
 | 2026-11-07 | Job **rows** (not a cascade) for the solved-results panel · Gallery is **workbench-only** (per-object cards removed) · a **new "Upload workbench"** button on the Gallery (imports the `.wcc` in place, no navigation). |
+| 2026-11-10 | **Per-card Delete** added to workbench cards (§8) — the same guard + side effects as the archive's Delete (confirm; objects stay in the library; remembered fields forgotten). Was the "out of scope" item §9.4, promoted by request. |

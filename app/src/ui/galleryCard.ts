@@ -22,9 +22,9 @@ import type { UploadedObject } from "../data/objectModel";
 export type CardKind = "baked" | "workbench";
 /** A label/value row shown on a card. */
 export interface CardStat { label: string; value: string; }
-/** The card's one action (a workbench card's Open; baked cards have none —
- *  their variation rows are the open-a-case path). */
-export type CardAction = "open";
+/** The card's actions (a workbench card's Open + Delete; baked cards have
+ *  none — their variation rows are the open-a-case path). */
+export type CardAction = "open" | "delete";
 /** A baked object's thumbnail mesh source: the PLY fetched by URL, the float
  *  height lifting it. Workbench cards carry no `thumb` — their `carousel`
  *  objects are the (cycled) thumbnails. */
@@ -302,7 +302,8 @@ export function jobRowsOf(
  *  result (the gate: no solved result → no card, ever). The card's id is the
  *  workbench RECORD id (the archive row the Open action loads); its title is
  *  the workbench name; its stats are how many of its objects are present in
- *  the library and how many done results it has; its single action is Open. */
+ *  the library and how many done results it has; its actions are Open (load it
+ *  in the Workbench tab) + Delete (remove it from the archive). */
 export function cardForWorkbench(
   wb: WorkbenchCardInput,
   objects: UploadedObject[]
@@ -321,7 +322,7 @@ export function cardForWorkbench(
       { label: "Objects", value: String(carousel.length) },
       { label: "Solved", value: String(done.length) },
     ],
-    actions: ["open"],
+    actions: ["open", "delete"],
     carousel,
     jobRows: jobRowsOf(wb.project, byId),
   };

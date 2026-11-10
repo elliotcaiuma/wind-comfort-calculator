@@ -468,7 +468,7 @@ describe("workbench cards", () => {
         )
       ).toBeNull();
     });
-    it("is a workbench card: record id + name, one Open action", () => {
+    it("is a workbench card: record id + name, Open + Delete actions", () => {
       const c = cardForWorkbench(
         wb({ project: wbProject({ results: [wbJob()] }) }),
         lib
@@ -477,7 +477,7 @@ describe("workbench cards", () => {
       expect(c!.id).toBe("rec-1");
       expect(c!.title).toBe("My workbench");
       expect(c!.kind).toBe("workbench");
-      expect(c!.actions).toEqual(["open"]);
+      expect(c!.actions).toEqual(["open", "delete"]);
       expect(c!.thumb).toBeUndefined();
       expect(c!.variations).toBeUndefined();
     });

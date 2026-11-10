@@ -57,6 +57,8 @@ import {
   type FluidPhase,
 } from "./data/bakeConfig";
 import { objectStore } from "./data/objectStore";
+import { workbenchStore } from "./data/workbenchStore";
+import { forgetWorkbenchFields } from "./solve/embeddedFields";
 import {
   axisSeedPlane,
   bboxCenter,
@@ -940,6 +942,20 @@ async function main(): Promise<void> {
         if (ok) showPage(targetPage({ type: "nav", page: "workbench" }));
       });
     },
+    // the card's Delete: drop the workbench from the archive (confirm first —
+    // the same guard as the Workbench tab's archive Delete; its objects stay in
+    // the library). Forgets its remembered embedded fields (the bytes are only
+    // in that file, now gone). The Workbench tab self-heals a now-stale active
+    // on its next refresh (showPage "workbench"), so only the gallery re-renders.
+    onDeleteWorkbench: (card) =>
+      void (async () => {
+        const name = card.title || "(untitled)";
+        if (!window.confirm(`Delete workbench "${name}" from the archive? Its objects stay in the library.`))
+          return;
+        await workbenchStore.remove(card.id);
+        forgetWorkbenchFields(card.id); // its remembered fields are gone with it
+        await gallery.refresh();
+      })(),
     // the gallery's own .wcc import: the SHARED picker + import core
     // (workbench.pickFile / importWorkbench) — no active-workbench switch,
     // the card appears iff the file has ≥1 done result.

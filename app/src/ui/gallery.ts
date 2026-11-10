@@ -48,6 +48,10 @@ export interface GalleryCallbacks {
   /** "Open" on a workbench card — main.ts loads that workbench (by record id,
    *  the card's id) in the Workbench tab and switches the page. */
   onOpenWorkbench?: (card: GalleryCard) => void;
+  /** "Delete" on a workbench card — main.ts removes the workbench from the
+   *  archive (confirming first; its objects stay in the library) and re-renders
+   *  the gallery. The card's id is the archive record to drop. */
+  onDeleteWorkbench?: (card: GalleryCard) => void;
   /** "Upload workbench" — main.ts picks a .wcc (the shared picker) and imports
    *  it into the archive WITHOUT switching the active workbench, and returns
    *  the status line to show ("" on a plain success). */
@@ -424,6 +428,7 @@ export function makeGallery(
 
   function onAction(a: CardAction, card: GalleryCard): void {
     if (a === "open") cbs.onOpenWorkbench?.(card);
+    else if (a === "delete") cbs.onDeleteWorkbench?.(card);
   }
 
   uploadBtn.addEventListener("click", async () => {
@@ -448,6 +453,7 @@ export function makeGallery(
 
 const ACTION_LABEL: Record<CardAction, string> = {
   open: "Open",
+  delete: "Delete",
 };
 
 const KIND_LABEL: Record<CardKind, string> = {
