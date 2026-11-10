@@ -51,7 +51,7 @@ category.
 
 ## The demo workbench
 
-[`demo-workbench/demo-workbench.wcc`](demo-workbench/demo-workbench.wcc) is a
+[`demo/demo-workbench/demo-workbench.wcc`](demo/demo-workbench/demo-workbench.wcc) is a
 self-contained workbench file: three building objects (PLY meshes), their solve
 configs, and two **solved fields** — everything a receiver needs is embedded in
 the file, at full resolution. Open it with **Gallery → ⤒ Upload workbench** (or
@@ -120,7 +120,7 @@ above is the showcase.
 
 ## How to use it
 
-1. **Gallery → ⤒ Upload workbench** → pick `demo-workbench/demo-workbench.wcc`.
+1. **Gallery → ⤒ Upload workbench** → pick `demo/demo-workbench/demo-workbench.wcc`.
 2. Hover the **demo-workbench** card and click a job row — the solved field
    opens in the Viewer (or **Open** the workbench to manage/re-solve it).
 3. To build your own: **Workbench** → upload PLYs → per-object setup (scale,
