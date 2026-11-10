@@ -1,0 +1,146 @@
+// Phase 7 S3: the mesh-relevant config subset (src/data/meshConfig.ts) — pure /
+// node-testable. `meshConfigOf` extracts the fields a snapped mesh actually
+// depends on (geometry + placement + meshing knobs); `meshConfigEqual` decides
+// whether a stored mesh still matches the current setup (a wind/sweep/fluid/
+// iterations change is INVISIBLE — it changes the FIELD, not constant/polyMesh);
+// `meshBuildConfig` re-derives the `domain` offsets the mesh-only POST needs
+// (server make_case.py reads `config.domain`, not `domainMult`).
+
+import { describe, expect, it } from "vitest";
+import {
+  defaultBakeConfig,
+  multiplierOffsets,
+  placeFlipped,
+  scaleBox,
+} from "../src/data/bakeConfig";
+import { meshBuildConfig, meshConfigEqual, meshConfigOf } from "../src/data/meshConfig";
+import type { BBox } from "../src/viewer/geometry";
+
+// A grounded tower, base at z=0, centred in x/y — the same fixture shape as
+// meshPreview.test.ts (placed dims 42 × 21 × 22 m).
+const bbox: BBox = { min: [-21, -10.5, 0], max: [21, 10.5, 22] };
+
+describe("meshConfigOf", () => {
+  it("extracts exactly the mesh-relevant fields and deep-copies the composites", () => {
+    const cfg = defaultBakeConfig("obj", 42, 0);
+    const sub = meshConfigOf(cfg);
+    expect(sub).toEqual({
+      scale: cfg.scale,
+      flip: { ...cfg.flip },
+      ground: cfg.ground,
+      floatHeight: cfg.floatHeight,
+      domainMult: { ...cfg.domainMult },
+      domainInc: { ...cfg.domainInc },
+      elementSize: cfg.elementSize,
+      meshRefinement: cfg.meshRefinement,
+      boundaryLayer: cfg.boundaryLayer,
+    });
+    // mutating the source's composites must NOT leak into the stored subset
+    cfg.flip.x = 1;
+    cfg.domainMult.px = 99;
+    expect(sub.flip.x).toBe(0);
+    expect(sub.domainMult.px).not.toBe(99);
+  });
+});
+
+describe("meshConfigEqual", () => {
+  const base = defaultBakeConfig("obj", 42, 0);
+
+  it("is true for two identical subsets", () => {
+    expect(meshConfigEqual(meshConfigOf(base), meshConfigOf(base))).toBe(true);
+  });
+
+  it("ignores wind / sweep / fluid / iterations / turbulenceModel (field-only changes)", () => {
+    const changed = {
+      ...base,
+      windSpeed: 25,
+      windAzimuth: 180,
+      windElevation: 45,
+      sweepSpeed: { enabled: true, end: 30, steps: 5 },
+      sweepPhi: { enabled: true, end: 315, steps: 7 },
+      fluid: { density: 998, viscosity: 1e-3 },
+      iterations: 3000,
+      turbulenceModel: "kEpsilon" as const,
+    };
+    expect(meshConfigEqual(meshConfigOf(base), meshConfigOf(changed))).toBe(true);
+  });
+
+  it("catches a scale change", () => {
+    expect(meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, scale: 2 }))).toBe(false);
+  });
+
+  it("catches a flip change", () => {
+    expect(
+      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, flip: { x: 1, y: 0, z: 0 } }))
+    ).toBe(false);
+  });
+
+  it("catches a ground / floatHeight change", () => {
+    expect(meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, ground: false }))).toBe(false);
+    expect(
+      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, floatHeight: 5 }))
+    ).toBe(false);
+  });
+
+  it("normalises floatHeight away for a free-air object (the mesh ignores it when not grounded)", () => {
+    // Grounded: floatHeight still matters (it seats the object above z=0).
+    expect(
+      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, floatHeight: 5 }))
+    ).toBe(false);
+    // Free-air: a stored floatHeight is inert (meshBuildConfig drops it to 0),
+    // so the subset must too — otherwise builtFor (normalised) ≠ raw config and
+    // a valid current build would read "not built".
+    const free = { ...base, ground: false, floatHeight: 5 };
+    expect(meshConfigEqual(meshConfigOf(free), meshConfigOf({ ...free, floatHeight: 0 }))).toBe(true);
+    expect(meshConfigEqual(meshConfigOf(free), meshConfigOf({ ...free, floatHeight: 9 }))).toBe(true);
+  });
+
+  it("catches a domain multiplier or increment change (any single axis)", () => {
+    expect(
+      meshConfigEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, domainMult: { ...base.domainMult, py: 8 } })
+      )
+    ).toBe(false);
+    expect(
+      meshConfigEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, domainInc: { ...base.domainInc, nz: 10 } })
+      )
+    ).toBe(false);
+  });
+
+  it("catches an element-size / refinement / boundary-layer change", () => {
+    expect(
+      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, elementSize: 4 }))
+    ).toBe(false);
+    expect(
+      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, meshRefinement: "fine" }))
+    ).toBe(false);
+    expect(
+      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, boundaryLayer: false }))
+    ).toBe(false);
+  });
+});
+
+describe("meshBuildConfig", () => {
+  it("re-derives `domain` from the per-axis multipliers (drift-free from the solved case)", () => {
+    const d = defaultBakeConfig("obj", 42, 0);
+    const cfg = { ...d, domainMult: { ...d.domainMult, px: 6 } };
+    const built = meshBuildConfig(cfg, bbox);
+    const placed = placeFlipped(
+      scaleBox(bbox, cfg.scale),
+      cfg.flip,
+      cfg.floatHeight,
+      cfg.ground
+    );
+    const expected = multiplierOffsets(placed, cfg.domainMult, cfg.domainInc, cfg.ground);
+    expect(built.domain).toEqual(expected);
+  });
+
+  it("keeps the mesh-relevant subset identical to the input config", () => {
+    const cfg = defaultBakeConfig("obj", 42, 0);
+    const built = meshBuildConfig(cfg, bbox);
+    expect(meshConfigEqual(meshConfigOf(cfg), meshConfigOf(built))).toBe(true);
+  });
+});

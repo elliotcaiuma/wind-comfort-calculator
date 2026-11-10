@@ -131,7 +131,7 @@ import {
 import { plyBytesToBase64, base64ToBytes } from "../data/plyBase64";
 import { formatBytes } from "../data/format";
 import type * as THREE from "three";
-import type { SolveEvent } from "../solve/contract";
+import type { MeshResult, SolveEvent, SolveEventName } from "../solve/contract";
 import {
   clearEmbeddedFields,
   forgetWorkbenchFields,
@@ -143,6 +143,7 @@ import {
 } from "../solve/embeddedFields";
 import { classifySolveFailure } from "../solve/failure";
 import {
+  applySolveEvent,
   initialSolveState,
   isTerminalPhase,
   type SolveUiState,
@@ -159,6 +160,8 @@ import {
 } from "./workbenchQueue";
 import { renderConvergence } from "./solveProgress";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
+import { meshBuildConfig, meshConfigEqual, meshConfigOf } from "../data/meshConfig";
+import { meshStore, type MeshRecord } from "../data/meshStore";
 
 /** The object's OWN base wind, shaped for the preview's conditions input —
  *  the per-object Solving values (global to the object across workbenches).
@@ -604,6 +607,18 @@ export function makeWorkbench(
   // resets on reload, not persisted, not in the .wcc). When on, a run silently
   // drops jobs whose combo already has a DONE result instead of warning.
   let skipSolved = false;
+  // The objectId of an in-flight "Build Mesh" (a mesh-only server job, NOT part
+  // of the solve queue) — the SETUP Mesh section disables its button + shows
+  // the indeterminate bar while non-null. The server allows one job at a time,
+  // so a concurrent solve would 409 honestly; this only gates the build button.
+  let meshBuilding: string | null = null;
+  // The Mesh section's build-status UI handles (Phase 7 S3) — assigned by the
+  // per-object section build (which rebuilds on object switch) and read by the
+  // build flow + refreshPreview, so the status/surface stay in sync across a
+  // commit (which re-runs refreshPreview WITHOUT rebuilding the section).
+  let meshStatusEl: HTMLElement | null = null; // "not built" → "building…" → "N cells · …"
+  let meshBuildBtn: HTMLButtonElement | null = null; // the "Build Mesh" button
+  let meshProgressBar: HTMLElement | null = null; // the indeterminate `.solve-progress` bar
   let plotJobId: string | null = null; // the job the big plot is bound to
   let plotCombo: string | null = null; // the clicked row's combo (routes a
   // stored-only row to its record's series — SOLVING-REQUIREMENTS §3.9a)
@@ -641,11 +656,11 @@ export function makeWorkbench(
     preview.setGrid(gridOn);
   });
 
-  // The "Mesh preview" toggle (Phase 6 B1) — show/hide the predicted
-  // refinement wake box in the SETUP 3D preview. Session display state like
-  // Grid: created once here (so it survives an object switch, which rebuilds
-  // the per-object sections) but APPENDED into the Mesh section's body in
-  // buildPerObjectSection. The per-zone cell-size readout it accompanies is
+  // The "Mesh preview" toggle (Phase 7 S3) — show/hide the BUILT refined-surface
+  // wireframe (preview.setSurfaceMesh) in the SETUP 3D preview. Session display
+  // state like Grid: created once here (so it survives an object switch, which
+  // rebuilds the per-object sections) but APPENDED into the Mesh section's body
+  // in buildPerObjectSection. The per-zone cell-size readout it accompanies is
   // per-object (it follows the selected object's config).
   const { row: meshPreviewRow, tgl: meshPreviewTgl } = makeTglRow("Mesh preview");
   meshPreviewTgl.classList.add("active"); // the preview starts on
@@ -856,6 +871,59 @@ export function makeWorkbench(
     return a.project.objectIds[0] ?? null;
   };
 
+  /** The build-status line for a BUILT mesh: the ACTUAL snapped cell count +
+   *  quality + per-zone cell sizes + method (the measured counterpart to the
+   *  predicted `base/wake/surface` + `~N cells` readouts above — the plan's
+   *  "N cells · max skewness X · base/wake/surface a/b/c m · method" line).
+   *  Honest: `max skewness` only when checkMesh reported it. */
+  function fmtBuiltMesh(mesh: MeshResult): string {
+    const parts = [`${mesh.cells.toLocaleString("en-US")} cells`];
+    if (mesh.max_skewness !== undefined) parts.push(`max skewness ${mesh.max_skewness.toFixed(2)}`);
+    parts.push(
+      `base/wake/surface ${mesh.base.toFixed(2)}/${mesh.wake.toFixed(2)}/${mesh.surface.toFixed(2)} m`
+    );
+    parts.push(mesh.method);
+    return parts.join(" · ");
+  }
+
+  /** Re-render the Mesh section's build-status line from the stored mesh +
+   *  the in-flight build flag: "building…" while building, "N cells · …" when a
+   *  stored mesh still matches `cfg` (meshConfigEqual — a wind/sweep/fluid edit
+   *  is invisible here), else "not built". Idempotent (called from the section
+   *  build AND refreshPreview — whichever runs last writes the same value). */
+  async function renderMeshStatus(id: string, cfg: BakeConfig): Promise<void> {
+    if (!meshStatusEl) return;
+    if (meshBuilding === id) {
+      meshStatusEl.textContent = "building…";
+      return;
+    }
+    const built = await meshStore.get(id);
+    if (built && meshConfigEqual(meshConfigOf(cfg), built.builtFor)) {
+      meshStatusEl.textContent = fmtBuiltMesh(built.mesh);
+    } else {
+      meshStatusEl.textContent = "not built";
+    }
+  }
+
+  /** Show the indeterminate bar + disable the button while any build is in
+   *  flight (meshBuilding !== null), regardless of which object owns it. */
+  function renderMeshProgress(): void {
+    if (meshProgressBar) meshProgressBar.hidden = meshBuilding === null;
+    if (meshBuildBtn) meshBuildBtn.disabled = meshBuilding !== null;
+  }
+
+  /** Fetch a built surface PLY and set the refined-surface wireframe (best-effort
+   *  — a failed fetch leaves the stats readout intact). Shared by refreshPreview
+   *  (on commit) and the build-done handler, so the two can't drift. */
+  async function showBuiltSurface(surfacePath: string): Promise<void> {
+    try {
+      const res = await fetch(surfacePath);
+      if (res.ok) preview.setSurfaceMesh(await res.arrayBuffer());
+    } catch {
+      /* surface fetch failed — the readout still shows the stats */
+    }
+  }
+
   async function refreshPreview(): Promise<void> {
     const id = previewSelectedId();
     if (!id) {
@@ -871,6 +939,16 @@ export function makeWorkbench(
     // the preview shows the object's OWN base wind (its BakeConfig — the
     // per-object setup, global to the object across workbenches).
     await preview.load(id, config, baseWind(config));
+    // Re-set the built-surface wireframe if this object has a built mesh whose
+    // config still matches (preview.load cleared any surface; a mismatch leaves
+    // it cleared — honest, the built mesh no longer matches the setup).
+    const built = await meshStore.get(id);
+    if (built && meshConfigEqual(meshConfigOf(config), built.builtFor)) {
+      await showBuiltSurface(built.surface);
+    }
+    // Keep the build-status line in step with the surface: a commit re-runs this
+    // WITHOUT rebuilding the section, so the status is re-derived here too.
+    await renderMeshStatus(id, config);
   }
 
   /** Rebuild the object `<select>` from the current batch — one option per
@@ -1157,6 +1235,12 @@ export function makeWorkbench(
     }
     const o = objects.find((x) => x.id === id);
     if (!o) return;
+    // Non-null aliases for the closures below (buildMeshNow / openMeshStream):
+    // TS narrows `id`/`o` in THIS scope via the guards above, but the nested
+    // function declarations are hoisted and read them at their declared
+    // (nullable) type — the aliases carry the narrowing in.
+    const objectId = id;
+    const object = o;
     let bm: BuildingMesh;
     try {
       bm = parseBuildingPly(o.ply);
@@ -1488,7 +1572,7 @@ export function makeWorkbench(
     // The predicted per-zone cell sizes (Phase 6 B1) — base / wake / surface
     // cell sizes (m) from the SAME breakdown as the total below, so they can't
     // drift. The "Mesh preview" toggle (panel-level, above) shows/hides the
-    // amber wake box in the 3D preview; this readout is always shown.
+    // BUILT surface wireframe in the 3D preview; this readout is always shown.
     const meshPlanReadout = document.createElement("div");
     meshPlanReadout.className = "wb-meshplan";
     // The pre-solve mesh estimate (~N cells) + the per-zone cell sizes — mirrors
@@ -1526,7 +1610,133 @@ export function makeWorkbench(
       meshPlanReadout.textContent =
         `surface ${fmtM(b.surfaceCell)} m · wake ${fmtM(b.wakeCell)} m · background ${fmtM(b.baseCell)} m`;
     }
-    meshGroup.body.append(refineRow, elemRow.row, blRow, meshPreviewRow, meshPlanReadout, estReadout);
+    // ---- Build Mesh (Phase 7 S3) ----
+    // A first-class, user-controlled meshing step: a mesh-only server job
+    // (mode:"mesh") with an indeterminate progress bar (meshing has no iter
+    // total), then the ACTUAL snapped cell count + quality + method, and the
+    // refined surface wireframe in the preview. A new build replaces the old;
+    // if skipped, the mesh is built during SOLVING (S4 reuses a stored mesh).
+    const meshStatus = document.createElement("div");
+    meshStatus.className = "wb-meshstatus";
+    const meshProgress = document.createElement("div");
+    meshProgress.className = "solve-progress";
+    const meshProgressFill = document.createElement("div");
+    meshProgressFill.className = "solve-progress-fill meshing";
+    meshProgress.appendChild(meshProgressFill);
+    meshProgress.hidden = true;
+    const buildBtn = actionBtn("Build Mesh");
+    buildBtn.title = "run a mesh-only job and show the actual refined surface";
+    buildBtn.addEventListener("click", () => void buildMeshNow());
+    // Publish the handles to the module-level slots (refreshPreview + the build
+    // flow read them across a commit, which does NOT rebuild this section).
+    meshStatusEl = meshStatus;
+    meshBuildBtn = buildBtn;
+    meshProgressBar = meshProgress;
+    renderMeshProgress();
+    void renderMeshStatus(id, cfg);
+
+    /** Run a mesh-only build: gate it (unsupported + cap) exactly like a solve,
+     *  POST {ply, config, mode:"mesh"}, then stream to a terminal state. */
+    async function buildMeshNow(): Promise<void> {
+      if (meshBuilding) return; // one build at a time (the button is disabled)
+      meshBuilding = objectId;
+      renderMeshProgress();
+      void renderMeshStatus(objectId, cfg); // → "building…"
+      // The mesh-only config: `domain` re-derived from the per-axis multipliers
+      // (meshBuildConfig mirrors bakeConfigForJob's re-derivation, so the mesh
+      // domain can't drift from the solved one).
+      const buildCfg = meshBuildConfig(cfg, bbox);
+      const reason = unsupportedSolveReason(buildCfg);
+      if (reason) {
+        meshBuilding = null;
+        renderMeshProgress();
+        if (meshStatusEl) meshStatusEl.textContent = classifySolveFailure("client", reason).summary;
+        return;
+      }
+      const est = jobMeshEstimate(objectId, buildCfg, bbox, object.ply);
+      if (est !== null && est > MAX_MESH_CELLS) {
+        meshBuilding = null;
+        renderMeshProgress();
+        if (meshStatusEl)
+          meshStatusEl.textContent = `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — coarsen the refinement, shrink the Domain, or reduce the Scale`;
+        return;
+      }
+      try {
+        const res = await fetch("/api/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ply: plyBytesToBase64(object.ply), config: buildCfg, mode: "mesh" }),
+        });
+        if (!res.ok) {
+          const j = (await res.json().catch(() => null)) as { error?: string } | null;
+          meshBuilding = null;
+          renderMeshProgress();
+          if (meshStatusEl) meshStatusEl.textContent = j?.error ?? `server error ${res.status}`;
+          return;
+        }
+        const { jobId } = (await res.json()) as { jobId: string };
+        openMeshStream(jobId, buildCfg);
+      } catch (e) {
+        meshBuilding = null;
+        renderMeshProgress();
+        if (meshStatusEl) meshStatusEl.textContent = (e as Error).message || "build failed";
+      }
+    }
+
+    /** Stream a mesh-only job to a terminal state (the SAME SSE contract a solve
+     *  speaks, reduced over applySolveEvent — `done` carries mesh + surface). On
+     *  done: persist the record + set the surface wireframe; on failed: show the
+     *  classified failure. Terminal + give-up both release the build slot. */
+    function openMeshStream(jobId: string, buildCfg: BakeConfig): void {
+      let st = initialSolveState();
+      const finish = (): void => {
+        meshBuilding = null;
+        renderMeshProgress();
+        if (st.phase === "done" && st.mesh && st.surface) {
+          const record: MeshRecord = {
+            objectId,
+            meshKey: st.mesh.key,
+            builtFor: meshConfigOf(buildCfg),
+            mesh: st.mesh,
+            surface: st.surface,
+            builtAt: Date.now(),
+          };
+          void meshStore.save(record).then(async () => {
+            if (sectionFor !== objectId) return; // the user switched objects mid-build
+            // Re-derives the status from the just-saved record; if the user
+            // changed the setup mid-build the config no longer matches → "not built".
+            await renderMeshStatus(objectId, cfg);
+            await showBuiltSurface(record.surface);
+          });
+        } else if (sectionFor === objectId) {
+          const cls = classifySolveFailure(st.stage, st.error);
+          if (meshStatusEl) meshStatusEl.textContent = cls.summary;
+        }
+      };
+      openJobStream(jobId, {
+        onEvent: (name, payload) => {
+          st = applySolveEvent(st, { name, payload } as SolveEvent);
+          return isTerminalPhase(st.phase);
+        },
+        onTerminal: finish,
+        onGiveUp: (error) => {
+          meshBuilding = null;
+          renderMeshProgress();
+          if (meshStatusEl) meshStatusEl.textContent = error;
+        },
+      });
+    }
+    meshGroup.body.append(
+      refineRow,
+      elemRow.row,
+      blRow,
+      meshPreviewRow,
+      meshPlanReadout,
+      estReadout,
+      meshStatus,
+      meshProgress,
+      buildBtn
+    );
 
     // ---- Fluid phase (per object) ----
     // The fluid the case represents — density ρ + dynamic viscosity μ, set by
@@ -2834,35 +3044,36 @@ export function makeWorkbench(
     void persist();
   }
 
-  /** Open the job's SSE stream (the ONE seam to a solver — the contract in
-   *  solve/contract.ts). Terminal event → close + onJobTerminal. HTTP errors
-   *  (readyState CLOSED — e.g. the server restarted and lost the job) fail the
-   *  job honestly; a transient network blip auto-retries and the server
+  /** Open a job's SSE stream (the ONE seam to a solver — the contract in
+   *  solve/contract.ts). The shared EventSource scaffolding — the five-event
+   *  listener loop, the JSON.parse guard, the `errCount` retry budget, and the
+   *  CLOSED-vs-CONNECTING `onerror` split — so the solve and mesh-only build
+   *  streams can't drift (they differ only in the reducer + terminal/give-up
+   *  side effects, passed in as `h`). Terminal event → close + `onTerminal`.
+   *  HTTP errors (readyState CLOSED — e.g. the server restarted and lost the
+   *  job) fail honestly; a transient network blip auto-retries and the server
    *  replays its event buffer, so a long solve survives a dropped connection.
-   *  The retry budget resets on every successful (re)connect: the server
-   *  keeps SOLVING while the client is blind and re-sends the full history,
-   *  so a stalled connection must not fail a job the server still owns
-   *  (observed 2026-11-05: a ~2 min stall during a 3000-iter solve gave up
-   *  at 15 retries while mpirun ran on; the meshing stage is minutes long
-   *  and eventless, so no event was coming to reset the counter). */
-  function openSolveStream(jobId: string): void {
+   *  The retry budget resets on every successful (re)connect: the server keeps
+   *  SOLVING while the client is blind and re-sends the full history, so a
+   *  stalled connection must not fail a job the server still owns (observed
+   *  2026-11-05: a ~2 min stall during a 3000-iter solve gave up at 15
+   *  retries while mpirun ran on; the meshing stage is minutes long and
+   *  eventless, so no event was coming to reset the counter). */
+  function openJobStream(
+    jobId: string,
+    h: {
+      /** Reduce one event; return true when the job reached a terminal state
+       *  (done/failed) — the stream closes and `onTerminal` fires. */
+      onEvent: (name: SolveEventName, payload: unknown) => boolean;
+      /** A terminal event arrived. */
+      onTerminal: () => void;
+      /** The stream closed (or the retry budget ran out) before a terminal
+       *  event — the job is dead client-side. */
+      onGiveUp: (error: string) => void;
+    }
+  ): EventSource {
     const es = new EventSource(`/api/jobs/${jobId}/events`);
     let errCount = 0;
-    const giveUp = (error: string): void => {
-      es.close();
-      if (queue.activeJobId === jobId && !isActiveTerminal(queue)) {
-        queue = applyEvent(queue, jobId, {
-          name: "failed",
-          // stage "client" (as in failLocal): the CLIENT decided this job
-          // failed — the stream closed or the retry budget ran out. A
-          // reloaded row re-classifies to the honest `other` fallback off
-          // the error text; "stream" would be a fourth stage value outside
-          // the record's meshing/solving/client list.
-          payload: { jobId, stage: "client", error },
-        });
-        onJobTerminal(jobId);
-      }
-    };
     for (const name of ["start", "stage", "iter", "done", "failed"] as const) {
       es.addEventListener(name, (e) => {
         let payload: unknown;
@@ -2872,13 +3083,9 @@ export function makeWorkbench(
           return;
         }
         errCount = 0;
-        queue = applyEvent(queue, jobId, { name, payload } as SolveEvent);
-        const st = queue.results.get(jobId);
-        if (st && isTerminalPhase(st.phase)) {
+        if (h.onEvent(name, payload)) {
           es.close();
-          onJobTerminal(jobId);
-        } else {
-          updateSolveLive();
+          h.onTerminal();
         }
       });
     }
@@ -2887,7 +3094,8 @@ export function makeWorkbench(
     };
     es.onerror = () => {
       if (es.readyState === EventSource.CLOSED) {
-        giveUp("event stream closed — the solver lost this job");
+        es.close();
+        h.onGiveUp("event stream closed — the solver lost this job");
         return;
       }
       // CONNECTING: EventSource is retrying (~3 s between attempts). The
@@ -2896,8 +3104,39 @@ export function makeWorkbench(
       // for minutes. Give up only after ~10 min of total unreachability; a
       // genuinely dead container answers nothing, and if it comes back having
       // lost the job the CLOSED path above fails it at once.
-      if (++errCount >= 200) giveUp("lost connection to the solver");
+      if (++errCount >= 200) {
+        es.close();
+        h.onGiveUp("lost connection to the solver");
+      }
     };
+    return es;
+  }
+
+  function openSolveStream(jobId: string): void {
+    openJobStream(jobId, {
+      onEvent: (name, payload) => {
+        queue = applyEvent(queue, jobId, { name, payload } as SolveEvent);
+        const st = queue.results.get(jobId);
+        if (st && isTerminalPhase(st.phase)) return true;
+        updateSolveLive();
+        return false;
+      },
+      onTerminal: () => onJobTerminal(jobId),
+      onGiveUp: (error) => {
+        if (queue.activeJobId === jobId && !isActiveTerminal(queue)) {
+          queue = applyEvent(queue, jobId, {
+            name: "failed",
+            // stage "client" (as in failLocal): the CLIENT decided this job
+            // failed — the stream closed or the retry budget ran out. A
+            // reloaded row re-classifies to the honest `other` fallback off
+            // the error text; "stream" would be a fourth stage value outside
+            // the record's meshing/solving/client list.
+            payload: { jobId, stage: "client", error },
+          });
+          onJobTerminal(jobId);
+        }
+      },
+    });
   }
 
   // ---- the archive slide-out (§4.3) ----

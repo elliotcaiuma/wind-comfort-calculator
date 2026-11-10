@@ -20,7 +20,6 @@ import {
   type BakeConfig,
 } from "../data/bakeConfig";
 import { objectStore } from "../data/objectStore";
-import { wakeBoxOf } from "../data/meshPreview";
 import { parseBuildingPly } from "../viewer/building";
 import {
   bboxCenter,
@@ -71,13 +70,16 @@ export interface PreviewHandle {
    *  persists). `sizeGround` copies the grid's visibility onto any grid it
    *  recreates, so this one-shot set survives resizes + refits. */
   setGrid: (visible: boolean) => void;
-  /** Show / hide the predicted mesh-refinement wake box (the workbench's "Mesh
-   *  preview" toggle — session display state, not part of the `BakeConfig`, so
-   *  it never persists). The box is the near-building region snappyHexMesh
-   *  refills at base/2 (placed bbox ± WAKE_MARGIN, clamped to the domain); it
-   *  tracks the config through `rebuildAll`, so a later `setConfig`/`load`
-   *  keeps showing it if it's on. */
+  /** Show / hide the built surface wireframe (the workbench's "Mesh preview"
+   *  toggle — session display state, not part of the `BakeConfig`, so it never
+   *  persists). The wireframe is the refined building surface (the snappy wall
+   *  patch) set by `setSurfaceMesh`; toggling only flips its visibility. */
   setMeshPreview: (visible: boolean) => void;
+  /** Set (or clear) the refined-surface wireframe from a built surface PLY.
+   *  `null` removes it. The PLY is the placed FOAM surface (already scaled /
+   *  flipped / seated by make_case.py), so its vertices map straight through
+   *  `foamToThree` — no `bakeTransform` — and sit exactly on the object mesh. */
+  setSurfaceMesh: (plyBytes: ArrayBuffer | null) => void;
 }
 
 /** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
@@ -151,11 +153,26 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   // per-object preview objects, each recreated by the control that changes it.
   let objMesh: THREE.Mesh | null = null;
   let domBox: THREE.LineSegments | null = null;
-  let wakeBox: THREE.LineSegments | null = null;
+  let surfaceMesh: THREE.LineSegments | null = null;
   let windArrow: THREE.ArrowHelper | null = null;
-  // the "Mesh preview" toggle (workbench session state) — on by default, so
-  // the predicted refinement zone is visible the moment an object loads.
+  // the "Mesh preview" toggle (workbench session state) — on by default, so a
+  // built surface wireframe shows the moment `setSurfaceMesh` sets it.
   let meshPreviewVisible = true;
+
+  // The refined-surface wireframe colour: the palette's light `text` (#e6edf3)
+  // — a crisp CAD-style edge over the grey solid, distinct from the blue
+  // (accent) domain box and never the amber (warning) the old wake box used.
+  const SURFACE_EDGE_COLOR = 0xe6edf3;
+
+  function disposeSurface(): void {
+    if (surfaceMesh) {
+      handles.scene.remove(surfaceMesh);
+      surfaceMesh.geometry.dispose();
+      const m = surfaceMesh.material;
+      (Array.isArray(m) ? m : [m]).forEach((mm) => mm.dispose());
+      surfaceMesh = null;
+    }
+  }
 
   // the object's placed (baked) bbox for the current scale + flip + float.
   interface St {
@@ -235,28 +252,6 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     handles.scene.add(domBox);
   }
 
-  // The predicted near-building refinement (wake) box — the placed bbox ±
-  // WAKE_MARGIN, clamped to the domain (make_case.py `wake_box`), the region
-  // snappyHexMesh refills at base/2. An amber wireframe (UI-GUIDE §6 warning
-  // amber) so it reads as the "refined zone" inside the blue domain box. Only
-  // drawn while the workbench's "Mesh preview" toggle is on; it rebuilds with
-  // the mesh + domain box, so it tracks flip/scale/ground/domain like them.
-  function rebuildWakeBox(): void {
-    if (!st) return;
-    if (wakeBox) {
-      handles.scene.remove(wakeBox);
-      disposeLine(wakeBox);
-      wakeBox = null;
-    }
-    if (!meshPreviewVisible) return;
-    const placed = placedBox(st);
-    const off = multiplierOffsets(placed, st.config.domainMult, st.config.domainInc, st.config.ground);
-    const dom = domainBox(placed, off, st.config.ground);
-    const wb = wakeBoxOf(placed, dom);
-    wakeBox = new THREE.Box3Helper(threeBox3(wb), new THREE.Color(0xe8b45a));
-    handles.scene.add(wakeBox);
-  }
-
   // The freestream wind arrow: an arrow whose tail sits a short gap upstream of
   // the OBJECT's upwind face and whose head points AT the object (the flow
   // travels toward it). It scales with the OBJECT, not the domain — a
@@ -291,7 +286,6 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   function rebuildAll(): void {
     rebuildMesh();
     rebuildDomainBox();
-    rebuildWakeBox();
     rebuildWindArrow();
   }
 
@@ -317,16 +311,30 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       disposeLine(domBox);
       domBox = null;
     }
-    if (wakeBox) {
-      handles.scene.remove(wakeBox);
-      disposeLine(wakeBox);
-      wakeBox = null;
-    }
+    disposeSurface();
     if (windArrow) {
       handles.scene.remove(windArrow);
       windArrow.dispose();
       windArrow = null;
     }
+  }
+
+  // Set (or clear) the refined-surface wireframe: parse the built surface PLY
+  // (already three-remapped by parseBuildingPly), take its edges, and dispose
+  // the parsed mesh (only the LineSegments live on). `null` tears it down.
+  function setSurfaceMesh(plyBytes: ArrayBuffer | null): void {
+    disposeSurface();
+    if (!plyBytes) return;
+    const { mesh } = parseBuildingPly(plyBytes);
+    const edges = new THREE.EdgesGeometry(mesh.geometry);
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+    surfaceMesh = new THREE.LineSegments(
+      edges,
+      new THREE.LineBasicMaterial({ color: SURFACE_EDGE_COLOR })
+    );
+    surfaceMesh.visible = meshPreviewVisible;
+    handles.scene.add(surfaceMesh);
   }
 
   async function load(
@@ -356,6 +364,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     (mesh.material as THREE.Material).dispose();
 
     st = { id: objectId, foamSrc, indices, bbox, config, conditions };
+    disposeSurface(); // a new object has no built surface until the caller sets one
     rebuildAll();
     fitView();
   }
@@ -380,7 +389,8 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     },
     setMeshPreview: (visible) => {
       meshPreviewVisible = visible;
-      rebuildWakeBox(); // show/hide the amber wake box for the loaded object
+      if (surfaceMesh) surfaceMesh.visible = visible;
     },
+    setSurfaceMesh,
   };
 }

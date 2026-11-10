@@ -61,8 +61,8 @@ when the current config still equals `builtFor`.
 ## Stages (house loop each: implement → tsc/eslint/vitest → :5174 → /code-review → commit+push)
 
 - [x] **S1 — Element size config** (frontend + estimate + backend)
-- [ ] **S2 — Mesh-only job + surface extraction + mesh cache** (backend)
-- [ ] **S3 — Build Mesh button + progress + wireframe preview + remove amber box** (frontend)
+- [x] **S2 — Mesh-only job + surface extraction + mesh cache** (backend)
+- [x] **S3 — Build Mesh button + progress + wireframe preview + remove amber box** (frontend)
 - [ ] **S4 — Solve reuse + "new replaces old"** (integration)
 - [ ] **S5 — Method dropdown stub + docs + cleanup**
 

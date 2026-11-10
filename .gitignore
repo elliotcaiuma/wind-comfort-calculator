@@ -6,10 +6,12 @@ dist/
 public-site/
 
 # Generated CFD artifacts (full-res cache is local-only; the small web copies
-# under app/public/cache/ ARE committed — they are the deployable payload)
+# under app/public/cache/ ARE committed — they are the deployable payload).
+# The runtime-built mesh surfaces (Phase 7) are regenerable — NOT committed.
 data/cases/
 data/building_cache/
 data/prebake_state.json
+app/public/cache/mesh_*
 
 # Logs
 build-verify.log

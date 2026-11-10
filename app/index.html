@@ -1231,6 +1231,15 @@
         opacity: 0.7;
         font-variant-numeric: tabular-nums;
       }
+      /* Build Mesh (SETUP): the build-status line — "not built" / "building…" /
+         "N cells · max skewness … · method". Slightly stronger than the
+         predicted readouts above (it is the ACTUAL result, not the estimate). */
+      .wb-meshstatus {
+        font-size: 0.78rem;
+        opacity: 0.85;
+        font-variant-numeric: tabular-nums;
+        margin-top: 0.35rem;
+      }
       /* Fluid phase (SETUP): the derived ν readout — same small tabular line
          as the mesh-cell estimate — + the muted honest-scope hint. */
       .wb-fluidnu {
