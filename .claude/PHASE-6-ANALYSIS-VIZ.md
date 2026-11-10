@@ -160,7 +160,16 @@ tick-ready (add ✅ at the right when it lands + live-verifies).
   the field's sampleable box. A new canvas (not the log-y convergence chart, which is
   iteration-bound and the wrong axes for this figure). **[have] ✅**
 - **C3. Scalar-contour flow plane.** Texture the existing **self-defined plane** by |U| (or a
-  component) instead of vectors only. Reuses `ui/flowPlane.ts` + the color LUT. **[have]**
+  component) instead of vectors only. Reuses `ui/flowPlane.ts` + the color LUT. **[have]** ✅ (2026-11-10)
+  Additive **"Contour plane"** toggle (`.tgl`, off by default, hidden on "3d"): a semi-transparent
+  vertex-colored quad grid on the active plane, textured by **|U|** through the SAME speed LUT the
+  legend + quiver use (`slVMax` = U∞) so the on-plane color can't drift from the colorbar. Pure seam
+  `viewer/planeScalar.ts` (`planeScalarGrid` regular vertex grid, trilinear `sampleField`, spanning the
+  ROI's in-plane footprint via the shared `planeBasis`/`planeExtent` + the thin three.js
+  `buildScalarPlaneMesh`); `main.ts` `rebuildContour` draws it on the SAME physical plane the flow
+  does — the custom plane itself, or (for the XY/YZ/XZ presets) the flow's **snapped** voxel layer, so
+  it never sits half a voxel off the vectors. **|U| only** (the "(or a component)" selector is a
+  follow-up); all non-"3d" plane kinds via the shared `resolveFlowPlane` seam.
 - **C4. Lagrangian particle tracing.** Seed points advected client-side by trilinear-U (RK
   stepping — the same integrator as streamlines) — shows debris/dust through corner jets.
   **[have]**

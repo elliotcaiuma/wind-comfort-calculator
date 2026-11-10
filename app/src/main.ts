@@ -86,6 +86,10 @@ import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
 import { applyDefaultView, createScene } from "./viewer/scene";
 import { buildStreamlines } from "./viewer/streamlines";
 import { buildVectorQuiver, planeQuiverSamples, quiverSamples } from "./viewer/vectors";
+import {
+  buildScalarPlaneMesh,
+  planeScalarGrid,
+} from "./viewer/planeScalar";
 import { buildWindIndicator } from "./viewer/windIndicator";
 
 const app = document.getElementById("app");
@@ -218,6 +222,7 @@ async function main(): Promise<void> {
     roiControls = buildRoiControls(metricsEl, () => {
       rebuildStreamlines();
       rebuildVectors();
+      rebuildContour(); // the contour's footprint is the ROI projection
       applyFlowVisibility(controls.state());
       syncPlaneHandle(); // the handle footprint is the ROI projection
     });
@@ -260,6 +265,10 @@ async function main(): Promise<void> {
   let building: BuildingMesh | null = null;
   let stream: THREE.LineSegments | null = null;
   let vectors: THREE.Group | null = null;
+  // scalar-contour plane (C3): the |U|-textured quad grid on the active plane.
+  // Present only when the toggle is on AND a plane (not "3d") is active —
+  // created/disposed by rebuildContour.
+  let contour: THREE.Mesh | null = null;
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
   let probe: ProbeHandles | null = null;
@@ -338,6 +347,10 @@ async function main(): Promise<void> {
   function applyFlowVisibility(state: DisplayState): void {
     if (stream) stream.visible = state.flowVisible && state.flow === "streamlines";
     if (vectors) vectors.visible = state.flowVisible && state.flow === "vectors";
+    // the contour is a plane texture, not a mode — it shows whenever the flow is
+    // visible, independent of streamlines/vectors (its own on/off + "3d" guard
+    // live in rebuildContour).
+    if (contour) contour.visible = state.flowVisible;
   }
 
   // ---- apply a full display state to the scene ----
@@ -480,6 +493,44 @@ async function main(): Promise<void> {
     handles.scene.add(vectors);
   }
 
+  // Scalar-contour plane (C3): a semi-transparent vertex-colored quad grid on the
+  // active flow plane, textured by |U| through the SAME speed LUT the legend +
+  // quiver use (slVMax = U∞), so the on-plane color reads exactly like the
+  // on-screen colorbar. It sits on the SAME physical plane the flow draws (the
+  // custom plane, or — for the presets — the flow's snapped voxel layer) within
+  // the same ROI footprint (flowView's `region`), so it is additive — it
+  // coexists with the mode + path rather than competing with them. No field, a
+  // "3d" plane (no plane to contour — flowView returns plane null), or the
+  // toggle off all dispose + skip.
+  function rebuildContour(): void {
+    if (contour) {
+      handles.scene.remove(contour);
+      contour.geometry.dispose();
+      (contour.material as THREE.Material).dispose();
+      contour = null;
+    }
+    const v = flowView();
+    if (!v || !v.plane || !v.f.contour) return;
+    // The contour must sit on the SAME physical plane the flow draws. For the
+    // self-defined (custom) plane that is `v.plane` itself — the seeder + quiver
+    // already read it, so there is no drift. For the XY/YZ/XZ presets the flow is
+    // SNAPPED to a voxel layer (`v.layer.pos`), so the contour must be too: snap
+    // the held (axis) coordinate onto that layer, or the |U| texture would sit up
+    // to half a voxel off the vectors it accompanies.
+    let contourPlane = v.plane;
+    if (v.f.plane !== "custom" && v.spec && v.layer) {
+      const point: Vec3 = [v.plane.point[0]!, v.plane.point[1]!, v.plane.point[2]!];
+      point[v.spec.axis] = v.layer.pos;
+      contourPlane = { normal: v.plane.normal, point };
+    }
+    const grid = planeScalarGrid(v.vel, contourPlane, v.region, {
+      step: quiverStep(v.f.density),
+    });
+    contour = buildScalarPlaneMesh(grid, slVMax ?? 0);
+    contour.visible = controls.state().flowVisible;
+    handles.scene.add(contour);
+  }
+
   // The self-defined-plane drag handle, kept in lockstep with the flow state:
   // present only when Plane = Custom, repositioned when the equation/ROI/case
   // changes, and removed otherwise. On a drag it emits the new plane, which is
@@ -516,6 +567,7 @@ async function main(): Promise<void> {
         controls.setCustomPlane(p.normal, planeOffset(p, cur.centre));
         rebuildStreamlines();
         rebuildVectors();
+        rebuildContour();
         applyFlowVisibility(controls.state());
       },
       setInteracting: (busy) => {
@@ -569,8 +621,12 @@ async function main(): Promise<void> {
       if (changed === "plane") syncPlaneDomain(f.plane);
       rebuildStreamlines();
       // a pin/free toggle only re-runs the streamline integrator — the vector
-      // quiver is always sampled on the plane layer, so skip the (unneeded) rebuild.
-      if (changed !== "pin") rebuildVectors();
+      // quiver (and the contour, a static |U| texture) don't depend on pin, so
+      // skip their (unneeded) rebuilds.
+      if (changed !== "pin") {
+        rebuildVectors();
+        rebuildContour();
+      }
       applyFlowVisibility(controls.state());
       // the drag handle follows the plane kind + its equation (not density/size/
       // position/pin, which don't move the plane).
@@ -725,6 +781,12 @@ async function main(): Promise<void> {
       handles.scene.remove(vectors);
       disposeGroup(vectors);
       vectors = null;
+    }
+    if (contour) {
+      handles.scene.remove(contour);
+      contour.geometry.dispose();
+      (contour.material as THREE.Material).dispose();
+      contour = null;
     }
     if (forces) {
       handles.scene.remove(forces);
@@ -1020,9 +1082,11 @@ async function main(): Promise<void> {
         flowDirection(entry.az, entry.el)
       );
 
-    // streamlines: seed on the chosen plane (or upstream rake) + vector quiver
+    // streamlines: seed on the chosen plane (or upstream rake) + vector quiver +
+    // the |U|-textured contour plane (off by default — a no-op until toggled on)
     rebuildStreamlines();
     rebuildVectors();
+    rebuildContour();
     // (re)build the drag handle if the current plane is Custom (the new case's
     // centre + ROI); a no-op that disposes it when the plane is a preset / 3D.
     syncPlaneHandle();

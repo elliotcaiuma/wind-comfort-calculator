@@ -105,6 +105,7 @@ stage 3) is a thin view over the pure state below. See
 | `slice.ts` | `SliceGrid` model + `sliceNodeCoord` | P |
 | `forceArrows.ts` | `spec`/`length` pure / three.js arrow builder | P / S |
 | `vectors.ts` | `quiverSamples` pure (field-only solid test — no `solid` bbox, `minSpeed` alone keeps hole flow) / three.js quiver | P / S |
+| `planeScalar.ts` | scalar-contour flow plane (Phase 6 C3): `planeScalarGrid` pure (a |U| vertex grid ON the flow plane — trilinear via the shared `planeBasis`/`planeExtent`/`sampleField`, spanning the SAME ROI footprint the seeder/quiver honour, so the contour can't drift from the flow) / three.js `buildScalarPlaneMesh` (vertex-colored quad grid, the SAME `speedLut` the legend uses at U∞, semi-transparent). Drawn by `main.ts` `rebuildContour`, which passes the SAME physical plane the flow draws — the custom plane itself, or (for the XY/YZ/XZ presets) the flow's **snapped** voxel layer (`v.layer.pos`) — so the |U| texture never sits half a voxel off the vectors it accompanies. Toggled by the additive "Contour plane" `.tgl` in `ui/controls.ts` (`flow.contour`, off by default, hidden on "3d") | P / S |
 | `legend.ts` | `scaleForMode` pure / DOM colorbar | P / S |
 | `streamlines.ts` | streamline `LineSegments`, per-vertex color baked to bg | S |
 | `slicePlane.ts` | slice mesh, speed or Cp LUT, bbox-transparent | S |

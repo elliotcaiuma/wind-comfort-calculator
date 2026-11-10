@@ -41,7 +41,14 @@ export type DisplayChange = OverlayKey | "flow" | "flowVisible";
 
 /** Which flow sub-control fired — the DOM layer knows, so it tells main (the
  *  same discriminator idiom as `DisplayChange`); main only branches on "plane". */
-export type FlowSubKey = "plane" | "density" | "size" | "position" | "pin" | "equation";
+export type FlowSubKey =
+  | "plane"
+  | "density"
+  | "size"
+  | "position"
+  | "pin"
+  | "equation"
+  | "contour";
 
 export interface ControlsHandlers {
   onCaseSelect: (key: string) => void;
@@ -329,6 +336,10 @@ export function buildControls(
   // streamline pin/free on a cut plane (the active `.seg-btn` is the source of
   // truth; this mirrors it for readFlow). Default = pinned (clean 2D slice).
   let flowPin = dfl.pinToPlane;
+  // scalar-contour plane (C3) — the active `.tgl` button is the source of truth;
+  // this mirrors it for readFlow. Default off (the streamlines/vectors view is
+  // unchanged until the user opts in). Inert for "3d" (no plane to contour).
+  let flowContour = dfl.contour;
   section("Flow");
 
   // mode: streamlines (default) or the vector quiver — a segmented button
@@ -552,12 +563,14 @@ export function buildControls(
     vectorScale: Number(sizeSlider.value),
     position: Number(planePosSlider.value),
     pinToPlane: flowPin,
+    contour: flowContour,
     normal: customNormal,
     offset: customOffset,
   });
   planeSel.addEventListener("change", () => {
     syncPlaneOptions();
     syncPathOptions();
+    syncContourOptions();
     handlers.onFlow(readFlow(), "plane");
   });
   densitySlider.addEventListener("input", () => handlers.onFlow(readFlow(), "density"));
@@ -604,6 +617,33 @@ export function buildControls(
       state.flow === "streamlines" && planeSel.value !== "3d" ? "" : "none";
   }
   syncPathOptions();
+
+  // ── contour plane (C3): texture the active plane by |U| ──
+  // A self-labelled full-width `.tgl` (UI-GUIDE §3b) — a FLOW property, not an
+  // overlay, so it sits at the end of the Flow section (above Overlays) and is
+  // INERT for "3d" (no plane to contour). Additive: it draws on the SAME
+  // physical plane the flow draws (see main.ts rebuildContour), so it coexists
+  // with the mode + path rather than competing with them. Off by default so the
+  // existing view is unchanged until the user opts in.
+  const contourBtn = document.createElement("button");
+  contourBtn.type = "button";
+  contourBtn.className = "tgl" + (flowContour ? " active" : "");
+  contourBtn.textContent = "Contour plane";
+  contourBtn.title =
+    "texture the flow plane by |U| as a color map (the speed colorbar)";
+  contourBtn.addEventListener("click", () => {
+    flowContour = !flowContour;
+    contourBtn.classList.toggle("active", flowContour);
+    handlers.onFlow(readFlow(), "contour");
+  });
+  panel.appendChild(contourBtn);
+  // Hoisted function declaration (the plane-change handler above calls it before
+  // `contourBtn` is constructed — the handler only fires after build, so this is
+  // safe). Reveal the toggle only while a plane (not "3d") is selected.
+  function syncContourOptions(): void {
+    contourBtn.style.display = planeSel.value === "3d" ? "none" : "";
+  }
+  syncContourOptions();
 
   // ── OVERLAYS ──
   // Independent on/off toggles — full-width toggle BUTTONS (`.tgl`), one per

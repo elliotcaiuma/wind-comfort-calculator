@@ -440,7 +440,9 @@ small-caps headers:
   a derived normal-direction readout, **Custom plane only** — tilts/slides the
   self-defined plane around the building centre), `Density` (slider + box),
   `Vector` (slider + box, **Vectors mode only**), `Path` (segmented Pinned/Free,
-  **Streamlines + a cut plane only**).
+  **Streamlines + a cut plane only**), `Contour plane` (self-labelled `.tgl` §3b,
+  **a cut plane only** — hidden on 3D; textures the plane by |U|, additive to the
+  mode, off by default).
 - **Overlays** — `Force arrows`, `Wind indicator`, `Ground plane` (toggle
   buttons).
 

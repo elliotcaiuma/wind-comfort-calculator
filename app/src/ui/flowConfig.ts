@@ -37,6 +37,12 @@ export interface FlowChange {
    *  `normal` (metres) — the plane sits at `centre + offset·normal`. Used only
    *  when `plane === "custom"`. */
   offset: number;
+  /** Texture the active flow plane by |U| as a scalar color map (Phase 6 C3) —
+   *  a semi-transparent vertex-colored quad grid on the SAME physical plane the
+   *  flow draws (custom plane, or the preset's snapped voxel layer), colored by
+   *  the speed LUT. Independent + additive (coexists with the mode), inert for
+   *  "3d" (no plane to contour). */
+  contour: boolean;
 }
 
 /** The defaults the viewer opens with. Density 0.4 (≈ 11 m seed spacing /
@@ -52,6 +58,7 @@ export function defaultFlow(): FlowChange {
     vectorScale: 1.0,
     position: 0,
     pinToPlane: true,
+    contour: false,
     ...customPlane(),
   };
 }

@@ -52,6 +52,7 @@ describe("defaultFlow", () => {
       vectorScale: 1.0,
       position: 0,
       pinToPlane: true,
+      contour: false,
       ...customPlane(), // the inert self-defined plane defaults ride along
     });
   });
