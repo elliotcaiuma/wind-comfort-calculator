@@ -152,8 +152,13 @@ tick-ready (add ✅ at the right when it lands + live-verifies).
   `p_ref` = field mean) → color the mesh by Cp. Roof-edge suction + per-facade pressure —
   standard in every tunnel report. **[field/step]**
 - **C2. Probe-line |U|-vs-height profiles.** The classic upwind-vs-wake figure: a few vertical
-  probe lines, sample U along each, plot |U| vs height — **reuse the convergence chart** we
-  already render. **[have]**
+  probe lines, sample |U| along each, plot |U| vs height. Pure seam `data/profiles.ts`
+  (`probeProfiles` / `wakeProbeLayout` / `sampleProbeLines` over the trilinear `sampleField` +
+  `flowDirection`) + a persistent aside canvas `ui/profileChart.ts` (single-hue sequential
+  ramp by downwind station, dashed U∞ reference, legend, hover tooltip). Stations at
+  −1H / 0H / +1H / +4H downwind of the building's crosswind centre; the z-window is clamped to
+  the field's sampleable box. A new canvas (not the log-y convergence chart, which is
+  iteration-bound and the wrong axes for this figure). **[have] ✅**
 - **C3. Scalar-contour flow plane.** Texture the existing **self-defined plane** by |U| (or a
   component) instead of vectors only. Reuses `ui/flowPlane.ts` + the color LUT. **[have]**
 - **C4. Lagrangian particle tracing.** Seed points advected client-side by trilinear-U (RK

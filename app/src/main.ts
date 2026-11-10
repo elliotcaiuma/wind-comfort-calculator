@@ -27,6 +27,8 @@ import {
 import { planeLayer, planeReach, resolveFlowPlane, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
 import { mountWindClimate } from "./ui/windRose";
+import { mountProfileChart } from "./ui/profileChart";
+import { probeProfiles } from "./data/profiles";
 import { loadBuildingPly, parseBuildingPly, type BuildingMesh } from "./viewer/building";
 import { makeNav } from "./ui/nav";
 import {
@@ -100,6 +102,9 @@ const AXIS_NORMAL: Vec3[] = [
 const viewportEl = document.getElementById("viewport");
 const statusEl = document.getElementById("status");
 const metricsEl = document.getElementById("metrics");
+// wake-profiles chart (Phase 6 C2): a persistent aside block, mounted once at
+// init and updated per load in renderCase (null until the aside exists).
+let profileChart: ReturnType<typeof mountProfileChart> | null = null;
 // three-page routing (P3.8): the nav slot, the viewer's case picker, the
 // object-mode block, and the three page bodies. main.ts shows/hides these.
 const navEl = document.getElementById("nav");
@@ -232,6 +237,9 @@ async function main(): Promise<void> {
   // frequencies + Weibull k/A) — a persistent sibling, appended after the point
   // inspector, so it survives case reloads like the coordinate / point blocks.
   if (metricsEl) mountWindClimate(metricsEl);
+  // wake-profiles block (Phase 6 C2): vertical |U|-vs-height probe lines — a
+  // persistent sibling like wind-climate; renderCase updates it per load.
+  if (metricsEl) profileChart = mountProfileChart(metricsEl);
 
   // click-to-probe readout (tooltip; hidden until the first successful probe)
   const probeEl = document.createElement("div");
@@ -1093,6 +1101,26 @@ async function main(): Promise<void> {
         controls.displayMenu,
         metricsEl.querySelector(".metrics-body") ?? null
       );
+      // C2: vertical |U|-vs-height probe profiles (the upwind-vs-wake figure) —
+      // sample the loaded field on the downwind station columns and hand the
+      // persistent aside chart its curves.
+      if (profileChart) {
+        const c = bboxCenter(b.bbox);
+        const prof = probeProfiles({
+          field,
+          center: [c[0]!, c[1]!],
+          height: b.bbox.max[2]! - b.bbox.min[2]!,
+          baseZ: b.bbox.min[2]!,
+          azDeg: entry.az,
+          elDeg: entry.el,
+        });
+        profileChart.update({
+          lines: prof.lines,
+          zMin: prof.zMin,
+          zMax: prof.zMax,
+          uInf,
+        });
+      }
     }
 
     setStatus(

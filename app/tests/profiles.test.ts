@@ -1,0 +1,201 @@
+// C2 — probe-line |U|-vs-height profiles (data/profiles.ts). Node-environment
+// vitest over the pure seam: build synthetic UniformFields with a known
+// velocity law, assert the trilinear |U| sampling + the downwind station layout.
+
+import { describe, it, expect } from "vitest";
+import {
+  type UniformField,
+  sampleBounds,
+} from "../src/viewer/geometry";
+import {
+  WAKE_OFFSETS_H,
+  wakeProbeLayout,
+  sampleProbeLines,
+  probeProfiles,
+} from "../src/data/profiles";
+
+/** Build a synthetic 3-channel (vector) field on a uniform grid. `vel(x,y,z)`
+ *  gives the velocity at each voxel center, so |U| = a known function of
+ *  position that the trilinear sampler must reproduce (exact for plane fields). */
+function makeField(opts: {
+  dims: [number, number, number];
+  origin?: [number, number, number];
+  spacing?: [number, number, number];
+  vel?: (x: number, y: number, z: number) => [number, number, number];
+}): UniformField {
+  const { dims } = opts;
+  const origin = opts.origin ?? [0, 0, 0];
+  const spacing = opts.spacing ?? [1, 1, 1];
+  const [nx, ny, nz] = dims;
+  const vel = opts.vel ?? (() => [0, 0, 0]);
+  const values = new Float32Array(nx * ny * nz * 3);
+  for (let k = 0; k < nz; k++)
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++) {
+        const x = origin[0]! + i * spacing[0]!;
+        const y = origin[1]! + j * spacing[1]!;
+        const z = origin[2]! + k * spacing[2]!;
+        const [ux, uy, uz] = vel(x, y, z);
+        const base = (k * ny + j) * nx + i;
+        values[base * 3 + 0] = ux;
+        values[base * 3 + 1] = uy;
+        values[base * 3 + 2] = uz;
+      }
+  return { origin, spacing, dims, values, channels: 3 };
+}
+
+describe("sampleProbeLines", () => {
+  it("returns the freestream |U| along a column of a uniform field", () => {
+    const field = makeField({
+      dims: [10, 10, 10],
+      vel: () => [8, 0, 0],
+    });
+    const out = sampleProbeLines(field, [
+      { x: 5, y: 5, zs: [0, 2, 5, 9], label: "0H" },
+    ]);
+    expect(out).toHaveLength(1);
+    const ln = out[0]!;
+    expect(ln.x).toBe(5);
+    expect(ln.y).toBe(5);
+    expect(ln.label).toBe("0H");
+    expect(ln.zs).toEqual([0, 2, 5, 9]);
+    expect(ln.u).toEqual([8, 8, 8, 8]);
+  });
+
+  it("samples |U| at each sample's own height (a z-linear field is exact)", () => {
+    // |U| = z (uz = z, the rest 0): the sampler must read each column's z.
+    const field = makeField({
+      dims: [5, 5, 11],
+      vel: (_x, _y, z) => [0, 0, z],
+    });
+    const out = sampleProbeLines(field, [
+      { x: 2, y: 2, zs: [0, 4, 9], label: "t" },
+    ]);
+    expect(out[0]!.u).toEqual([0, 4, 9]);
+  });
+
+  it("samples |U| at each station's own crosswind/x position (an x-linear field)", () => {
+    // |U| = x (ux = x): a station at x=3.5 reads 3.5 at every height.
+    const field = makeField({
+      dims: [10, 5, 5],
+      vel: (x) => [x, 0, 0],
+    });
+    const out = sampleProbeLines(field, [
+      { x: 3.5, y: 2, zs: [1, 4], label: "t" },
+    ]);
+    expect(out[0]!.u).toEqual([3.5, 3.5]);
+  });
+
+  it("returns 0 for samples outside the field's sampleable box (honest no-flow)", () => {
+    const field = makeField({
+      dims: [10, 10, 10],
+      vel: () => [5, 0, 0],
+    });
+    const out = sampleProbeLines(field, [
+      { x: 5, y: 5, zs: [5, 50], label: "t" }, // z=50 is far above the box
+      { x: 50, y: 5, zs: [5], label: "t2" },   // x=50 is far beyond the box
+    ]);
+    expect(out[0]!.u).toEqual([5, 0]);
+    expect(out[1]!.u).toEqual([0]);
+  });
+});
+
+describe("wakeProbeLayout", () => {
+  it("exposes the default station offsets in building heights", () => {
+    expect([...WAKE_OFFSETS_H]).toEqual([-1, 0, 1, 4]);
+  });
+
+  it("places stations downwind along the wind's horizontal projection", () => {
+    const lines = wakeProbeLayout({
+      center: [10, 10],
+      height: 5,
+      dir: [1, 0],
+      zMin: 0,
+      zMax: 20,
+      nSamples: 5,
+    });
+    // default offsets [-1, 0, +1, +4] x H, along +x from the centre
+    expect(lines.map((l) => l.x)).toEqual([5, 10, 15, 30]);
+    expect(lines.every((l) => l.y === 10)).toBe(true);
+    expect(lines.map((l) => l.label)).toEqual(["−1H", "0H", "+1H", "+4H"]);
+    // 5 evenly-spaced heights from 0 to 20
+    expect(lines[0]!.zs).toEqual([0, 5, 10, 15, 20]);
+  });
+
+  it("offsets along the given wind direction (here -y)", () => {
+    const lines = wakeProbeLayout({
+      center: [10, 10],
+      height: 5,
+      dir: [0, -1],
+      zMin: 0,
+      zMax: 10,
+      nSamples: 3,
+    });
+    // upwind (h=-1) is upwind AGAINST -y, i.e. y = 10 + (-1)(5)(-1) = 15
+    expect(lines.map((l) => l.y)).toEqual([15, 10, 5, -10]);
+    expect(lines.every((l) => l.x === 10)).toBe(true);
+  });
+
+  it("honors a custom offset list and preserves order", () => {
+    const lines = wakeProbeLayout({
+      center: [0, 0],
+      height: 2,
+      dir: [1, 0],
+      zMin: 0,
+      zMax: 1,
+      nSamples: 2,
+      offsetsH: [0, 2],
+    });
+    expect(lines.map((l) => l.x)).toEqual([0, 4]);
+    expect(lines.map((l) => l.label)).toEqual(["0H", "+2H"]);
+  });
+});
+
+describe("probeProfiles", () => {
+  it("clamps the z-window to the field box and keeps every station in a freestream field", () => {
+    // box 0..18 per axis (spacing 2), so the +4H station (x=18) is inside
+    const field = makeField({
+      dims: [10, 10, 10],
+      spacing: [2, 2, 2],
+      vel: () => [6, 0, 0],
+    });
+    const { lines, zMin, zMax } = probeProfiles({
+      field,
+      center: [10, 10],
+      height: 2,
+      baseZ: 0,
+      azDeg: 0, // wind toward +x
+      elDeg: 0,
+    });
+    const b = sampleBounds(field.origin, field.spacing, field.dims);
+    expect(zMin).toBe(0);
+    // the profile window never leaves the sampleable box
+    expect(zMin).toBeGreaterThanOrEqual(b.min[2]!);
+    expect(zMax).toBeLessThanOrEqual(b.max[2]!);
+    expect(zMax).toBe(8); // 0 + 4H = 8, below the box top (18) → unclamped
+    // station x = 10 + h*2 for h in [-1,0,1,4] → all inside the box → |U|=6
+    expect(lines.map((l) => l.x)).toEqual([8, 10, 12, 18]);
+    for (const ln of lines) {
+      expect(ln.zs[0]).toBeCloseTo(zMin);
+      expect(ln.zs[ln.zs.length - 1]!).toBeCloseTo(zMax);
+      expect(ln.u.every((u) => Math.abs(u - 6) < 1e-3)).toBe(true);
+    }
+  });
+
+  it("clamps a tall building's profile top down to the box", () => {
+    const field = makeField({
+      dims: [10, 10, 6],
+      spacing: [2, 2, 2], // z box 0..10
+      vel: () => [6, 0, 0],
+    });
+    const { zMax } = probeProfiles({
+      field,
+      center: [10, 10],
+      height: 10, // 4H = 40 >> box top 10 → clamped to 10
+      baseZ: 0,
+      azDeg: 0,
+      elDeg: 0,
+    });
+    expect(zMax).toBe(10);
+  });
+});
