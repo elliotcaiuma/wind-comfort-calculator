@@ -49,7 +49,11 @@ import {
   type UploadedObject,
 } from "../data/objectModel";
 import { makeLabelledRow, makeSegGroup, makeTglRow } from "./row";
-import { makeNumberBox } from "./editableValue";
+import {
+  logScaleMap,
+  makeNumberBox,
+  type NumberBoxOpts,
+} from "./editableValue";
 import {
   type BakeConfig,
   type DomainMultipliers,
@@ -681,6 +685,11 @@ export function makeWorkbench(
     row: HTMLElement;
     slider: HTMLInputElement;
     box: { input: HTMLInputElement; set: (v: number) => void };
+    // slider raw position ↔ the config value. Identity for a linear slider;
+    // the log Scale slider maps a 0..steps position across its value decades
+    // so a raw thumb position isn't mistaken for the value (and vice versa).
+    toValue: (raw: number) => number;
+    toRaw: (value: number) => number;
   }
   interface SweepGroup {
     key: SweepKey;
@@ -1230,13 +1239,17 @@ export function makeWorkbench(
       });
       flipRow.appendChild(b);
     });
-    const scale = sliderRow("Scale", 0.001, 1000, 0.001, " ×", 3);
+    // LOG slider: 0.001–1000 is six decades, and a linear one parks a mm-scale
+    // object at the far left where 1% of the track = ×10 — the thumb can't reach
+    // a sane value (it sticks at 0.001 or jumps to 10), so the mesh estimate +
+    // preview appear frozen / wrongly sized. Log spaces each decade equally.
+    const scale = sliderRow("Scale", 0.001, 1000, 0.001, " ×", 3, { log: true });
     const resetBtn = actionBtn("Reset");
     resetBtn.title = "reset the flip AND the scale to their defaults (identity flip, 1×)";
     resetBtn.addEventListener("click", () => {
       cfg.flip = { ...IDENTITY_FLIP };
       cfg.scale = 1; // the default scale — the raw PLY units are metres
-      scale.slider.value = "1";
+      scale.slider.value = String(scale.toRaw(1)); // log position of 1×
       scale.box.set(1);
       syncFlip(); // the "flip none" state + the size readout
       live();
@@ -1262,15 +1275,15 @@ export function makeWorkbench(
     // (syncDims refreshes the object-size readout — a no-op for the domain
     // multipliers, which don't change the object's own size.)
     const wireCfgSlider = (
-      r: { slider: HTMLInputElement; box: { input: HTMLInputElement; set: (v: number) => void } },
+      r: SliderRow,
       get: () => number,
       set: (v: number) => void,
       livePreview = true
     ): void => {
-      r.slider.value = String(get());
+      r.slider.value = String(r.toRaw(get()));
       r.box.set(get()); // a range input reports a stale value until touched — sync the box
       r.slider.addEventListener("input", () => {
-        set(Number(r.slider.value));
+        set(r.toValue(Number(r.slider.value)));
         r.box.set(get());
         // solver-only knobs (iterations) skip the live re-render — nothing on
         // the preview changes, and the mesh rebuild is the expensive part.
@@ -3384,23 +3397,53 @@ export function makeWorkbench(
     b.title = title;
     return b;
   }
+  // Adaptive decimals for a value that spans orders of magnitude (the log
+  // Scale box): 3 places at mm, 2 around 1×, 1 at tens, whole at 100+.
+  const logScaleFormat = (v: number): string =>
+    v >= 100 ? String(Math.round(v)) : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3);
   function sliderRow(
     label: string,
     min: number,
     max: number,
     step: number,
     unit: string,
-    decimals: number
+    decimals: number,
+    opts: { log?: boolean; steps?: number } = {}
   ): SliderRow {
     const { row, slot } = makeLabelledRow(label);
     const slider = document.createElement("input");
     slider.type = "range";
-    slider.min = String(min);
-    slider.max = String(max);
-    slider.step = String(step);
+    let toValue: (raw: number) => number = (r) => r;
+    let toRaw: (value: number) => number = (v) => v;
+    let boxOpts: NumberBoxOpts = { unit, decimals };
+    if (opts.log) {
+      // A log slider: the range input is a raw 0..steps position; the ACTUAL
+      // value spans [min, max] log-linearly. min/max/step below are the VALUE
+      // range (for clamping) — the raw input's own min/max/step are 0..steps.
+      const steps = opts.steps ?? 600;
+      const m = logScaleMap(min, max, steps);
+      toValue = m.toValue;
+      toRaw = m.toRaw;
+      slider.min = "0";
+      slider.max = String(steps);
+      slider.step = "1";
+      boxOpts = {
+        unit,
+        rawToValue: toValue,
+        valueToRaw: toRaw,
+        valueMin: min,
+        valueMax: max,
+        valueStep: 0, // clamp only — no linear snap over orders of magnitude
+        format: logScaleFormat,
+      };
+    } else {
+      slider.min = String(min);
+      slider.max = String(max);
+      slider.step = String(step);
+    }
     slot.appendChild(slider);
-    const box = makeNumberBox(slot, slider, { unit, decimals });
-    return { row, slider, box };
+    const box = makeNumberBox(slot, slider, boxOpts);
+    return { row, slider, box, toValue, toRaw };
   }
   function cardBlock(
     num: string,

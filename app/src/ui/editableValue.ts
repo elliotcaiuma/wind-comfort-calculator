@@ -52,11 +52,64 @@ function stepPrecision(step: number): number {
   return Math.min(9, Math.max(0, frac - i - 1));
 }
 
+// A log-scale value mapping for a range input whose RAW value is an integer
+// position in [0, steps] but whose ACTUAL value spans [min, max]
+// log-linearly (each step multiplies by a constant factor, not a fixed
+// addend). Pure (node-tested).
+//
+// Needed when a control spans many orders of magnitude — the Workbench Scale
+// slider's 0.001–1000 is exactly six decades. A LINEAR slider over that range
+// parks a mm-scale object at the far left, where 1% of the track = ×10, so the
+// thumb can't be dragged to a sane value (it sticks at 0.001 or jumps to 10);
+// the mesh estimate + preview then appear "frozen" or to land at a wrong size.
+// A log slider spaces every decade equally, so 0.001 → 0.01 → 0.1 → 1 → … → 1000
+// each get an equal run of the track and the thumb reaches any of them.
+export function logScaleMap(min: number, max: number, steps: number): {
+  toValue: (raw: number) => number;
+  toRaw: (value: number) => number;
+} {
+  const lmin = Math.log10(min);
+  const lmax = Math.log10(max);
+  const span = lmax - lmin;
+  return {
+    // raw position → value, clamped to the track so an off-range raw (e.g. a
+    // browser reporting a slightly-out-of-bounds thumb) can't produce NaN/∞.
+    toValue: (raw) => {
+      const t = Math.min(1, Math.max(0, raw / steps));
+      return 10 ** (lmin + t * span);
+    },
+    // value → nearest raw position, clamped to [min, max] first (a typed or
+    // stale value outside the range snaps to the nearest endpoint).
+    toRaw: (value) => {
+      const v = Math.min(max, Math.max(min, value));
+      const t = (Math.log10(v) - lmin) / span;
+      return Math.round(t * steps);
+    },
+  };
+}
+
 export interface NumberBoxOpts {
   /** a unit suffix rendered after the box (e.g. `" m"`); none for unitless 0–1 values. */
   unit?: string;
-  /** decimal places shown in the box (default 1). */
+  /** decimal places shown in the box (default 1); ignored when `format` is given. */
   decimals?: number;
+  /** an explicit value formatter (overrides `decimals`) — e.g. adaptive decimals
+   *  for a box that spans orders of magnitude (a log-scale value). */
+  format?: (v: number) => string;
+  // Log-scale support: when the slider's RAW value is a position (0..steps)
+  // rather than the actual value, these map between the two. When absent the
+  // slider's value IS the value (every linear slider — unchanged behaviour).
+  /** raw position → actual value (default identity). */
+  rawToValue?: (raw: number) => number;
+  /** actual value → raw position (default identity). */
+  valueToRaw?: (value: number) => number;
+  /** the actual value range a typed entry is clamped to (default the slider's
+   *  own min/max, read at commit time so a rescaled slider still clamps). */
+  valueMin?: number;
+  valueMax?: number;
+  /** the step grid a typed entry snaps to; `0` = clamp only, no snap (a log
+   *  value spans orders of magnitude, so a linear step grid is meaningless). */
+  valueStep?: number;
 }
 
 /** The handle `makeNumberBox` returns: the raw input plus the two writers that
@@ -85,9 +138,15 @@ export function makeNumberBox(
   opts: NumberBoxOpts = {}
 ): NumberBox {
   const { unit = "", decimals = 1 } = opts;
+  // linear sliders: the slider's value IS the value; log sliders map the raw
+  // position ↔ the actual value (identity defaults keep linear unchanged).
+  const rawToValue = opts.rawToValue ?? ((r: number) => r);
+  const valueToRaw = opts.valueToRaw ?? ((v: number) => v);
   // the box shows a fixed number of decimals (a fine step grid like 0.04037 m
-  // would otherwise dump a 15-digit value into the box).
-  const display = (raw: string): string => Number(raw).toFixed(decimals);
+  // would otherwise dump a 15-digit value into the box) — or an explicit
+  // formatter for a value that spans orders of magnitude.
+  const display = (raw: string): string =>
+    opts.format ? opts.format(Number(raw)) : Number(raw).toFixed(decimals);
   const input = document.createElement("input");
   input.type = "number";
   input.step = "any";
@@ -116,7 +175,7 @@ export function makeNumberBox(
   };
 
   // the box tracks the slider as it's dragged (kept in lockstep, never stale)
-  slider.addEventListener("input", () => set(Number(slider.value)));
+  slider.addEventListener("input", () => set(rawToValue(Number(slider.value))));
 
   // Enter commits (a number input alone only commits on blur); blur then fires `change`.
   input.addEventListener("keydown", (e) => {
@@ -127,22 +186,25 @@ export function makeNumberBox(
   });
 
   input.addEventListener("change", () => {
+    // clamp to the value range + snap to the step grid at commit time — the
+    // slider's CURRENT domain for linear sliders (so a later rescale still
+    // clamps), the explicit value range for a log slider.
     const val = commitReadout(
       input.value,
-      Number(slider.min),
-      Number(slider.max),
-      Number(slider.step)
+      opts.valueMin ?? Number(slider.min),
+      opts.valueMax ?? Number(slider.max),
+      opts.valueStep ?? Number(slider.step)
     );
     if (val != null) {
-      slider.value = String(val);
+      slider.value = String(valueToRaw(val));
       slider.dispatchEvent(new Event("input")); // mirror refreshes the box
     } else {
-      set(Number(slider.value)); // blank / invalid → back to the slider's value
+      set(rawToValue(Number(slider.value))); // blank / invalid → back to the slider's value
     }
   });
 
   slot.appendChild(input);
   if (suffix) slot.appendChild(suffix);
-  set(Number(slider.value));
+  set(rawToValue(Number(slider.value)));
   return { input, set, blank };
 }

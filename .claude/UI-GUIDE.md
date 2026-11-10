@@ -240,6 +240,17 @@ typeable number box:
   (not `liveSliderRow`) when a `sync*` must be able to hide the whole row; its box
   is `blank()`ed until the domain is resolved so the first paint shows neither a
   stale "0.5 m" nor an orphan unit.
+- **Log-scale variant** (a control spanning many orders of magnitude — the
+  Workbench **Scale** slider, 0.001–1000 = six decades). A LINEAR range over that
+  span parks a mm-scale value at the far-left end where 1% of the track = ×10, so
+  the thumb can't be dragged to a sane value. Instead the range's RAW value is a
+  position in `0..steps` (600 → 100 per decade, ×1.023/step) and **`logScaleMap`**
+  in `editableValue.ts` maps raw ↔ actual value; the Workbench's `sliderRow(label,
+  min, max, step, unit, decimals, { log: true })` builds it and passes
+  `rawToValue`/`valueToRaw` to `makeNumberBox` so the box shows the real value
+  (with `logScaleFormat` adaptive decimals) while the `<input>` stays a plain
+  0..600 track. A typed entry snaps to the log grid via `valueToRaw`. Every
+  other slider is linear (identity defaults — same shape, different mapping).
 
 ### 3e. Action button — `.reset-view`
 
