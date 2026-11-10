@@ -4,7 +4,7 @@
 // refuse anyway (run_case.sh aborts past MAX_CELLS).
 //
 // The math mirrors scripts/make_case.py's geometry-mode recipe exactly:
-//   base      = placedMaxDim / BASE_CELL_FRACTION   (make_case.py:347)
+//   base      = placedMaxDim × elementSizePct/100   (make_case.py `--element-size`)
 //   background= ∏ round(domLen / base)              (blockMeshDict cells)
 //   wake      = wakeBoxVol / (base/2)³              (searchableBox, levels (1 1))
 //   shell     = surface shells around the STL       (refinementSurfaces level L L)
@@ -16,7 +16,7 @@
 // the scale-sanity warning below is what does).
 //
 // Pure — node-tested in tests/meshEstimate.test.ts.
-import { MM_SNIFF_THRESHOLD_M } from "./bakeConfig";
+import { DEFAULT_ELEMENT_SIZE_PCT, MM_SNIFF_THRESHOLD_M } from "./bakeConfig";
 
 export const MESH_REFINEMENT = ["coarse", "medium", "fine"] as const;
 export type MeshRefinement = (typeof MESH_REFINEMENT)[number];
@@ -30,8 +30,6 @@ export const MESH_REFINEMENT_LEVEL: Record<MeshRefinement, number> = {
 
 // make_case.py WAKE_MARGIN.
 export const WAKE_MARGIN = 15;
-// make_case.py BASE_CELL_FRACTION.
-export const BASE_CELL_FRACTION = 20;
 // run_case.sh MAX_CELLS — the server aborts a snapped mesh above this.
 export const MAX_MESH_CELLS = 2_500_000;
 
@@ -44,6 +42,10 @@ export interface MeshEstimateInput {
   /** the object's surface area (m²) — the scaled PLY triangles */
   surfaceArea: number;
   refinement: MeshRefinement;
+  /** the background cell size as a PERCENT of the object's max dim (default 5
+   *  = the old `maxDim/20`) — `base = maxDim × pct/100`. Optional; missing/≤0
+   *  falls back to {@link DEFAULT_ELEMENT_SIZE_PCT}. */
+  elementSizePct?: number;
 }
 
 /** The per-refinement-zone breakdown of the snapped-mesh cell count (the
@@ -65,7 +67,7 @@ export interface MeshEstimateInput {
 export interface MeshCellBreakdown {
   /** snappy build level (coarse 2 / medium 3 / fine 4); 0 for a degenerate object */
   level: number;
-  /** background hex cell size (m) = placedMaxDim / BASE_CELL_FRACTION */
+  /** background hex cell size (m) = placedMaxDim × elementSizePct/100 */
   baseCell: number;
   /** wake-box cell size (m) = baseCell / 2 */
   wakeCell: number;
@@ -93,7 +95,8 @@ export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
       total: 0,
     };
   }
-  const base = maxDim / BASE_CELL_FRACTION;
+  const pct = i.elementSizePct && i.elementSizePct > 0 ? i.elementSizePct : DEFAULT_ELEMENT_SIZE_PCT;
+  const base = maxDim * (pct / 100);
 
   let background = 1;
   for (const L of i.domain) background *= Math.max(1, Math.round(L / base));

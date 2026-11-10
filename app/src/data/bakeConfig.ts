@@ -64,6 +64,12 @@ export const DEFAULT_DOMAIN_MULT: DomainMultipliers = {
   nz: 3,
 };
 
+/** The default background-cell size as a percent of the object's max dim — 5%
+ *  = the old fixed `maxDim / 20`. Shared by `defaultBakeConfig` and the mesh
+ *  estimate (and mirrored by `make_case.py`'s `--element-size` default) so the
+ *  three can't drift. */
+export const DEFAULT_ELEMENT_SIZE_PCT = 5;
+
 /** The three domain-size presets (S/M/L — the old preset trio, rebased onto the
  *  per-axis multipliers): every face clears N × the object's OWN dimension
  *  along that axis, so the object is 1/2, 1/4, 1/8 of the domain — standard CFD
@@ -272,8 +278,16 @@ export interface BakeConfig {
   sweepSpeed: QuantitySweep;
   sweepTheta: QuantitySweep;
   sweepPhi: QuantitySweep;
-  /** overall mesh density (coarse/medium/fine). */
+  /** overall mesh density (coarse/medium/fine) — the snappy surface-refinement
+   *  LEVEL. Independent of {@link elementSizePct}: this is how many refinement
+   *  levels hug the building surface; the element size is how big the background
+   *  cell is. */
   meshRefinement: MeshRefinement;
+  /** the background (blockMesh) cell size as a PERCENT of the object's own max
+   *  dimension — `base = maxDim × pct/100` (default 5 = `maxDim/20`). A separate,
+   *  clearly-labelled control from Coarse/Medium/Fine (which stays the
+   *  surface-refinement level). */
+  elementSizePct: number;
   /** whether the bake adds near-wall (boundary-layer) refinement. */
   boundaryLayer: boolean;
   /** the turbulence model the solve uses. */
@@ -341,6 +355,7 @@ export function defaultBakeConfig(
     sweepTheta: { enabled: false, end: 135, steps: 1 },
     sweepPhi: { enabled: false, end: 315, steps: 7 },
     meshRefinement: "medium",
+    elementSizePct: DEFAULT_ELEMENT_SIZE_PCT,
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
     fluid: { ...FLUID_PRESETS.air },
@@ -406,6 +421,7 @@ export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeCon
   if (v.meshRefinement === "coarse" || v.meshRefinement === "medium" || v.meshRefinement === "fine") {
     partial.meshRefinement = v.meshRefinement;
   }
+  if (num(v.elementSizePct) && v.elementSizePct > 0) partial.elementSizePct = v.elementSizePct;
   if (typeof v.boundaryLayer === "boolean") partial.boundaryLayer = v.boundaryLayer;
   if (v.turbulenceModel === "kOmegaSST" || v.turbulenceModel === "kEpsilon") {
     partial.turbulenceModel = v.turbulenceModel;

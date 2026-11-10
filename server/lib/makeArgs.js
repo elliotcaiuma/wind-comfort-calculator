@@ -36,6 +36,7 @@ export function configToArgs(config, plyPath, caseDir, procs) {
     String(domain.px), String(domain.nx), String(domain.py),
     String(domain.ny), String(domain.pz), String(domain.nz),
     "--mesh-refinement", config.meshRefinement,
+    "--element-size", String(config.elementSizePct ?? 5),
     "--speed", String(config.windSpeed),
     "--az", String(config.windAzimuth),
     "--el", String(config.windElevation),

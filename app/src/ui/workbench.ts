@@ -1468,6 +1468,15 @@ export function makeWorkbench(
     );
     refineSlot.appendChild(refineSeg);
     refineBtns.forEach((b, v) => b.classList.toggle("active", v === cfg.meshRefinement));
+    // Element size — the background (blockMesh) cell as a % of the object's own
+    // max dim, a SEPARATE, clearly-labelled knob from Coarse/Medium/Fine (which
+    // is the surface-refinement level). base = maxDim × pct/100. Changes the
+    // estimate (the base cell feeds every zone), so re-sync it live.
+    const elemRow = sliderRow("Element size", 0.5, 20, 0.5, " % of object size", 1);
+    wireCfgSlider(elemRow, () => cfg.elementSizePct, (v) => {
+      cfg.elementSizePct = v;
+      syncMeshEstimate();
+    }, false);
     const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
     blTgl.classList.toggle("active", cfg.boundaryLayer);
     blTgl.addEventListener("click", () => {
@@ -1496,7 +1505,13 @@ export function makeWorkbench(
       );
       const off = multiplierOffsets(placed, cfg.domainMult, cfg.domainInc, cfg.ground);
       const b = meshCellBreakdown(
-        meshEstimateArgs(placed, off, baseSA * cfg.scale * cfg.scale, cfg.meshRefinement)
+        meshEstimateArgs(
+          placed,
+          off,
+          baseSA * cfg.scale * cfg.scale,
+          cfg.meshRefinement,
+          cfg.elementSizePct
+        )
       );
       estReadout.textContent =
         `~${b.total.toLocaleString("en-US")} cells` +
@@ -1507,7 +1522,7 @@ export function makeWorkbench(
       meshPlanReadout.textContent =
         `base ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m`;
     }
-    meshGroup.body.append(refineRow, blRow, meshPreviewRow, meshPlanReadout, estReadout);
+    meshGroup.body.append(refineRow, elemRow.row, blRow, meshPreviewRow, meshPlanReadout, estReadout);
 
     // ---- Fluid phase (per object) ----
     // The fluid the case represents — density ρ + dynamic viscosity μ, set by
@@ -2597,7 +2612,8 @@ export function makeWorkbench(
     placed: BBox,
     domain: DomainOffsets,
     surfaceArea: number,
-    refinement: MeshRefinement
+    refinement: MeshRefinement,
+    elementSizePct: number
   ): MeshEstimateInput {
     const w = placed.max[0]! - placed.min[0]!;
     const d = placed.max[1]! - placed.min[1]!;
@@ -2611,6 +2627,7 @@ export function makeWorkbench(
       ],
       surfaceArea,
       refinement,
+      elementSizePct,
     };
   }
 
@@ -2618,9 +2635,12 @@ export function makeWorkbench(
     placed: BBox,
     domain: DomainOffsets,
     surfaceArea: number,
-    refinement: MeshRefinement
+    refinement: MeshRefinement,
+    elementSizePct: number
   ): number {
-    return meshCellBreakdown(meshEstimateArgs(placed, domain, surfaceArea, refinement)).total;
+    return meshCellBreakdown(
+      meshEstimateArgs(placed, domain, surfaceArea, refinement, elementSizePct)
+    ).total;
   }
 
   /** Raw PLY area per object id (file units) — a 16-job sweep parses the
@@ -2665,7 +2685,8 @@ export function makeWorkbench(
       placed,
       cfg.domain,
       raw * cfg.scale * cfg.scale,
-      cfg.meshRefinement
+      cfg.meshRefinement,
+      cfg.elementSizePct
     );
   }
 

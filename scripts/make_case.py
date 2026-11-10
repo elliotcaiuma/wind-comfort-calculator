@@ -101,9 +101,10 @@ WAKE_MARGIN = 15.0  # m, perpendicular wake-box extension beyond the building
 
 # Geometry mode: the viewer's meshRefinement (coarse/medium/fine) → the snappy
 # build level around the building. base-cell is derived from the object's max
-# dim (~20 background cells across it) so the mesh is size-agnostic.
+# dim via --element-size (a percent, default 5 = maxDim/20) so the mesh is
+# size-agnostic and the background-cell density is user-tunable.
 MESH_REFINEMENT_LEVEL = {"coarse": 2, "medium": 3, "fine": 4}
-BASE_CELL_FRACTION = 20.0
+DEFAULT_ELEMENT_SIZE_PCT = 5.0
 
 # Filled by finalise (wall patch names are only known after snappyHexMesh).
 FINALISE_TOKENS = frozenset(
@@ -344,7 +345,7 @@ def prepare(args: argparse.Namespace) -> Path:
             "z": (dom_b[0][2], dom_b[1][2]),
         }
         build_level = MESH_REFINEMENT_LEVEL[args.mesh_refinement]
-        base = max(Lx, Ly, Lz) / BASE_CELL_FRACTION
+        base = max(Lx, Ly, Lz) * (args.element_size / 100.0)
         # Interactive solves stream residuals live and only need the FINAL field
         # for the cache — write it once at endTime. (The registry pre-bake keeps
         # 100-iter checkpoints for restart.) This also fixes reconstructPar's
@@ -355,6 +356,7 @@ def prepare(args: argparse.Namespace) -> Path:
             "flip": {"x": flip.x, "y": flip.y, "z": flip.z},
             "scale": args.scale,
             "mesh_refinement": args.mesh_refinement,
+            "element_size_pct": args.element_size,
             "domain_offsets": {
                 "px": offsets.px, "nx": offsets.nx, "py": offsets.py,
                 "ny": offsets.ny, "pz": offsets.pz, "nz": offsets.nz,
@@ -605,6 +607,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mesh-refinement", choices=["coarse", "medium", "fine"],
                     default="medium",
                     help="geometry-mode mesh density (-> snappy build level 2/3/4)")
+    ap.add_argument("--element-size", type=float, default=DEFAULT_ELEMENT_SIZE_PCT,
+                    help="background cell size as a PERCENT of the object's max "
+                         "dim (default 5 = maxDim/20)")
     args = ap.parse_args(argv)
 
     case = Path(args.case_dir).expanduser()

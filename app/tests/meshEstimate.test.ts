@@ -8,14 +8,14 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  BASE_CELL_FRACTION,
   estimateMeshCells,
   MAX_MESH_CELLS,
+  meshCellBreakdown,
   scaleSanityWarning,
   triangleSurfaceArea,
   WAKE_MARGIN,
 } from "../src/data/meshEstimate";
-import { MM_SNIFF_THRESHOLD_M } from "../src/data/bakeConfig";
+import { DEFAULT_ELEMENT_SIZE_PCT, MM_SNIFF_THRESHOLD_M } from "../src/data/bakeConfig";
 
 const GOOD = {
   dims: [42, 21, 22] as [number, number, number],
@@ -87,6 +87,18 @@ describe("estimateMeshCells", () => {
   it("is zero for a degenerate (zero-size) object", () => {
     expect(estimateMeshCells({ dims: [0, 0, 0], domain: [10, 10, 10], surfaceArea: 0, refinement: "medium" })).toBe(0);
   });
+
+  it("the base cell scales with elementSizePct (smaller % → smaller cell → more cells)", () => {
+    // 42 m max dim: 5% → 2.1 m base; 2.5% → 1.05 m base (half → ~8× background cells).
+    const five = estimateMeshCells({ ...GOOD, elementSizePct: 5 });
+    const half = estimateMeshCells({ ...GOOD, elementSizePct: 2.5 });
+    expect(half).toBeGreaterThan(five);
+    // the breakdown's base cell reads the percentage directly
+    expect(meshCellBreakdown({ ...GOOD, elementSizePct: 5 }).baseCell).toBeCloseTo(2.1, 6);
+    expect(meshCellBreakdown({ ...GOOD, elementSizePct: 2.5 }).baseCell).toBeCloseTo(1.05, 6);
+    // missing/≤0 falls back to the 5% default (the old maxDim/20)
+    expect(meshCellBreakdown({ ...GOOD }).baseCell).toBeCloseTo(2.1, 6);
+  });
 });
 
 describe("scaleSanityWarning", () => {
@@ -128,7 +140,8 @@ describe("triangleSurfaceArea", () => {
 });
 
 describe("constants mirror the pipeline", () => {
-  it("BASE_CELL_FRACTION = 20 (make_case.py)", () => expect(BASE_CELL_FRACTION).toBe(20));
+  it("DEFAULT_ELEMENT_SIZE_PCT = 5 (make_case.py --element-size default)", () =>
+    expect(DEFAULT_ELEMENT_SIZE_PCT).toBe(5));
   it("WAKE_MARGIN = 15 m (make_case.py)", () => expect(WAKE_MARGIN).toBe(15));
   it("MAX_MESH_CELLS = 2,500,000 (run_case.sh MAX_CELLS)", () =>
     expect(MAX_MESH_CELLS).toBe(2_500_000));
