@@ -92,6 +92,10 @@ import {
   buildScalarPlaneMesh,
   planeScalarGrid,
 } from "./viewer/planeScalar";
+import { advanceParticles, makeParticles, type Particle } from "./viewer/particles";
+import { makeParticleField, type ParticleField } from "./viewer/particlesScene";
+import { flowEmphasis } from "./viewer/flowEmphasis";
+import { SCENE_BG, speedLut } from "./viewer/color";
 import { buildWindIndicator } from "./viewer/windIndicator";
 
 const app = document.getElementById("app");
@@ -225,6 +229,7 @@ async function main(): Promise<void> {
       rebuildStreamlines();
       rebuildVectors();
       rebuildContour(); // the contour's footprint is the ROI projection
+      rebuildParticles(); // the particles seed inside the ROI — reseed on change
       applyFlowVisibility(controls.state());
       syncPlaneHandle(); // the handle footprint is the ROI projection
     });
@@ -261,6 +266,7 @@ async function main(): Promise<void> {
     gizmo.quaternion.copy(handles.camera.quaternion).invert();
     const pos = handles.camera.position.toArray() as Vec3;
     gizmoReadout.textContent = formatReadout(coordMode, pos);
+    stepParticlesFrame(); // C4: advance the particle field + rewrite its buffers
   };
 
   // per-case scene objects
@@ -271,6 +277,17 @@ async function main(): Promise<void> {
   // Present only when the toggle is on AND a plane (not "3d") is active —
   // created/disposed by rebuildContour.
   let contour: THREE.Mesh | null = null;
+  // Lagrangian particle field (C4): the pure advection state + its THREE.Points,
+  // + the per-case inputs cached so the per-frame step doesn't re-derive them.
+  // Present only when a field is loaded AND the toggle is on — created/disposed
+  // by rebuildParticles, stepped every frame by stepParticlesFrame.
+  let particles: Particle[] | null = null;
+  let particleField: ParticleField | null = null;
+  let particleRegion: BBox | null = null;
+  let particleUInf = 0;
+  let particleDInf: Vec3 = [0, 1, 0];
+  let particleSolid: BBox | null = null;
+  let particleLastNow = 0;
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
   let probe: ProbeHandles | null = null;
@@ -353,6 +370,10 @@ async function main(): Promise<void> {
     // visible, independent of streamlines/vectors (its own on/off + "3d" guard
     // live in rebuildContour).
     if (contour) contour.visible = state.flowVisible;
+    // the particle field is a volume overlay like the contour — it shows whenever
+    // the flow is visible, independent of the streamlines/vectors mode (its own
+    // on/off guard lives in rebuildParticles).
+    if (particleField) particleField.points.visible = state.flowVisible;
   }
 
   // ---- apply a full display state to the scene ----
@@ -533,6 +554,81 @@ async function main(): Promise<void> {
     handles.scene.add(contour);
   }
 
+  // Lagrangian particle field (C4): seed points advected client-side by the
+  // trilinear velocity field, drawn as a THREE.Points of dust that the flow
+  // carries through the corner jets + wake. Created/disposed here (mirrors
+  // rebuildContour); the per-frame motion lives in stepParticlesFrame. Off by
+  // default, a volume effect (no plane to contour — unlike the C3 contour it
+  // needs no "3d" guard) that coexists with the streamlines/vectors + contour.
+  function rebuildParticles(): void {
+    if (particleField) {
+      handles.scene.remove(particleField.points);
+      particleField.dispose();
+      particleField = null;
+    }
+    particles = null;
+    particleRegion = null;
+    const v = flowView();
+    if (!v || !v.f.particles) return;
+    // count tracks the density sub-control (more density = more of everything),
+    // in a range that reads as fine dust without overloading the point shader.
+    const n = Math.round(800 + v.f.density * 1400);
+    particleRegion = v.region;
+    particleUInf = slVMax ?? v.entry.speed;
+    particleDInf = flowDirection(v.entry.az, v.entry.el);
+    particleSolid = v.bbox;
+    particles = makeParticles(n, v.region, Math.random, { solid: v.bbox });
+    // warmup read (dt 0): populate each particle's speed/dir from the field so
+    // the first draw is coloured (not a blue flash) + reseed any that landed in
+    // the building solid (the field is zeroed there).
+    advanceParticles(particles, v.vel, 0, v.region, Math.random, { solid: v.bbox });
+    particleField = makeParticleField(n);
+    particleField.points.visible = controls.state().flowVisible;
+    handles.scene.add(particleField.points);
+  }
+
+  // Step every particle one frame and rewrite its buffer attributes in place.
+  // Runs each frame from onFrame (the setAnimationLoop frame); no-op while the
+  // field is off/hidden or no case is loaded. `dt` = clamped real elapsed time,
+  // so a freestream particle crosses the domain at its physical speed (1× real
+  // time) and a stall (tab switch) can't teleport the field.
+  function stepParticlesFrame(): void {
+    if (!particleField || !particles || !particleRegion || !slVel) return;
+    if (!particleField.points.visible) return;
+    const now = performance.now();
+    const realDt = particleLastNow ? Math.min((now - particleLastNow) / 1000, 0.05) : 0;
+    particleLastNow = now;
+    if (realDt <= 0) return;
+    advanceParticles(
+      particles,
+      slVel,
+      realDt,
+      particleRegion,
+      Math.random,
+      { solid: particleSolid ?? undefined }
+    );
+    const pos = particleField.positions;
+    const col = particleField.colors;
+    const uInf = particleUInf;
+    const dx = particleDInf[0]!,
+      dy = particleDInf[1]!,
+      dz = particleDInf[2]!;
+    const bg0 = SCENE_BG[0]!,
+      bg1 = SCENE_BG[1]!,
+      bg2 = SCENE_BG[2]!;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i]!;
+      const t = foamToThree(p.pos);
+      pos.setXYZ(i, t[0]!, t[1]!, t[2]!);
+      // bake the speed-LUT colour by the SAME flowEmphasis the streamlines use
+      // (faint upwind, full in the wake) so the dust reads like the lines.
+      const w = flowEmphasis(p.speed, uInf, p.dir[0]! * dx + p.dir[1]! * dy + p.dir[2]! * dz);
+      const c = speedLut(p.speed, uInf);
+      col.setXYZ(i, (bg0 + w * (c[0]! - bg0)) / 255, (bg1 + w * (c[1]! - bg1)) / 255, (bg2 + w * (c[2]! - bg2)) / 255);
+    }
+    particleField.commit();
+  }
+
   // The self-defined-plane drag handle, kept in lockstep with the flow state:
   // present only when Plane = Custom, repositioned when the equation/ROI/case
   // changes, and removed otherwise. On a drag it emits the new plane, which is
@@ -629,6 +725,10 @@ async function main(): Promise<void> {
         rebuildVectors();
         rebuildContour();
       }
+      // the particle count tracks density, and the toggle creates/disposes the
+      // field — both need a rebuild. pin/plane/size/position don't change the
+      // count or the toggle, so they don't.
+      if (changed === "density" || changed === "particles") rebuildParticles();
       applyFlowVisibility(controls.state());
       // the drag handle follows the plane kind + its equation (not density/size/
       // position/pin, which don't move the plane).
@@ -790,6 +890,14 @@ async function main(): Promise<void> {
       (contour.material as THREE.Material).dispose();
       contour = null;
     }
+    if (particleField) {
+      handles.scene.remove(particleField.points);
+      particleField.dispose();
+      particleField = null;
+    }
+    particles = null;
+    particleRegion = null;
+    particleLastNow = 0;
     if (forces) {
       handles.scene.remove(forces);
       disposeGroup(forces);
@@ -1103,6 +1211,7 @@ async function main(): Promise<void> {
     rebuildStreamlines();
     rebuildVectors();
     rebuildContour();
+    rebuildParticles(); // off by default — a no-op until the toggle is on
     // (re)build the drag handle if the current plane is Custom (the new case's
     // centre + ROI); a no-op that disposes it when the plane is a preset / 3D.
     syncPlaneHandle();

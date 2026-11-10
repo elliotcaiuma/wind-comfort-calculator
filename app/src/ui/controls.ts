@@ -48,7 +48,8 @@ export type FlowSubKey =
   | "position"
   | "pin"
   | "equation"
-  | "contour";
+  | "contour"
+  | "particles";
 
 export interface ControlsHandlers {
   onCaseSelect: (key: string) => void;
@@ -340,6 +341,10 @@ export function buildControls(
   // this mirrors it for readFlow. Default off (the streamlines/vectors view is
   // unchanged until the user opts in). Inert for "3d" (no plane to contour).
   let flowContour = dfl.contour;
+  // Lagrangian particles (C4) — the active `.tgl` button is the source of truth;
+  // this mirrors it for readFlow. Default off. A volume effect: NOT gated on the
+  // plane kind (unlike the contour, it works in "3d"), so it stays always visible.
+  let flowParticles = dfl.particles;
   section("Flow");
 
   // mode: streamlines (default) or the vector quiver — a segmented button
@@ -564,6 +569,7 @@ export function buildControls(
     position: Number(planePosSlider.value),
     pinToPlane: flowPin,
     contour: flowContour,
+    particles: flowParticles,
     normal: customNormal,
     offset: customOffset,
   });
@@ -644,6 +650,25 @@ export function buildControls(
     contourBtn.style.display = planeSel.value === "3d" ? "none" : "";
   }
   syncContourOptions();
+
+  // Lagrangian particle tracing (C4): a self-labelled full-width `.tgl` that
+  // advects a THREE.Points of dust through the velocity field (debris/dust
+  // carried through the corner jets + wake), colored by the speed LUT and
+  // emphasized against the freestream like the streamlines. A VOLUME effect —
+  // unlike the contour it is NOT gated on the plane kind (it works in "3d"), so
+  // no reveal function. Off by default.
+  const particlesBtn = document.createElement("button");
+  particlesBtn.type = "button";
+  particlesBtn.className = "tgl" + (flowParticles ? " active" : "");
+  particlesBtn.textContent = "Particles";
+  particlesBtn.title =
+    "trace dust particles advected through the flow (the corner jets + wake)";
+  particlesBtn.addEventListener("click", () => {
+    flowParticles = !flowParticles;
+    particlesBtn.classList.toggle("active", flowParticles);
+    handlers.onFlow(readFlow(), "particles");
+  });
+  panel.appendChild(particlesBtn);
 
   // ── OVERLAYS ──
   // Independent on/off toggles — full-width toggle BUTTONS (`.tgl`), one per

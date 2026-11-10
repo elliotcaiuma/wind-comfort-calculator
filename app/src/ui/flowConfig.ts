@@ -43,6 +43,12 @@ export interface FlowChange {
    *  the speed LUT. Independent + additive (coexists with the mode), inert for
    *  "3d" (no plane to contour). */
   contour: boolean;
+  /** Trace Lagrangian particles advected through the velocity field (Phase 6
+   *  C4) — a THREE.Points of dust carried through the corner jets + wake,
+   *  colored by the speed LUT and emphasized against the freestream like the
+   *  streamlines. A volume effect (no plane needed, so unlike the contour it is
+   *  NOT gated on "3d"), coexisting with the mode + contour. Off by default. */
+  particles: boolean;
 }
 
 /** The defaults the viewer opens with. Density 0.4 (≈ 11 m seed spacing /
@@ -59,6 +65,7 @@ export function defaultFlow(): FlowChange {
     position: 0,
     pinToPlane: true,
     contour: false,
+    particles: false,
     ...customPlane(),
   };
 }
