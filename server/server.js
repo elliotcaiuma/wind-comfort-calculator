@@ -25,7 +25,7 @@ import { stageForMarker } from "./lib/stage.js";
 import { configToArgs, unsupportedReason } from "./lib/makeArgs.js";
 import { createJobStore } from "./lib/jobs.js";
 import { parseDoneLine, stageResult } from "./lib/result.js";
-import { cachedPolyMeshDir, meshCacheDir, meshKeyOf, stageMeshSurface } from "./lib/mesh.js";
+import { cachedPolyMeshDir, meshKeyOf, meshRunArgs, stageMeshSurface } from "./lib/mesh.js";
 import { tailFile } from "./lib/tail.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -114,13 +114,15 @@ function startSolve(job) {
 
   // run_case.sh emits `=== <stage> ===` markers on stdout; simpleFoam's residuals
   // land in log.simpleFoam; forceCoeffs appends coefficient.dat.
-  const args = ["scripts/run_case.sh", caseDir, "--mesh-key", job.meshKey];
-  if (job.mode === "mesh") {
-    args.push("--mesh-only");
-  } else if (fs.existsSync(cachedPolyMeshDir(CASES_ROOT, job.meshKey))) {
-    // a previous job built this exact mesh — skip snappyHexMesh and reuse it.
-    args.push("--mesh-from", meshCacheDir(CASES_ROOT, job.meshKey));
-  }
+  const meshCached =
+    job.mode !== "mesh" && fs.existsSync(cachedPolyMeshDir(CASES_ROOT, job.meshKey));
+  const args = [
+    "scripts/run_case.sh",
+    caseDir,
+    "--mesh-key",
+    job.meshKey,
+    ...meshRunArgs(job.mode, job.meshKey, CASES_ROOT, meshCached),
+  ];
   const child = spawn("bash", args, {
     cwd: REPO,
     env: { ...process.env, CASES_ROOT },

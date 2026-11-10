@@ -5,8 +5,9 @@
 // via run_case.sh's `--mesh-from`. Pure over injected paths/bytes for node --test.
 
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+
+import { stageFiles } from "./result.js";
 
 /** The config fields that change the snapped mesh. Everything else (windSpeed,
  *  windAzimuth/Elevation, the three sweeps, turbulenceModel, fluid, iterations)
@@ -54,17 +55,22 @@ export function cachedPolyMeshDir(casesRoot, key) {
 }
 
 /** Copy the built surface artifacts (`mesh_<key>.ply` + `mesh_<key>.json`) from
- *  `caseDir` to `targetDir` (the Vite-served cache). Mirrors result.js
- *  `stageResult`: each file is guarded by existsSync, so a missing one is not an
- *  error. Returns the list of copied filenames. */
+ *  `caseDir` to `targetDir` (the Vite-served cache). Shares result.js
+ *  `stageFiles`, so a missing file is skipped, not an error. Returns the list
+ *  of copied filenames. */
 export function stageMeshSurface(caseDir, key, targetDir) {
-  const copied = [];
-  for (const ext of [".ply", ".json"]) {
-    const src = path.join(caseDir, `mesh_${key}${ext}`);
-    if (!fs.existsSync(src)) continue;
-    if (copied.length === 0) fs.mkdirSync(targetDir, { recursive: true });
-    fs.copyFileSync(src, path.join(targetDir, `mesh_${key}${ext}`));
-    copied.push(`mesh_${key}${ext}`);
-  }
-  return copied;
+  return stageFiles([`mesh_${key}.ply`, `mesh_${key}.json`], caseDir, targetDir);
+}
+
+/** The conditional run_case.sh flags for a job, from the mesh-reuse decision.
+ *  mode "mesh" → `--mesh-only` (build + surface, stop before decomposePar); a
+ *  solve whose mesh key is already cached → `--mesh-from <dir>` (skip
+ *  snappyHexMesh). Note the dir passed is `meshCacheDir` (the PARENT) — NOT
+ *  `cachedPolyMeshDir` (the leaf) — because run_case.sh appends
+ *  `$MESH_FROM/constant/polyMesh` itself. Pure so the decision is pinned by
+ *  node --test. */
+export function meshRunArgs(mode, meshKey, casesRoot, meshCached) {
+  if (mode === "mesh") return ["--mesh-only"];
+  if (meshCached) return ["--mesh-from", meshCacheDir(casesRoot, meshKey)];
+  return [];
 }

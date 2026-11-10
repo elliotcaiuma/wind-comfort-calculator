@@ -18,17 +18,26 @@ export function parseDoneLine(line) {
   return { key: m[1], dir: m[2].trim() };
 }
 
+/** Copy each existing `filenames` entry from `sourceDir` to `targetDir`, creating
+ *  the target once (only when at least one file exists). Returns the list copied
+ *  — a missing file is skipped, not an error. The shared shape behind
+ *  `stageResult` (result .npz/.json) and mesh.js's `stageMeshSurface` (mesh
+ *  .ply/.json) so the two staging paths can't drift. */
+export function stageFiles(filenames, sourceDir, targetDir) {
+  const copied = [];
+  for (const name of filenames) {
+    const src = path.join(sourceDir, name);
+    if (!fs.existsSync(src)) continue;
+    if (copied.length === 0) fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(src, path.join(targetDir, name));
+    copied.push(name);
+  }
+  return copied;
+}
+
 /** Copy <key>.npz + <key>.json from `sourceDir` to `targetDir`. Returns the list
  *  of copied filenames — a solve that stopped before conversion copies nothing
  *  (each file is guarded by existsSync), so a missing result is not an error. */
 export function stageResult(key, sourceDir, targetDir) {
-  const copied = [];
-  for (const ext of [".npz", ".json"]) {
-    const src = path.join(sourceDir, key + ext);
-    if (!fs.existsSync(src)) continue;
-    if (copied.length === 0) fs.mkdirSync(targetDir, { recursive: true });
-    fs.copyFileSync(src, path.join(targetDir, key + ext));
-    copied.push(key + ext);
-  }
-  return copied;
+  return stageFiles([key + ".npz", key + ".json"], sourceDir, targetDir);
 }

@@ -9,6 +9,7 @@ import {
   meshCacheDir,
   meshConfigSubset,
   meshKeyOf,
+  meshRunArgs,
   stageMeshSurface,
 } from "../lib/mesh.js";
 
@@ -86,6 +87,21 @@ test("cachedPolyMeshDir points at the cached constant/polyMesh", () => {
     cachedPolyMeshDir("/cases", "abc123"),
     path.join("/cases", "meshcache", "abc123", "constant", "polyMesh")
   );
+});
+
+test("meshRunArgs: a mesh-only job runs --mesh-only", () => {
+  assert.deepEqual(meshRunArgs("mesh", "abc123", "/cases", false), ["--mesh-only"]);
+});
+
+test("meshRunArgs: a solve whose mesh is cached reuses it via --mesh-from (the PARENT meshcache dir)", () => {
+  assert.deepEqual(meshRunArgs("solve", "abc123", "/cases", true), [
+    "--mesh-from",
+    path.join("/cases", "meshcache", "abc123"),
+  ]);
+});
+
+test("meshRunArgs: a solve with no cached mesh builds from scratch (no flags)", () => {
+  assert.deepEqual(meshRunArgs("solve", "abc123", "/cases", false), []);
 });
 
 test("stageMeshSurface copies the ply + json, skipping a missing one", () => {

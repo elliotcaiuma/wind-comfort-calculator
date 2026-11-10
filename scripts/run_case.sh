@@ -154,6 +154,7 @@ if [ -n "$MESH_KEY" ]; then
     "$PY" "$REPO/scripts/postprocess_mesh.py" --case "$CASE" --key "$MESH_KEY" --out-dir "$CASE"
 fi
 if [ "$MESH_ONLY" = 1 ]; then
+    step "mesh built"
     echo
     echo "done: mesh key $MESH_KEY"
     exit 0
