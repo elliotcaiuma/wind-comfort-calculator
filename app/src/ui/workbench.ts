@@ -84,6 +84,7 @@ import {
 import { thetaDeg } from "../data/cases";
 import {
   meshCellBreakdown,
+  meshCells,
   type MeshEstimateInput,
   MAX_MESH_CELLS,
   scaleSanityWarning,
@@ -191,7 +192,7 @@ function meshSurfaceArea(bm: BuildingMesh): number {
 }
 import { type BBox } from "../viewer/geometry";
 import { renderObjectThumb } from "../viewer/thumb";
-import { makePreview, type PreviewConditions } from "./preview";
+import { makePreview, type MeshDisplayMode, type PreviewConditions } from "./preview";
 
 /** In-memory cache of embedded field bytes, keyed by the 16-hex result key.
  *  The key IS the field's content identity (it hashes the full solve config),
@@ -657,35 +658,35 @@ export function makeWorkbench(
     preview.setGrid(gridOn);
   });
 
-  // The "Mesh preview" toggle (Phase 7 S3) — show/hide the BUILT refined-surface
-  // wireframe (preview.setSurfaceMesh) in the SETUP 3D preview. Session display
-  // state like Grid: created once here (so it survives an object switch, which
-  // rebuilds the per-object sections) but APPENDED into the Mesh section's body
-  // in buildPerObjectSection. The per-zone cell-size readout it accompanies is
-  // per-object (it follows the selected object's config).
-  const { row: meshPreviewRow, tgl: meshPreviewTgl } = makeTglRow("Mesh preview");
-  meshPreviewTgl.classList.add("active"); // the preview starts on
-  let meshPreviewOn = true;
-  preview.setMeshPreview(meshPreviewOn); // the workbench owns the default — push it down on init
-  meshPreviewTgl.addEventListener("click", () => {
-    meshPreviewOn = !meshPreviewOn;
-    meshPreviewTgl.classList.toggle("active", meshPreviewOn);
-    preview.setMeshPreview(meshPreviewOn);
-  });
-
-  // The "Wake region" toggle (Phase 7 S6b) — show/hide the predicted
-  // near-building refinement box (the amber wake box: placed bbox ± WAKE_MARGIN_FACTOR
-  // × the object dim, clamped to the domain) in the SETUP 3D preview. Session display state like
-  // Mesh preview, OFF by default (it's a highlight, not the object). Created
-  // once here so it survives an object switch; appended into the Mesh section's
-  // body in buildPerObjectSection (under Boundary layer, above Mesh preview).
-  const { row: wakeRegionRow, tgl: wakeRegionTgl } = makeTglRow("Wake region");
-  let wakeRegionOn = false;
-  wakeRegionTgl.addEventListener("click", () => {
-    wakeRegionOn = !wakeRegionOn;
-    wakeRegionTgl.classList.toggle("active", wakeRegionOn);
-    preview.setWakeBox(wakeRegionOn);
-  });
+  // The "Mesh display" selector (Phase 7 S7b) — which mesh the 3D preview draws:
+  // None / Surface / Wake / Background. Surface = the BUILT refined wall mesh
+  // (server-extracted, shown only when it exists); Wake = the refined wake-box
+  // lattice; Background = the base lattice (both client-side). ONE seg-group (the
+  // repo's one-of-N primitive), so exactly one mesh is shown at a time. Session
+  // display state like Grid: created once here (so it survives an object switch,
+  // which rebuilds the per-object sections) but APPENDED into the Mesh section's
+  // body in buildPerObjectSection.
+  // default Surface — matches the prior "Mesh preview" default-on; the workbench
+  // owns the default and pushes it down on init (declared before the seg callback
+  // closes over it, so it isn't read-before-declaration).
+  let meshDisplay: MeshDisplayMode = "surface";
+  const { row: meshDisplayRow, slot: meshDisplaySlot } = makeLabelledRow("Mesh display");
+  const { seg: meshDisplaySeg, btns: meshDisplayBtns } = makeSegGroup<MeshDisplayMode>(
+    [
+      ["none", "None"],
+      ["surface", "Surface"],
+      ["wake", "Wake"],
+      ["background", "Background"],
+    ],
+    (v) => {
+      meshDisplay = v;
+      meshDisplayBtns.forEach((b, k) => b.classList.toggle("active", k === v));
+      preview.setMeshDisplay(v);
+    }
+  );
+  meshDisplaySlot.appendChild(meshDisplaySeg);
+  meshDisplayBtns.forEach((b, v) => b.classList.toggle("active", v === meshDisplay));
+  preview.setMeshDisplay(meshDisplay);
 
   // The object switcher is a `<select>` dropdown (the viewer's case/velocity
   // picker, same shared skin) — the one-of-N choice that picks which object the
@@ -908,27 +909,17 @@ export function makeWorkbench(
    *  build AND refreshPreview — whichever runs last writes the same value). */
   async function renderMeshStatus(id: string, cfg: BakeConfig): Promise<void> {
     if (!meshStatusEl) return;
-    let builtOk = false;
     if (meshBuilding === id) {
       meshStatusEl.textContent = "building…";
     } else {
       const built = await meshStore.get(id);
       const ok = !!(built && meshConfigEqual(meshConfigOf(cfg), built.builtFor));
       meshStatusEl.textContent = ok ? fmtBuiltMesh(built!.mesh) : "not built";
-      builtOk = ok;
     }
-    // The "Mesh preview" toggle shows the BUILT wireframe — there is nothing to
-    // show until a mesh matches the setup (and none mid-build), so it is disabled
-    // until then. Act only on the enabled/disabled TRANSITION: enabling turns it
-    // on (show the fresh surface), disabling turns it off; the steady state
-    // leaves the user's on/off choice alone. Idempotent (called from the section
-    // build, the build-done handler, and refreshPreview — the last to run wins).
-    const currentlyEnabled = !meshPreviewTgl.disabled;
-    if (currentlyEnabled === builtOk) return;
-    meshPreviewTgl.disabled = !builtOk;
-    meshPreviewOn = builtOk;
-    meshPreviewTgl.classList.toggle("active", builtOk);
-    preview.setMeshPreview(builtOk);
+    // The Mesh-display selector owns whether the BUILT surface wireframe is
+    // shown (Surface mode shows it when `setSurfaceMesh` has set one); this
+    // status line is independent of it — a not-built mesh simply means Surface
+    // mode draws nothing (the "not built" text here says why).
   }
 
   /** Show the indeterminate bar + disable the button while any build is in
@@ -1558,13 +1549,15 @@ export function makeWorkbench(
       commit();
     });
 
-    // ---- Mesh (per object) — three per-zone controllers (Phase 7 S6) ----
-    // Background / Wake / Surface, each an independent Coarse/Medium/Fine
-    // refinement + an element-size (m) slider (Background = the blockMesh base
-    // cell; Wake / Surface refine relative to it). + boundary layer. The
-    // object's OWN bake settings (its BakeConfig, global to the object across
-    // workbenches), committed on change (no live preview — the mesh display
-    // doesn't change).
+    // ---- Mesh (per object) — Levels model (Phase 7 S7) ----
+    // Three independent zones, ONE control per zone: the Background is a base
+    // cell SIZE (m — the blockMesh base lattice), and the Wake + Surface are
+    // REFINEMENT levels relative to it (coarse/medium/fine = 1×/2×/4×,
+    // ZONE_REFINE_LEVEL). A zone's meshed cell = baseCell / 2^level — direct,
+    // no redundant size+refine pair (the S6 complaint), no snap ambiguity, no
+    // background-refine cascade. + boundary layer. The object's OWN bake
+    // settings (its BakeConfig, global to the object across workbenches),
+    // committed on change (no live preview — the mesh display doesn't change).
     const meshGroup = collapsible("Mesh", "perobj-mesh", priorOpen);
     perObjHost.appendChild(meshGroup.det);
     const refineOpts: [MeshRefinement, string][] = [
@@ -1572,37 +1565,50 @@ export function makeWorkbench(
       ["medium", "Medium"],
       ["fine", "Fine"],
     ];
-    const meshZones = [
-      { label: "Background", zone: cfg.meshZones.background },
-      { label: "Wake", zone: cfg.meshZones.wake },
-      { label: "Surface", zone: cfg.meshZones.surface },
-    ];
-    for (const { label, zone } of meshZones) {
-      // a per-zone header so the six rows read as three controllers.
+    // Background — the base cell (m), the one absolute size. No refine (it IS
+    // the coarsest cell everything else refines relative to).
+    const bgHeader = document.createElement("div");
+    bgHeader.className = "wb-meshzone";
+    bgHeader.textContent = "Background";
+    meshGroup.body.appendChild(bgHeader);
+    const bgSizeRow = sliderRow("cell size", 0.05, 50, 1, " m", 2, { log: true });
+    wireCfgSlider(bgSizeRow, () => cfg.meshZones.baseCell, (v) => {
+      cfg.meshZones.baseCell = v;
+      syncMeshEstimate(); // re-derives the per-zone cells too (syncZoneCells)
+    }, false);
+    meshGroup.body.appendChild(bgSizeRow.row);
+
+    // Wake / Surface — a refinement level + a computed-cell readout (the cell
+    // they will actually build = baseCell / 2^level). The readouts re-sync when
+    // the base or either level changes.
+    const wakeCellReadout = document.createElement("span");
+    wakeCellReadout.className = "wb-zonecell";
+    const surfaceCellReadout = document.createElement("span");
+    surfaceCellReadout.className = "wb-zonecell";
+    const mkRefineZone = (
+      headerText: string,
+      getLevel: () => MeshRefinement,
+      setLevel: (v: MeshRefinement) => void,
+      readout: HTMLSpanElement
+    ): void => {
       const header = document.createElement("div");
       header.className = "wb-meshzone";
-      header.textContent = label;
+      header.textContent = headerText;
       meshGroup.body.appendChild(header);
-      const { row: zRefineRow, slot: zRefineSlot } = makeLabelledRow("refine");
-      const { seg: zSeg, btns: zBtns } = makeSegGroup<MeshRefinement>(refineOpts, (v) => {
-        zone.refine = v;
-        zBtns.forEach((b, k) => b.classList.toggle("active", k === v));
+      const { row, slot } = makeLabelledRow("refine");
+      const { seg, btns } = makeSegGroup<MeshRefinement>(refineOpts, (v) => {
+        setLevel(v);
+        btns.forEach((b, k) => b.classList.toggle("active", k === v));
         commit();
-        syncMeshEstimate(); // the shell term is level-dependent
+        syncMeshEstimate(); // the shell term + the per-zone cells are level-dependent
       });
-      zRefineSlot.appendChild(zSeg);
-      zBtns.forEach((b, v) => b.classList.toggle("active", v === zone.refine));
-      meshGroup.body.appendChild(zRefineRow);
-      // this zone's element size (m) — Background is the blockMesh base cell;
-      // Wake / Surface are refined cells. Log-scale (0.05–50 m spans the sane
-      // range for a building-scale object). Changes the estimate, so re-sync.
-      const zSizeRow = sliderRow("cell size", 0.05, 50, 1, " m", 2, { log: true });
-      wireCfgSlider(zSizeRow, () => zone.size, (v) => {
-        zone.size = v;
-        syncMeshEstimate();
-      }, false);
-      meshGroup.body.appendChild(zSizeRow.row);
-    }
+      slot.appendChild(seg);
+      slot.appendChild(readout);
+      btns.forEach((b, v) => b.classList.toggle("active", v === getLevel()));
+      meshGroup.body.appendChild(row);
+    };
+    mkRefineZone("Wake", () => cfg.meshZones.wake, (v) => { cfg.meshZones.wake = v; }, wakeCellReadout);
+    mkRefineZone("Surface", () => cfg.meshZones.surface, (v) => { cfg.meshZones.surface = v; }, surfaceCellReadout);
     const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
     blTgl.classList.toggle("active", cfg.boundaryLayer);
     blTgl.addEventListener("click", () => {
@@ -1612,8 +1618,8 @@ export function makeWorkbench(
     });
     // The predicted per-zone cell sizes (Phase 6 B1) — base / wake / surface
     // cell sizes (m) from the SAME breakdown as the total below, so they can't
-    // drift. The "Mesh preview" toggle (panel-level, above) shows/hides the
-    // BUILT surface wireframe in the 3D preview; this readout is always shown.
+    // drift. Always shown (the Mesh-display selector, panel-level, chooses what
+    // the 3D preview draws — this readout is independent of it).
     const meshPlanReadout = document.createElement("div");
     meshPlanReadout.className = "wb-meshplan";
     // The pre-solve mesh estimate (~N cells) + the per-zone cell sizes — mirrors
@@ -1622,6 +1628,14 @@ export function makeWorkbench(
     // over the cap it turns red here and runOne refuses the job before POSTing.
     const estReadout = document.createElement("div");
     estReadout.className = "wb-estcells";
+    // The two per-zone computed-cell readouts (Wake / Surface — `→ X m`) track
+    // the MESHED cells straight from `meshCells` (the explicit level, no snap),
+    // so they re-sync whenever the base cell or either level changes.
+    function syncZoneCells(): void {
+      const cells = meshCells(cfg.meshZones);
+      wakeCellReadout.textContent = `→ ${fmtM(cells.wake)} m`;
+      surfaceCellReadout.textContent = `→ ${fmtM(cells.surface)} m`;
+    }
     function syncMeshEstimate(): void {
       const placed = placeFlipped(
         scaleBox(bbox, cfg.scale),
@@ -1641,27 +1655,20 @@ export function makeWorkbench(
       estReadout.classList.toggle("over", b.total > MAX_MESH_CELLS);
       // background → wake → surface (the zone order — matches the three
       // controllers above and the built-mesh status readout). The wake/surface
-      // values are the MESHED cells (base/2^level); when a zone's requested size
-      // lands off a power-of-2 ratio of the background it snaps to the nearest
-      // level, so the readout shows reality + notes the snap (spec S6: "the
-      // readout notes the clamp").
-      const snapped = [
-        b.clamped.wake ? "wake" : null,
-        b.clamped.surface ? "surface" : null,
-      ].filter((z): z is string => z !== null);
+      // values are the MESHED cells (base / 2^level — the explicit level, no snap).
       meshPlanReadout.textContent =
-        `background ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m` +
-        (snapped.length ? ` — ${snapped.join(" + ")} snapped to a base level` : "");
-      meshPlanReadout.title = snapped.length
-        ? "wake/surface refine relative to the background in whole levels — a size off a power-of-2 ratio snaps to the nearest level; the value shown is the cell the mesh will actually have"
-        : "";
+        `background ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m`;
+      meshPlanReadout.title = "";
+      syncZoneCells(); // the Wake/Surface inline readouts track the same cells
     }
     // ---- Build Mesh (Phase 7 S3) ----
     // A first-class, user-controlled meshing step: a mesh-only server job
     // (mode:"mesh") with an indeterminate progress bar (meshing has no iter
     // total), then the ACTUAL snapped cell count + quality + method, and the
-    // refined surface wireframe in the preview. A new build replaces the old;
-    // if skipped, the mesh is built during SOLVING (S4 reuses a stored mesh).
+    // refined surface wireframe in the preview. A build REPLACES the stored
+    // mesh (S4) and warns when it replaces a DIFFERENT one; a matching built
+    // mesh is reused by SOLVING (the server's --mesh-from skips snappyHexMesh),
+    // so building is only needed when the setup changed.
     const meshStatus = document.createElement("div");
     meshStatus.className = "wb-meshstatus";
     const meshProgress = document.createElement("div");
@@ -1706,6 +1713,27 @@ export function makeWorkbench(
         if (meshStatusEl)
           meshStatusEl.textContent = `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — enlarge the Background cell size, shrink the Domain, or reduce the Scale`;
         return;
+      }
+      // S4: a build REPLACES the stored mesh for this object (meshStore is keyed
+      // by objectId, so a save is an upsert). Warn before the replace — but only
+      // when the new mesh is DIFFERENT: the setup changed since the last build
+      // (meshConfigOf(buildCfg) no longer matches the stored builtFor). An
+      // idempotent rebuild of the SAME setup yields an identical mesh, so it is
+      // a no-op and gets no warning. OK = build + replace; Cancel = keep the
+      // current mesh, don't build. (A build whose config still matches a stored
+      // mesh is the case SOLVING reuses via the server's --mesh-from — the user
+      // can just solve without rebuilding.)
+      const prior = await meshStore.get(objectId);
+      if (prior && !meshConfigEqual(meshConfigOf(buildCfg), prior.builtFor)) {
+        const keep = !window.confirm(
+          `A mesh is already built for this object (${fmtBuiltMesh(prior.mesh)}).\nBuilding a new mesh replaces it.\n\nOK = build the new mesh (replaces the stored one)\nCancel = keep the current mesh`
+        );
+        if (keep) {
+          meshBuilding = null;
+          renderMeshProgress();
+          void renderMeshStatus(objectId, cfg); // back to the stored-mesh readout
+          return;
+        }
       }
       try {
         const res = await fetch("/api/jobs", {
@@ -1774,8 +1802,7 @@ export function makeWorkbench(
     }
     meshGroup.body.append(
       blRow,
-      wakeRegionRow, // the predicted wake box — under Boundary layer, above Mesh preview
-      meshPreviewRow,
+      meshDisplayRow, // the one-of-N mesh selector (None/Surface/Wake/Background)
       meshPlanReadout,
       estReadout,
       meshStatus,

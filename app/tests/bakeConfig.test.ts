@@ -194,15 +194,15 @@ describe("defaultBakeConfig", () => {
     expect(defaultBakeConfig("obj-9", 1000, 123).scale).toBe(0.001); // mm PLY (at threshold)
     expect(defaultBakeConfig("obj-9", 42000, 123).scale).toBe(0.001); // mm PLY
   });
-  it("defaults the per-zone mesh + solver detail (bg coarse, wake/surface medium, k-ω SST, 500 iters)", () => {
+  it("defaults the per-zone mesh + solver detail (bg seed, wake/surface medium, k-ω SST, 500 iters)", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
-    // every zone seeds in METRES at the placed maxDim/20 (4/20 = 0.2 m here);
-    // background is the coarsest (coarse = the size as-is), wake + surface medium.
+    // the background seeds in METRES at the placed maxDim/20 (4/20 = 0.2 m here);
+    // wake + surface refine one step (medium = 2×) relative to it.
     const seed = defaultElementSizeForMaxDim(4);
     expect(c.meshZones).toEqual({
-      background: { size: seed, refine: "coarse" },
-      wake: { size: seed, refine: "medium" },
-      surface: { size: seed, refine: "medium" },
+      baseCell: seed,
+      wake: "medium",
+      surface: "medium",
     });
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
@@ -278,9 +278,9 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
 
   it("a fully-specified saved config keeps its own mesh/solver values", () => {
     const zones: MeshZones = {
-      background: { size: 3, refine: "coarse" },
-      wake: { size: 3, refine: "fine" },
-      surface: { size: 2, refine: "fine" },
+      baseCell: 3,
+      wake: "fine",
+      surface: "fine",
     };
     const full: Partial<BakeConfig> = {
       meshZones: zones,
@@ -295,19 +295,33 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.iterations).toBe(1500);
   });
 
-  it("a pre-S6 record (elementSize + meshRefinement) migrates to the per-zone model", () => {
+  it("a pre-S6 record (elementSize + meshRefinement) migrates to the Levels model", () => {
     // nothing legacy → the per-zone defaults; a legacy size + refine lands on
-    // background=coarse / wake=medium / surface=<refine>, all at the legacy size.
+    // baseCell = size / wake medium / surface <refine>.
     expect(coalesceBakeConfig({ objectId: "obj-9" }, defaults).meshZones).toEqual(defaults.meshZones);
     const legacy = coalesceBakeConfig(
       { elementSize: 10, meshRefinement: "fine" } as unknown as Partial<BakeConfig>,
       defaults
     );
     expect(legacy.meshZones).toEqual({
-      background: { size: 10, refine: "coarse" },
-      wake: { size: 10, refine: "medium" },
-      surface: { size: 10, refine: "fine" },
+      baseCell: 10,
+      wake: "medium",
+      surface: "fine",
     });
+  });
+
+  it("a pre-S7 S6 nested meshZones ({background/wake/surface:{size,refine}}) migrates to the flat shape", () => {
+    const nested = coalesceBakeConfig(
+      {
+        meshZones: {
+          background: { size: 3, refine: "coarse" },
+          wake: { size: 3, refine: "fine" },
+          surface: { size: 2, refine: "fine" },
+        },
+      } as unknown as Partial<BakeConfig>,
+      defaults
+    );
+    expect(nested.meshZones).toEqual({ baseCell: 3, wake: "fine", surface: "fine" });
   });
 
   it("a pre-sweep record back-fills all three wind sweeps from the defaults (off)", () => {
@@ -645,15 +659,33 @@ describe("fluid phase (per-object density + viscosity)", () => {
     expect(parseEmbeddedBakeConfig({ fluid: null }, "o")?.fluid).toEqual(FLUID_PRESETS.air);
     expect(parseEmbeddedBakeConfig({}, "o")?.fluid).toEqual(FLUID_PRESETS.air); // absent
   });
-  it("parseEmbeddedBakeConfig accepts elementSize (migrates to the per-zone background size)", () => {
-    expect(parseEmbeddedBakeConfig({ elementSize: 10 }, "o")?.meshZones.background.size).toBe(10);
-    expect(parseEmbeddedBakeConfig({}, "o")?.meshZones.background.size).toBe(DEFAULT_ELEMENT_SIZE_M);
-    expect(parseEmbeddedBakeConfig({ elementSize: 0 }, "o")?.meshZones.background.size).toBe(
+  it("parseEmbeddedBakeConfig accepts elementSize (migrates to the Levels base cell)", () => {
+    expect(parseEmbeddedBakeConfig({ elementSize: 10 }, "o")?.meshZones.baseCell).toBe(10);
+    expect(parseEmbeddedBakeConfig({}, "o")?.meshZones.baseCell).toBe(DEFAULT_ELEMENT_SIZE_M);
+    expect(parseEmbeddedBakeConfig({ elementSize: 0 }, "o")?.meshZones.baseCell).toBe(
       DEFAULT_ELEMENT_SIZE_M
     ); // ≤ 0 → default
-    expect(parseEmbeddedBakeConfig({ elementSize: "x" }, "o")?.meshZones.background.size).toBe(
+    expect(parseEmbeddedBakeConfig({ elementSize: "x" }, "o")?.meshZones.baseCell).toBe(
       DEFAULT_ELEMENT_SIZE_M
     ); // non-number → default
+  });
+  it("parseEmbeddedBakeConfig accepts the flat meshZones + the old S6 nested shape", () => {
+    expect(
+      parseEmbeddedBakeConfig({ meshZones: { baseCell: 5, wake: "fine", surface: "coarse" } }, "o")
+        ?.meshZones
+    ).toEqual({ baseCell: 5, wake: "fine", surface: "coarse" });
+    expect(
+      parseEmbeddedBakeConfig(
+        {
+          meshZones: {
+            background: { size: 5, refine: "coarse" },
+            wake: { size: 5, refine: "fine" },
+            surface: { size: 5, refine: "coarse" },
+          },
+        },
+        "o"
+      )?.meshZones
+    ).toEqual({ baseCell: 5, wake: "fine", surface: "coarse" });
   });
 });
 

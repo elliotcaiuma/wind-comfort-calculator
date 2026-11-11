@@ -36,11 +36,7 @@ describe("meshConfigOf", () => {
       floatHeight: cfg.floatHeight,
       domainMult: { ...cfg.domainMult },
       domainInc: { ...cfg.domainInc },
-      meshZones: {
-        background: { ...cfg.meshZones.background },
-        wake: { ...cfg.meshZones.wake },
-        surface: { ...cfg.meshZones.surface },
-      },
+      meshZones: { ...cfg.meshZones },
       boundaryLayer: cfg.boundaryLayer,
     });
     // mutating the source's composites must NOT leak into the stored subset
@@ -118,17 +114,17 @@ describe("meshConfigEqual", () => {
     ).toBe(false);
   });
 
-  it("catches a zone size / refine / boundary-layer change", () => {
+  it("catches a base-cell / level / boundary-layer change", () => {
     expect(
       meshConfigEqual(
         meshConfigOf(base),
-        meshConfigOf({ ...base, meshZones: { ...base.meshZones, background: { size: 4, refine: "coarse" } } })
+        meshConfigOf({ ...base, meshZones: { ...base.meshZones, baseCell: 4 } })
       )
     ).toBe(false);
     expect(
       meshConfigEqual(
         meshConfigOf(base),
-        meshConfigOf({ ...base, meshZones: { ...base.meshZones, surface: { ...base.meshZones.surface, refine: "fine" } } })
+        meshConfigOf({ ...base, meshZones: { ...base.meshZones, surface: "fine" } })
       )
     ).toBe(false);
     expect(
@@ -136,15 +132,21 @@ describe("meshConfigEqual", () => {
     ).toBe(false);
   });
 
-  it("treats a pre-S6 stored subset (no meshZones) as superseded, not a crash", () => {
+  it("treats a pre-S6/S7 stored subset (no/old meshZones) as superseded, not a crash", () => {
     // A S3-era IndexedDB `builtFor` has the old shape (elementSize +
-    // meshRefinement, no meshZones). zonesEqual must return false (its mesh was
-    // built under the old recipe — superseded), NOT dereference undefined and
-    // throw: the first SETUP visit after the S6 update would otherwise crash in
-    // renderMeshStatus → meshConfigEqual.
+    // meshRefinement, no meshZones), and a S6-era one has the nested
+    // {background/wake/surface:{size,refine}} shape. zonesEqual must return false
+    // (its mesh was built under the old recipe — superseded), NOT dereference
+    // undefined and throw: the first SETUP visit after the S7 update would
+    // otherwise crash in renderMeshStatus → meshConfigEqual.
     const legacy = { ...meshConfigOf(base), meshZones: undefined } as unknown as MeshConfigSubset;
     expect(meshConfigEqual(meshConfigOf(base), legacy)).toBe(false);
     expect(meshConfigEqual(legacy, meshConfigOf(base))).toBe(false);
+    const nested = {
+      ...meshConfigOf(base),
+      meshZones: { background: { size: 2.1, refine: "coarse" }, wake: { size: 2.1, refine: "medium" }, surface: { size: 2.1, refine: "medium" } },
+    } as unknown as MeshConfigSubset;
+    expect(meshConfigEqual(meshConfigOf(base), nested)).toBe(false);
   });
 });
 

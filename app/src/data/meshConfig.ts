@@ -65,26 +65,20 @@ function multEqual(a: DomainMultipliers, b: DomainMultipliers): boolean {
 }
 
 function copyZones(z: MeshZones): MeshZones {
-  return {
-    background: { ...z.background },
-    wake: { ...z.wake },
-    surface: { ...z.surface },
-  };
+  return { baseCell: z.baseCell, wake: z.wake, surface: z.surface };
 }
 
 function zonesEqual(a: MeshZones | undefined, b: MeshZones | undefined): boolean {
-  // A pre-S6 stored builtFor has the old subset shape (elementSize +
-  // meshRefinement, no meshZones) — its mesh was built under the old recipe, so
-  // it can't match the per-zone model. Return false (superseded), not a crash:
-  // a S3-era IndexedDB record would otherwise throw on the first SETUP visit.
+  // A pre-S7 stored builtFor has the old subset shape (the S6 nested
+  // {background/wake/surface:{size,refine}}, or the legacy elementSize +
+  // meshRefinement) — its mesh was built under the old recipe, so it can't match
+  // the Levels model. Return false (superseded), not a crash: a S3/S6-era
+  // IndexedDB record would otherwise throw on the first SETUP visit.
   if (!a || !b) return false;
   return (
-    a.background.size === b.background.size &&
-    a.background.refine === b.background.refine &&
-    a.wake.size === b.wake.size &&
-    a.wake.refine === b.wake.refine &&
-    a.surface.size === b.surface.size &&
-    a.surface.refine === b.surface.refine
+    a.baseCell === b.baseCell &&
+    a.wake === b.wake &&
+    a.surface === b.surface
   );
 }
 

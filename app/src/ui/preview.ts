@@ -21,6 +21,7 @@ import {
 } from "../data/bakeConfig";
 import { objectStore } from "../data/objectStore";
 import { wakeBoxOf } from "../data/meshPreview";
+import { meshCells } from "../data/meshEstimate";
 import { parseBuildingPly } from "../viewer/building";
 import {
   bboxCenter,
@@ -45,6 +46,12 @@ export interface PreviewConditions {
   windAzimuth: number;
   windElevation: number;
 }
+
+/** Which mesh the SETUP preview draws (the workbench's "Mesh display" selector) —
+ *  exactly one at a time. `surface` = the BUILT refined wall mesh (server-extracted,
+ *  shown only when one exists); `wake` = the refined wake-box lattice; `background`
+ *  = the base lattice (both client-side regular grids); `none` = no mesh overlay. */
+export type MeshDisplayMode = "none" | "surface" | "wake" | "background";
 
 export interface PreviewHandle {
   /** Load (or reload) one object for preview. Re-fetches the PLY each call (a
@@ -71,22 +78,17 @@ export interface PreviewHandle {
    *  persists). `sizeGround` copies the grid's visibility onto any grid it
    *  recreates, so this one-shot set survives resizes + refits. */
   setGrid: (visible: boolean) => void;
-  /** Show / hide the built surface wireframe (the workbench's "Mesh preview"
-   *  toggle — session display state, not part of the `BakeConfig`, so it never
-   *  persists). The wireframe is the refined building surface (the snappy wall
-   *  patch) set by `setSurfaceMesh`; toggling only flips its visibility. */
-  setMeshPreview: (visible: boolean) => void;
-  /** Show / hide the predicted near-building refinement (wake) box — the workbench's
-   *  "Wake region" toggle, session display state (off by default, not part of the
-   *  `BakeConfig`). The box is the placed bbox ± WAKE_MARGIN_FACTOR × the object
-   *  dim clamped to the domain (the same `wakeBoxOf` seam the cell estimate's wake
-   *  term uses — so it scales in lockstep with the object), rebuilt on every config
-   *  change; toggling only flips its visibility. */
-  setWakeBox: (visible: boolean) => void;
+  /** Choose which mesh the preview draws (the workbench's "Mesh display"
+   *  selector — session display state, not part of the `BakeConfig`, so it never
+   *  persists): none / surface (the built wall mesh) / wake (the refined wake-box
+   *  lattice) / background (the base lattice). Exactly one is shown; `surface`
+   *  shows nothing until a built surface has been set. */
+  setMeshDisplay: (mode: MeshDisplayMode) => void;
   /** Set (or clear) the refined-surface wireframe from a built surface PLY.
    *  `null` removes it. The PLY is the placed FOAM surface (already scaled /
    *  flipped / seated by make_case.py), so its vertices map straight through
-   *  `foamToThree` — no `bakeTransform` — and sit exactly on the object mesh. */
+   *  `foamToThree` — no `bakeTransform` — and sit exactly on the object mesh.
+   *  Visibility is governed by the mesh-display mode (`surface`). */
   setSurfaceMesh: (plyBytes: ArrayBuffer | null) => void;
 }
 
@@ -130,6 +132,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     color: 0x9aa7b3,
     roughness: 0.85,
     metalness: 0.05,
+    // Double-sided so the object's underside renders from any angle — a free-air
+    // (ground-off) object floats and its bottom is visible; FrontSide would cull
+    // the downward-facing bottom triangles (or leave them lit only by the dark
+    // hemisphere ground), reading as a black underside.
+    side: THREE.DoubleSide,
   });
 
   // bottom-left XYZ triad, counter-rotated each frame to track the WORLD axes —
@@ -161,22 +168,22 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   // per-object preview objects, each recreated by the control that changes it.
   let objMesh: THREE.Mesh | null = null;
   let domBox: THREE.LineSegments | null = null;
-  let wakeBox: THREE.LineSegments | null = null;
+  let wakeLattice: THREE.LineSegments | null = null;
+  let backgroundLattice: THREE.LineSegments | null = null;
   let surfaceMesh: THREE.LineSegments | null = null;
   let windArrow: THREE.ArrowHelper | null = null;
-  // the "Mesh preview" toggle (workbench session state) — on by default, so a
-  // built surface wireframe shows the moment `setSurfaceMesh` sets it.
-  let meshPreviewVisible = true;
-  // the "Wake region" toggle (workbench session state) — off by default (opt-in);
-  // the predicted near-building refinement box is a highlight, not the object.
-  let wakeBoxVisible = false;
+  // the "Mesh display" mode (workbench session state) — Surface by default, so a
+  // built surface wireframe shows the moment `setSurfaceMesh` sets one.
+  let meshDisplay: MeshDisplayMode = "surface";
 
   // The refined-surface wireframe colour: the palette's light `text` (#e6edf3)
   // — a crisp CAD-style edge over the grey solid, distinct from the blue
-  // (accent) domain box. The wake box is the warning-amber (0xe8b45a) the UI-GUIDE
-  // assigns the near-building refinement region (nested inside the blue domain box).
+  // (accent) domain box. The wake lattice is the warning-amber (0xe8b45a) the
+  // UI-GUIDE assigns the near-building refinement region; the background lattice
+  // is a dimmed accent-blue (distinct from the solid 0x2a9df4 domain box).
   const SURFACE_EDGE_COLOR = 0xe6edf3;
   const WAKE_COLOR = 0xe8b45a;
+  const BACKGROUND_LATTICE_COLOR = 0x3a78b0;
 
   function disposeSurface(): void {
     if (surfaceMesh) {
@@ -207,6 +214,14 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       s.config.floatHeight,
       s.config.ground
     );
+  // The placed bbox + its computed domain (the six per-axis clearances) in one
+  // shot — the shared prologue the domain-box wireframe + both lattice rebuilds
+  // route through, so the wake/background lattices can't drift from the domain box.
+  const placedAndDomain = (s: St): { placed: BBox; dom: BBox } => {
+    const placed = placedBox(s);
+    const offsets = multiplierOffsets(placed, s.config.domainMult, s.config.domainInc, s.config.ground);
+    return { placed, dom: domainBox(placed, offsets, s.config.ground) };
+  };
 
   // Re-orient + re-seat the object mesh for the current flip: map every FOAM
   // source vertex through the pure transform (rotate about the bbox centre, then
@@ -259,32 +274,103 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       disposeLine(domBox);
       domBox = null;
     }
-    const placed = placedBox(st);
-    const offsets = multiplierOffsets(placed, st.config.domainMult, st.config.domainInc, st.config.ground);
-    const dom = domainBox(placed, offsets, st.config.ground);
+    const { dom } = placedAndDomain(st);
     domBox = new THREE.Box3Helper(threeBox3(dom), new THREE.Color(0x2a9df4));
     handles.scene.add(domBox);
   }
 
-  // The predicted near-building refinement (wake) box — the placed bbox padded
-  // by WAKE_MARGIN_FACTOR × the object dim per face, clamped to the domain (the
-  // pure `wakeBoxOf` seam; the SAME region the cell estimate's wake term +
-  // make_case.py's `wake_box` cover — it scales in lockstep with the object).
-  // Amber, nested inside the blue domain box; hidden unless the "Wake region"
-  // toggle is on (rebuilt on every config change so it tracks the object).
-  function rebuildWakeBox(): void {
-    if (!st) return;
-    if (wakeBox) {
-      handles.scene.remove(wakeBox);
-      disposeLine(wakeBox);
-      wakeBox = null;
+  // A regular grid drawn on the 6 faces of a box at `cell` spacing — the
+  // schematic "lattice" for the wake + background meshes. Grid-line count per
+  // axis is capped (~120 divisions) so a small cell over a big box doesn't emit
+  // hundreds of thousands of line segments.
+  function boxLatticeGeometry(box: THREE.Box3, cell: number): THREE.BufferGeometry {
+    type XYZ = { x: number; y: number; z: number };
+    const min: XYZ = { x: box.min.x, y: box.min.y, z: box.min.z };
+    const max: XYZ = { x: box.max.x, y: box.max.y, z: box.max.z };
+    const axes = ["x", "y", "z"] as const;
+    type Axis = (typeof axes)[number];
+    // The two in-plane axes for a given face axis — a fixed 2-tuple (no `.filter`
+    // + destructure, which TypeScript types as possibly-undefined and can't index).
+    const others: Record<Axis, [Axis, Axis]> = {
+      x: ["y", "z"],
+      y: ["x", "z"],
+      z: ["x", "y"],
+    };
+    const pts: number[] = [];
+    const seg = (a: XYZ, b: XYZ): void => {
+      pts.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    };
+    for (const faceAxis of axes) {
+      for (const hi of [false, true]) {
+        const c: XYZ = hi ? max : min;
+        const [u, v] = others[faceAxis];
+        const uSpan = max[u] - min[u];
+        const vSpan = max[v] - min[v];
+        const un = Math.max(1, Math.min(Math.round(uSpan / cell), 120));
+        const vn = Math.max(1, Math.min(Math.round(vSpan / cell), 120));
+        const at = (uVal: number, vVal: number): XYZ => {
+          const p: XYZ = { x: 0, y: 0, z: 0 };
+          p[faceAxis] = c[faceAxis];
+          p[u] = uVal;
+          p[v] = vVal;
+          return p;
+        };
+        // lines along u (constant v), then along v (constant u)
+        for (let j = 0; j <= vn; j++) {
+          const vVal = min[v] + (j * vSpan) / vn;
+          seg(at(min[u], vVal), at(max[u], vVal));
+        }
+        for (let i = 0; i <= un; i++) {
+          const uVal = min[u] + (i * uSpan) / un;
+          seg(at(uVal, min[v]), at(uVal, max[v]));
+        }
+      }
     }
-    const placed = placedBox(st);
-    const offsets = multiplierOffsets(placed, st.config.domainMult, st.config.domainInc, st.config.ground);
-    const dom = domainBox(placed, offsets, st.config.ground);
-    wakeBox = new THREE.Box3Helper(threeBox3(wakeBoxOf(placed, dom)), new THREE.Color(WAKE_COLOR));
-    wakeBox.visible = wakeBoxVisible;
-    handles.scene.add(wakeBox);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
+    return geom;
+  }
+
+  function makeLattice(foamBox: BBox, cell: number, color: number): THREE.LineSegments {
+    return new THREE.LineSegments(
+      boxLatticeGeometry(threeBox3(foamBox), cell),
+      new THREE.LineBasicMaterial({ color })
+    );
+  }
+
+  // The wake lattice — the predicted near-building refinement box (the placed
+  // bbox padded by WAKE_MARGIN_FACTOR × the object dim, clamped to the domain —
+  // the pure `wakeBoxOf` seam; the SAME region the cell estimate's wake term +
+  // make_case.py's `wake_box` cover, so it scales in lockstep with the object),
+  // drawn as a regular grid at the WAKE cell. Amber, nested inside the blue
+  // domain box; shown only in `wake` mode (rebuilt on every config change so it
+  // tracks the object).
+  function rebuildWakeLattice(): void {
+    if (!st) return;
+    if (wakeLattice) {
+      handles.scene.remove(wakeLattice);
+      disposeLine(wakeLattice);
+      wakeLattice = null;
+    }
+    const { placed, dom } = placedAndDomain(st);
+    wakeLattice = makeLattice(wakeBoxOf(placed, dom), meshCells(st.config.meshZones).wake, WAKE_COLOR);
+    wakeLattice.visible = meshDisplay === "wake";
+    handles.scene.add(wakeLattice);
+  }
+
+  // The background lattice — the domain box drawn as a regular grid at the BASE
+  // cell. A dimmed accent-blue, distinct from the solid domain-box wireframe.
+  function rebuildBackgroundLattice(): void {
+    if (!st) return;
+    if (backgroundLattice) {
+      handles.scene.remove(backgroundLattice);
+      disposeLine(backgroundLattice);
+      backgroundLattice = null;
+    }
+    const { dom } = placedAndDomain(st);
+    backgroundLattice = makeLattice(dom, meshCells(st.config.meshZones).base, BACKGROUND_LATTICE_COLOR);
+    backgroundLattice.visible = meshDisplay === "background";
+    handles.scene.add(backgroundLattice);
   }
 
   // The freestream wind arrow: an arrow whose tail sits a short gap upstream of
@@ -321,7 +407,8 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   function rebuildAll(): void {
     rebuildMesh();
     rebuildDomainBox();
-    rebuildWakeBox();
+    rebuildWakeLattice();
+    rebuildBackgroundLattice();
     rebuildWindArrow();
   }
 
@@ -347,10 +434,15 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       disposeLine(domBox);
       domBox = null;
     }
-    if (wakeBox) {
-      handles.scene.remove(wakeBox);
-      disposeLine(wakeBox);
-      wakeBox = null;
+    if (wakeLattice) {
+      handles.scene.remove(wakeLattice);
+      disposeLine(wakeLattice);
+      wakeLattice = null;
+    }
+    if (backgroundLattice) {
+      handles.scene.remove(backgroundLattice);
+      disposeLine(backgroundLattice);
+      backgroundLattice = null;
     }
     disposeSurface();
     if (windArrow) {
@@ -374,7 +466,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       edges,
       new THREE.LineBasicMaterial({ color: SURFACE_EDGE_COLOR })
     );
-    surfaceMesh.visible = meshPreviewVisible;
+    surfaceMesh.visible = meshDisplay === "surface";
     handles.scene.add(surfaceMesh);
   }
 
@@ -428,13 +520,14 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     setGrid: (visible) => {
       handles.grid.visible = visible; // sizeGround preserves this across recreations
     },
-    setMeshPreview: (visible) => {
-      meshPreviewVisible = visible;
-      if (surfaceMesh) surfaceMesh.visible = visible;
-    },
-    setWakeBox: (visible) => {
-      wakeBoxVisible = visible;
-      if (wakeBox) wakeBox.visible = visible;
+    setMeshDisplay: (mode) => {
+      meshDisplay = mode;
+      // exactly one mesh is shown at a time: the built surface, the wake lattice,
+      // or the background lattice (each rebuilt with its own `.visible` from
+      // `meshDisplay`, so a mode change only re-flips the ones that exist).
+      if (surfaceMesh) surfaceMesh.visible = mode === "surface";
+      if (wakeLattice) wakeLattice.visible = mode === "wake";
+      if (backgroundLattice) backgroundLattice.visible = mode === "background";
     },
     setSurfaceMesh,
   };

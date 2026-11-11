@@ -99,27 +99,14 @@ K_REF = 0.09375     # = 1.5 * (0.01 * 25)^2
 OMEGA_REF = 63.8    # cube case inlet omega at U_REF
 WAKE_MARGIN_FACTOR = 0.5  # fraction of the building dim per face (wake box = (1+2f)× the building) — scales with the object
 
-# Geometry mode: the three per-zone mesh controls (Phase 7 S6). Each zone is a
-# base size (m) + a Coarse/Medium/Fine refinement; a zone's cell = size / 2^level
-# (ZONE_REFINE_LEVEL: coarse 0 / medium 1 / fine 2). Background = the blockMesh
-# base cell (the coarsest — it defines the domain lattice); Wake / Surface refine
-# RELATIVE to it (snappy levels are relative to the base, so a zone coarser than
-# the background clamps to it — the client estimate mirrors this).
+# Geometry mode: the three per-zone mesh controls (Phase 7 S7 — Levels model).
+# ONE control per zone: the background is a base cell SIZE (m); the wake +
+# surface are REFINEMENT levels relative to it (ZONE_REFINE_LEVEL: coarse 0 /
+# medium 1 / fine 2). Background = the blockMesh base cell (the coarsest — it
+# defines the domain lattice); Wake / Surface refine RELATIVE to it (snappy
+# levels are relative to the base). A zone's cell = base / 2^level — the client
+# estimate mirrors this directly (no snap, no cascade).
 ZONE_REFINE_LEVEL = {"coarse": 0, "medium": 1, "fine": 2}
-
-
-def zone_cell(zone: dict) -> float:
-    """A zone's cell size (m) = its base size / 2^level(refine)."""
-    return zone["size"] / (2.0 ** ZONE_REFINE_LEVEL[zone["refine"]])
-
-
-def refine_level(base_cell: float, cell: float) -> int:
-    """The snappy refinement level RELATIVE to the base for a zone whose cell is
-    `cell`. A zone coarser than the base clamps to the base (snappy can't
-    un-refine below it); the client estimate uses the same round(log2) rule."""
-    if base_cell <= 0 or cell >= base_cell:
-        return 0
-    return max(0, int(round(math.log2(base_cell / cell))))
 
 
 # Filled by finalise (wall patch names are only known after snappyHexMesh).
@@ -364,14 +351,14 @@ def prepare(args: argparse.Namespace) -> Path:
             "z": (dom_b[0][2], dom_b[1][2]),
         }
         zones = json.loads(args.mesh_zones)
-        base = zone_cell(zones["background"])
-        build_level = refine_level(base, zone_cell(zones["surface"]))
-        wake_level = refine_level(base, zone_cell(zones["wake"]))
+        base = zones["baseCell"]
+        build_level = ZONE_REFINE_LEVEL[zones["surface"]]
+        wake_level = ZONE_REFINE_LEVEL[zones["wake"]]
         # the MESHED cells (base/2^level, whole snappy levels) — what snappy
-        # actually builds. A zone off a power-of-2 ratio of the base snaps to the
-        # nearest level, so these can differ from the requested zone cells; store
-        # THESE (not the request) so the S3 "actual" readout (postprocess_mesh.py)
-        # reports reality. The estimate (meshEstimate.ts) mirrors this exactly.
+        # actually builds. The level IS the truth (no snap — the Levels model
+        # stores it directly), so these are exact; the estimate (meshEstimate.ts)
+        # mirrors this. Store THESE so the S3 "actual" readout (postprocess_mesh.py)
+        # reports reality.
         wake_cell = base / (2.0 ** wake_level)
         surface_cell = base / (2.0 ** build_level)
         # Interactive solves stream residuals live and only need the FINAL field
@@ -641,8 +628,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="six domain clearances in m (geometry mode)")
     ap.add_argument("--mesh-zones",
                     help='geometry-mode per-zone mesh controls (JSON): '
-                         '{"background":{"size":m,"refine":"coarse|medium|fine"},'
-                         '"wake":{...},"surface":{...}}')
+                         '{"baseCell":m,"wake":"coarse|medium|fine",'
+                         '"surface":"coarse|medium|fine"}')
     args = ap.parse_args(argv)
 
     case = Path(args.case_dir).expanduser()

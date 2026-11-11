@@ -1,17 +1,18 @@
 // Tests for the pre-solve mesh estimate (src/data/meshEstimate.ts) —
 // SOLVING-REQUIREMENTS §8 (error handling). The recipe mirrors scripts/
-// make_case.py's per-zone model (Phase 7 S6): three independent zone controls
-// (Background / Wake / Surface), each a base size (m) + a Coarse/Medium/Fine
-// refine. A zone's cell = size / 2^level(refine) (coarse 0 / medium 1 / fine 2);
-// Background = the blockMesh base cell, Wake / Surface refine relative to it.
+// make_case.py's Levels model (Phase 7 S7): three independent zone controls,
+// ONE control per zone — the Background is a base cell SIZE (m), and the
+// Wake / Surface are REFINEMENT levels relative to it (coarse/medium/fine =
+// 1×/2×/4×, ZONE_REFINE_LEVEL). A zone's cell = baseCell / 2^level — direct,
+// no snap, no cascade.
 //
 // Calibration inputs are two REAL solved cases (container data/cases/,
 // 2026-11-06):
 //   good: demo-1 @ Scale 0.001 — placed 42×21×22 m, domain 294×147×88 m,
-//         medium → 608,048 cells (case_info.json + checkMesh). `MEDIUM_ZONES`
-//         reproduces that pre-S6 recipe (base 2.1 / wake L1 / surface L3), so
-//         the "upper bound of the real solve" assertion stays grounded in a real
-//         number even after the per-zone rework.
+//         medium → 608,048 cells (case_info.json + checkMesh). The real solve
+//         used the pre-S6 recipe (base 2.1 / wake L1 / surface L3); the Levels
+//         model caps a zone at fine = L2, so `MEDIUM_ZONES` (surface "fine")
+//         lands ~6% under — the assertion pins the ORDER, not the exact cell.
 //   FPE:  the same object left at Scale 1.0 (a 42 km tower) → meshed and then
 //         DIVERGED — the cap must NOT catch it (the scale-sanity warning does).
 
@@ -20,10 +21,9 @@ import {
   estimateMeshCells,
   MAX_MESH_CELLS,
   meshCellBreakdown,
-  refineLevel,
+  meshCells,
   scaleSanityWarning,
   triangleSurfaceArea,
-  zoneCell,
   WAKE_MARGIN_FACTOR,
 } from "../src/data/meshEstimate";
 import {
@@ -33,21 +33,21 @@ import {
   type MeshZones,
 } from "../src/data/bakeConfig";
 
-/** The S6 default for a 42 m object (size = 42/20 = 2.1 m; Background coarse,
- *  Wake + Surface medium) — what defaultBakeConfig seeds. */
+/** The default for a 42 m object (base = 42/20 = 2.1 m; Wake + Surface one step
+ *  finer = medium, 2×) — what defaultBakeConfig seeds. */
 const DEFAULT_ZONES: MeshZones = {
-  background: { size: 2.1, refine: "coarse" },
-  wake: { size: 2.1, refine: "medium" },
-  surface: { size: 2.1, refine: "medium" },
+  baseCell: 2.1,
+  wake: "medium",
+  surface: "medium",
 };
 
-/** Reproduces the pre-S6 `medium` recipe the calibrated demo-1 solve used
- *  (base 2.1 / wake L1 / surface L3): the Surface zone {1.05, fine} lands on
- *  build level round(log2(2.1 / 0.2625)) = 3. */
+/** The Levels model's closest to the pre-S6 `medium` recipe the calibrated
+ *  demo-1 solve used (base 2.1 / wake L1 / surface L3): surface "fine" = L2
+ *  (the model's ceiling) — the old surface L3 is not expressible now. */
 const MEDIUM_ZONES: MeshZones = {
-  background: { size: 2.1, refine: "coarse" },
-  wake: { size: 2.1, refine: "medium" },
-  surface: { size: 1.05, refine: "fine" },
+  baseCell: 2.1,
+  wake: "medium",
+  surface: "fine",
 };
 
 const GOOD = {
@@ -56,39 +56,26 @@ const GOOD = {
   surfaceArea: 2800, // the demo-1 tower's scaled PLY area (order of magnitude)
 };
 
-describe("zoneCell", () => {
-  it("is size / 2^level(refine): coarse as-is, medium 2×, fine 4×", () => {
-    expect(zoneCell({ size: 2.1, refine: "coarse" })).toBeCloseTo(2.1, 6);
-    expect(zoneCell({ size: 2.1, refine: "medium" })).toBeCloseTo(1.05, 6);
-    expect(zoneCell({ size: 2.1, refine: "fine" })).toBeCloseTo(0.525, 6);
-  });
-});
-
-describe("refineLevel (mirrors make_case.py refine_level)", () => {
-  it("is round(log2(base/cell)) for whole + off-ratio ratios", () => {
-    expect(refineLevel(2.0, 1.0)).toBe(1); // 2×
-    expect(refineLevel(2.0, 0.5)).toBe(2); // 4×
-    expect(refineLevel(2.0, 0.25)).toBe(3); // 8×
-    expect(refineLevel(2.0, 1.25)).toBe(1); // log2(1.6)=0.68 → round 1
-    expect(refineLevel(2.0, 0.7)).toBe(2); // log2(2.857)=1.52 → round 2
-  });
-
-  it("clamps a zone at or coarser than the base to level 0 (snappy can't un-refine)", () => {
-    expect(refineLevel(2.0, 2.0)).toBe(0); // equal → 0
-    expect(refineLevel(2.0, 4.0)).toBe(0); // coarser → 0
-    expect(refineLevel(2.0, 1.5)).toBe(0); // log2(1.333)=0.415 → round 0
-  });
-
-  it("is 0 for a non-positive base (a degenerate object)", () => {
-    expect(refineLevel(0, 1.0)).toBe(0);
+describe("meshCells", () => {
+  it("is base / 2^level per zone: coarse 1×, medium 2×, fine 4×", () => {
+    expect(meshCells({ baseCell: 2.1, wake: "coarse", surface: "coarse" })).toEqual({
+      base: 2.1,
+      wake: 2.1,
+      surface: 2.1,
+    });
+    expect(meshCells({ baseCell: 2.1, wake: "medium", surface: "fine" })).toEqual({
+      base: 2.1,
+      wake: 1.05,
+      surface: 0.525,
+    });
   });
 });
 
 describe("meshCellBreakdown", () => {
   it("pins the per-zone recipe (mirrors make_case.py exactly)", () => {
     const bk = meshCellBreakdown({ ...GOOD, zones: DEFAULT_ZONES });
-    // each zone's cell IS its control's size / 2^level — independent.
-    expect(bk.baseCell).toBeCloseTo(2.1, 6); // 2.1 / 2^0 (background coarse)
+    // each zone's cell IS its level — direct, independent, no snap.
+    expect(bk.baseCell).toBeCloseTo(2.1, 6); // baseCell (the background base)
     expect(bk.wakeCell).toBeCloseTo(1.05, 6); // 2.1 / 2^1 (wake medium)
     expect(bk.surfaceCell).toBeCloseTo(1.05, 6); // 2.1 / 2^1 (surface medium)
     // background = Π round(dom/base) = 140 × 70 × 42 (the blockMesh lattice).
@@ -98,73 +85,43 @@ describe("meshCellBreakdown", () => {
     // shell = 2·area/surfaceCell² (surface level 1 → no lower ladder).
     expect(bk.shell).toBeCloseTo((2 * 2800) / 1.05 ** 2, 0);
     expect(bk.total).toBe(Math.round(bk.background + bk.wake + bk.shell));
-    // aligned defaults (all ratios 2^k) → nothing snapped.
-    expect(bk.clamped).toEqual({ wake: false, surface: false });
   });
 
-  it("snaps an off-ratio zone to a whole base level (mirrors the solver, not the request)", () => {
-    // background 2.0 (base); wake requested at 1.5 → log2(2.0/1.5)=0.415 → level 0,
-    // so the MESHED wake cell is the base (2.0), not the requested 1.5. The count
-    // must use 2.0³ (what snappy builds), and the flag must note the snap — this
-    // is the honest-claims case the old estimate (raw cell) got wrong.
-    const bk = meshCellBreakdown({
-      ...GOOD,
-      zones: {
-        background: { size: 2.0, refine: "coarse" },
-        wake: { size: 1.5, refine: "coarse" },
-        surface: { size: 1.5, refine: "coarse" },
-      },
-    });
-    expect(bk.baseCell).toBeCloseTo(2.0, 6);
-    expect(bk.wakeCell).toBeCloseTo(2.0, 6); // snapped to the base, not 1.5
-    expect(bk.surfaceCell).toBeCloseTo(2.0, 6);
-    expect(bk.clamped).toEqual({ wake: true, surface: true });
-    // wake counted at the MESHED cell (2.0³), so it equals the aligned-2.0 count,
-    // NOT the requested 1.5³ (which would over-count the wake ~2.4×).
-    const aligned = meshCellBreakdown({
-      ...GOOD,
-      zones: {
-        background: { size: 2.0, refine: "coarse" },
-        wake: { size: 2.0, refine: "coarse" },
-        surface: { size: 2.0, refine: "coarse" },
-      },
-    });
-    expect(bk.wake).toBeCloseTo(aligned.wake, 6);
-    // and it's strictly BELOW the (over-counting) raw-1.5 cell the old code used.
-    const raw15 = (84 * 42 * 44) / 1.5 ** 3;
-    expect(bk.wake).toBeLessThan(raw15);
+  it("applies each zone's level directly (no snap — coarse/medium/fine are the truth)", () => {
+    // Surface coarse (L0) = base 2.1; medium (L1) = 1.05; fine (L2) = 0.525. The
+    // cells are the explicit level, never rounded to a whole level — a level IS
+    // whole by construction, so there is no off-ratio case to snap.
+    const coarse = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: "coarse" } });
+    const medium = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: "medium" } });
+    const fine = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: "fine" } });
+    expect(coarse.surfaceCell).toBeCloseTo(2.1, 6);
+    expect(medium.surfaceCell).toBeCloseTo(1.05, 6);
+    expect(fine.surfaceCell).toBeCloseTo(0.525, 6);
+    // the wake is independent of the surface level.
+    expect(coarse.wakeCell).toBeCloseTo(1.05, 6);
+    expect(fine.wakeCell).toBeCloseTo(1.05, 6);
   });
 
-  it("snaps a wake coarser than the background up to the base (the spec's un-refine case)", () => {
-    // background coarse at 1.0 (base 1.0); wake requested 2.0 (coarser) → level 0,
-    // so the meshed wake is 1.0 (it can't be coarser than the base).
-    const bk = meshCellBreakdown({
-      ...GOOD,
-      zones: {
-        background: { size: 1.0, refine: "coarse" },
-        wake: { size: 2.0, refine: "coarse" },
-        surface: { size: 1.0, refine: "coarse" },
-      },
-    });
-    expect(bk.wakeCell).toBeCloseTo(1.0, 6);
-    expect(bk.clamped).toEqual({ wake: true, surface: false });
-  });
-
-  it("reads the Background zone's refine into the base cell (finer base → smaller baseCell)", () => {
-    const coarse = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, background: { size: 2.1, refine: "coarse" } } });
-    const fine = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, background: { size: 2.1, refine: "fine" } } });
+  it("a smaller base cell → a finer lattice (more background cells)", () => {
+    const coarse = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, baseCell: 2.1 } });
+    const fine = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, baseCell: 1.05 } });
     expect(coarse.baseCell).toBeCloseTo(2.1, 6);
-    expect(fine.baseCell).toBeCloseTo(0.525, 6);
-    // a finer background lattice → far more background cells.
+    expect(fine.baseCell).toBeCloseTo(1.05, 6);
     expect(fine.background).toBeGreaterThan(coarse.background);
+    // the wake + surface refine RELATIVE to the base, so they halve too.
+    expect(fine.wakeCell).toBeCloseTo(0.525, 6);
+    expect(fine.surfaceCell).toBeCloseTo(0.525, 6);
   });
 });
 
 describe("estimateMeshCells", () => {
-  it("upper-bounds the real medium solve (608,048 actual) by a small margin", () => {
+  it("lands in the same order as the real medium solve (608,048 actual)", () => {
+    // The real solve used surface L3 (the pre-S6 medium); the Levels model's
+    // surface "fine" = L2 is slightly coarser, so the estimate is ~6% under the
+    // real cell count — same order, never off by a factor.
     const est = estimateMeshCells({ ...GOOD, zones: MEDIUM_ZONES });
-    expect(est).toBeGreaterThan(608_048); // an upper bound, never below
-    expect(est).toBeLessThan(900_000); // …and not wildly over
+    expect(est).toBeGreaterThan(500_000);
+    expect(est).toBeLessThan(700_000);
     expect(est).toBeLessThan(MAX_MESH_CELLS); // a sane solve stays under the cap
   });
 
@@ -178,11 +135,7 @@ describe("estimateMeshCells", () => {
       dims: [42_000, 21_000, 22_000],
       domain: [294_000, 147_000, 88_000],
       surfaceArea: 2_800_000_000, // area × 1000²
-      zones: {
-        background: { size: 2100, refine: "coarse" },
-        wake: { size: 2100, refine: "medium" },
-        surface: { size: 2100, refine: "medium" },
-      },
+      zones: { baseCell: 2100, wake: "medium", surface: "medium" },
     });
     expect(est).toBeGreaterThan(400_000); // same order as the good case
     expect(est).toBeLessThan(MAX_MESH_CELLS); // so the cap passes it, as reality did
@@ -190,7 +143,7 @@ describe("estimateMeshCells", () => {
 
   it("coarse < medium < fine for the same shape (varying the Surface zone)", () => {
     const withSurface = (refine: "coarse" | "medium" | "fine") =>
-      estimateMeshCells({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: { size: 2.1, refine } } });
+      estimateMeshCells({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: refine } });
     const coarse = withSurface("coarse");
     const medium = withSurface("medium");
     const fine = withSurface("fine");
@@ -203,7 +156,7 @@ describe("estimateMeshCells", () => {
       dims: [50, 40, 30],
       domain: [2000, 1500, 900],
       surfaceArea: 12_000,
-      zones: { ...DEFAULT_ZONES, surface: { size: 2.1, refine: "fine" } },
+      zones: { ...DEFAULT_ZONES, surface: "fine" },
     });
     expect(est).toBeGreaterThan(MAX_MESH_CELLS);
   });

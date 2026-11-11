@@ -1231,6 +1231,16 @@
         opacity: 0.7;
         font-variant-numeric: tabular-nums;
       }
+      /* Mesh section (SETUP): the Wake/Surface computed-cell readout (`→ X m`)
+         beside each refinement seg-group — the cell that level actually builds
+         (base / 2^level). Inline + muted + tabular. */
+      .wb-zonecell {
+        font-size: 0.78rem;
+        opacity: 0.7;
+        font-variant-numeric: tabular-nums;
+        margin-left: 0.5rem;
+        white-space: nowrap;
+      }
       /* Build Mesh (SETUP): the build-status line — "not built" / "building…" /
          "N cells · max skewness … · method". Slightly stronger than the
          predicted readouts above (it is the ACTUAL result, not the estimate). */

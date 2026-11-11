@@ -4,18 +4,17 @@
 // final count varies with the surface); the cap (MAX_MESH_CELLS = 2.5M) is a
 // client-side early warning; the server's MAX_CELLS abort stays the backstop.
 //
-// Per-zone model (Phase 7 S6) — three independent controls (Background / Wake
-// / Surface), each a base size (m) + a Coarse/Medium/Fine refinement. A zone's
-// cell = size / 2^level(refine) (ZONE_REFINE_LEVEL: coarse 0 / medium 1 /
-// fine 2). Background = the blockMesh base cell (the coarsest — it defines the
-// domain lattice); Wake and Surface refine RELATIVE to it (snappy can't
-// un-refine below the base, so a zone coarser than the background clamps to it
-// — the estimate uses each zone's own cell, and the SETUP readout notes a
-// clamp). The cells are INDEPENDENT controls (Phase 7 S6):
+// Levels model (Phase 7 S7) — three independent controls (Background / Wake /
+// Surface), ONE control per zone: the background is a base cell SIZE (m); the
+// wake + surface are REFINEMENT levels relative to it (coarse/medium/fine =
+// 1×/2×/4×, ZONE_REFINE_LEVEL). Background = the blockMesh base cell (the
+// coarsest — it defines the domain lattice); Wake and Surface refine RELATIVE
+// to it (snappy can't un-refine below the base). No snap, no cascade — a zone's
+// cell is directly `base / 2^level`.
 //
-//   base      = zoneCell(zones.background)  (make_case.py background cell)
-//   wake      = zoneCell(zones.wake)        (refinementRegions.wake)
-//   surface   = zoneCell(zones.surface)     (refinementSurfaces.bldg)
+//   base      = zones.baseCell                     (make_case.py base cell)
+//   wake      = base / 2^ZONE_REFINE_LEVEL[zones.wake]
+//   surface   = base / 2^ZONE_REFINE_LEVEL[zones.surface]
 //
 // Cell COUNT per zone (what the readout shows; ~N = their sum):
 //   background = Π round(domain-axis / base)
@@ -35,7 +34,6 @@
 import {
   MM_SNIFF_THRESHOLD_M,
   ZONE_REFINE_LEVEL,
-  type MeshZone,
   type MeshZones,
 } from "./bakeConfig";
 
@@ -52,25 +50,18 @@ export const WAKE_MARGIN_FACTOR = 0.5;
  *  (SOLVING-REQ §8.) */
 export const MAX_MESH_CELLS = 2_500_000;
 
-/** A zone's REQUESTED cell size (m) = its base size / 2^level(refine) — the same
- *  recipe make_case.py applies (coarse = size as-is; medium = 2× finer; fine =
- *  4×). Wake / Surface refine relative to the background, so the MESHED cell is
- *  then snapped to a whole base level (see {@link refineLevel}). */
-export function zoneCell(zone: MeshZone): number {
-  return zone.size / 2 ** ZONE_REFINE_LEVEL[zone.refine];
-}
-
-/** The snappy refinement level a refining zone gets RELATIVE to the background
- *  base (mirrors make_case.py `refine_level` exactly): whole levels only, clamped
- *  to ≥ 0 — a zone at or coarser than the base can't un-refine, so it stays at
- *  the base. The estimate MUST derive its wake/surface cells from this
- *  (base/2^level), NOT from a zone's exact requested cell, or it drifts from
- *  what snappy actually builds the moment a zone size lands off a power-of-2
- *  ratio of the background (the honest-claims invariant). The one rounding edge
- *  (base/cell = 2^k·√2) is unreachable through the slider's discrete steps. */
-export function refineLevel(base: number, cell: number): number {
-  if (base <= 0 || cell >= base) return 0;
-  return Math.max(0, Math.round(Math.log2(base / cell)));
+/** The three MESHED cells (m) from a Levels config — background = `baseCell`
+ *  (the blockMesh base); wake/surface = `baseCell / 2^ZONE_REFINE_LEVEL[zone]`
+ *  (the whole snappy level). This is the SAME direct recipe make_case.py uses
+ *  (no snap — the level IS the truth), and the SETUP per-zone readout + the
+ *  preview lattices both consume it. */
+export function meshCells(zones: MeshZones): { base: number; wake: number; surface: number } {
+  const base = zones.baseCell;
+  return {
+    base,
+    wake: base / 2 ** ZONE_REFINE_LEVEL[zones.wake],
+    surface: base / 2 ** ZONE_REFINE_LEVEL[zones.surface],
+  };
 }
 
 export interface MeshEstimateInput {
@@ -80,17 +71,17 @@ export interface MeshEstimateInput {
   domain: [number, number, number];
   /** the object's SCALED surface area (m²) — the faces snappy refines. */
   surfaceArea: number;
-  /** the three per-zone controls (Phase 7 S6). */
+  /** the three per-zone controls (Phase 7 S7 — Levels model). */
   zones: MeshZones;
 }
 
 export interface MeshCellBreakdown {
-  /** background hex cell size (m) = zoneCell(zones.background) — the blockMesh base */
+  /** background hex cell size (m) = zones.baseCell — the blockMesh base */
   baseCell: number;
-  /** wake-box MESHED cell size (m) = baseCell / 2^refineLevel(base, wake) — the
-   *  cell snappy actually builds (a zone off a power-of-2 ratio snaps to a level) */
+  /** wake-box cell size (m) = baseCell / 2^ZONE_REFINE_LEVEL[wake] — the cell
+   *  snappy actually builds (the level is explicit, no snap) */
   wakeCell: number;
-  /** surface MESHED cell size (m) = baseCell / 2^refineLevel(base, surface) */
+  /** surface cell size (m) = baseCell / 2^ZONE_REFINE_LEVEL[surface] */
   surfaceCell: number;
   /** background cells (blockMesh lattice: Π round(dom-axis / base)) */
   background: number;
@@ -100,37 +91,22 @@ export interface MeshCellBreakdown {
   shell: number;
   /** total estimate */
   total: number;
-  /** whether a refining zone was snapped off its requested cell to a whole base
-   *  level (meshed cell ≠ requested) — the SETUP readout notes these. */
-  clamped: { wake: boolean; surface: boolean };
 }
 
 /** Break the estimate into its zones. The background IS the blockMesh base;
- *  wake + surface refine relative to it, so their MESHED cells are snapped to a
- *  whole base level (refineLevel) — the same rule make_case.py uses — and the
- *  per-zone COUNTS are computed from those meshed cells (the honest-claims
- *  invariant: the readout predicts what snappy actually builds). */
+ *  wake + surface refine relative to it at whole levels (the explicit
+ *  ZONE_REFINE_LEVEL — no snap), and the per-zone COUNTS are computed from those
+ *  meshed cells (the honest-claims invariant: the readout predicts what snappy
+ *  actually builds). */
 export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
   const [Lx, Ly, Lz] = i.dims;
   const maxDim = Math.max(Lx, Ly, Lz);
-  const base = zoneCell(i.zones.background);
-  // requested cells (each control's size/2^level), then the MESHED cells snappy
-  // actually produces (base/2^level, whole levels — a coarser/off-ratio zone snaps).
-  const reqWake = zoneCell(i.zones.wake);
-  const reqSurface = zoneCell(i.zones.surface);
-  const wakeLevel = refineLevel(base, reqWake);
-  const surfaceLevel = refineLevel(base, reqSurface);
-  const wakeCell = base / 2 ** wakeLevel;
-  const surfaceCell = base / 2 ** surfaceLevel;
-  const EPS = 1e-9 * base;
-  const clamped = {
-    // the meshed cell differs from the requested one (a zone coarser than the
-    // base snaps UP to the base; an off-ratio zone snaps to the nearest level).
-    wake: Math.abs(reqWake - wakeCell) > EPS,
-    surface: Math.abs(reqSurface - surfaceCell) > EPS,
-  };
+  // the three MESHED cells come from the one `meshCells` seam (the SAME recipe
+  // the preview lattices + the per-zone readout use — no inlined base/2^level here).
+  const { base, wake: wakeCell, surface: surfaceCell } = meshCells(i.zones);
+  const surfaceLevel = ZONE_REFINE_LEVEL[i.zones.surface]; // the shell ladder iterates it
   if (!(maxDim > 0) || !(base > 0)) {
-    return { baseCell: base, wakeCell, surfaceCell, background: 0, wake: 0, shell: 0, total: 0, clamped };
+    return { baseCell: base, wakeCell, surfaceCell, background: 0, wake: 0, shell: 0, total: 0 };
   }
 
   // (1) background — the blockMesh base lattice.
@@ -156,7 +132,7 @@ export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
   }
   shell += (2 * i.surfaceArea) / Math.pow(surfaceCell, 2);
 
-  return { baseCell: base, wakeCell, surfaceCell, background, wake, shell, total: Math.round(background + wake + shell), clamped };
+  return { baseCell: base, wakeCell, surfaceCell, background, wake, shell, total: Math.round(background + wake + shell) };
 }
 
 /** Total estimated cell count (the SETUP readout + the pre-solve cap block). */

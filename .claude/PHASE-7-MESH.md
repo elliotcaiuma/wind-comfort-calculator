@@ -117,5 +117,59 @@ button + preview-until-built), `preview.ts` (the wake-region box).
   to a base level" note when a zone is off a power-of-2 ratio).
 - (S4 solve-reuse + S5 method-stub remain pending.)
 
+## S7 (2026-11-11) — Levels sizing model + Mesh-display selector
+
+**User request:** the S6 per-zone sizing felt *inconsistent* (each zone had a
+redundant size-slider + refine-seg, one degree of freedom behind two knobs) and
+*coarse/medium/fine made little visible difference* (levels span only 1×/2×/4×,
+and a size change that didn't cross a power-of-2 boundary was snapped away —
+"snapped to a base level", so it produced no mesh change). Plus: the preview
+should let the user **choose which mesh to display — surface / wake / background**
+— instead of two booleans ("Mesh preview" = built wireframe, "Wake region" =
+amber box). User chose a **Levels model** (sizing) + **wireframe lattices**
+(preview) via AskUserQuestion.
+
+### Part A — Levels model (one control per zone)
+
+`MeshZones` becomes `{ baseCell: number; wake: MeshRefinement; surface: MeshRefinement }`
+— **Background** = the single base cell SIZE (m, the `blockMesh` base lattice);
+**Wake / Surface** = a single refinement LEVEL relative to it (coarse/medium/fine
+= 1×/2×/4×, `ZONE_REFINE_LEVEL`), with the computed cell shown as an inline
+readout (`→ X m`). A zone's cell = `baseCell / 2^level` — **direct**, no snap, no
+background-refine cascade. Deletes `MeshZone`, `zone_cell`, `refine_level`, and
+the "snapped to a base level" note entirely. Migration (both `coalesceBakeConfig`
++ `parseEmbeddedBakeConfig`): old nested `{background/wake/surface:{size,refine}}`
+→ `{ baseCell: background.size, wake: wake.refine, surface: surface.refine }`;
+legacy `elementSize`+`meshRefinement` → `{ baseCell: elementSize, wake: "medium",
+surface: meshRefinement }` — so the committed 30 MB `demo-workbench.wcc` still
+loads. A new pure seam `meshCells(zones) → { base; wake; surface }` (in
+`meshEstimate.ts`) feeds both the cell breakdown and the preview lattices, so the
+readout, the estimate, and the drawn lattice can't drift.
+
+### Part B — Mesh-display selector
+
+The two panel toggles become ONE `makeSegGroup` **"Mesh display"** (None / Surface
+/ Wake / Background, default Surface), created panel-level (survives object
+switches), appended into the Mesh section. `preview.setMeshDisplay(mode)` governs
+all three mesh objects' visibility: **Surface** = the BUILT wall wireframe
+(server-extracted, `setSurfaceMesh`); **Wake** = the wake box as a regular grid at
+the wake cell (amber `0xe8b45a`); **Background** = the domain box as a regular grid
+at the base cell (dimmed accent-blue `0x3a78b0`, distinct from the solid `0x2a9df4`
+domain box). The two lattices are client-side `THREE.LineSegments` over
+`boxLatticeGeometry` (a 6-face grid, ~120-div/axis cap) and rebuild on every config
+change so they track the object. The amber `rebuildWakeBox` + `setMeshPreview`/
+`setWakeBox` are deleted.
+
+### Black-bottom fix (bundled — separate user request)
+
+Ground-off (free-air) objects float and expose their underside, which rendered
+**black**: `objMaterial` was single-sided (bottom faces culled/dark) and the
+hemisphere ground term (`0x1a2027`, near-black) was the underside's only light.
+Fixed: `objMaterial.side = THREE.DoubleSide` + hemisphere ground brightened to
+`0x46525c` in `scene.ts` (shared with the Viewer).
+
+See the detailed per-stage file list + verification in
+`C:\Users\elliotcai\.claude\plans\before-moving-on-i-stateless-nygaard.md`.
+
 See the detailed per-stage file list + verification in
 `C:\Users\elliotcai\.claude\plans\before-moving-on-i-stateless-nygaard.md`.

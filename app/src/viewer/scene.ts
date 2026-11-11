@@ -88,7 +88,11 @@ export function createScene(container: HTMLElement): SceneHandles {
     handles.grid = grid;
   };
 
-  scene.add(new THREE.HemisphereLight(0xbfd4e6, 0x1a2027, 0.9));
+  // Ground colour brightened from the near-black 0x1a2027 so an object's
+  // underside (visible when it floats free-air / ground-off) reads as a shaded
+  // grey rather than pitch black — the directional "sun" above never reaches the
+  // bottom, so the hemisphere ground term is its only underside light.
+  scene.add(new THREE.HemisphereLight(0xbfd4e6, 0x46525c, 0.9));
   const sun = new THREE.DirectionalLight(0xffffff, 1.1);
   sun.position.set(120, 220, 80);
   scene.add(sun);

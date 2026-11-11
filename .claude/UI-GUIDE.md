@@ -356,15 +356,25 @@ label-shrunk **View** action (`.wb-jobview`, opened via
   CURRENT setup · `Fix in SETUP`), a flex row of label-shrunk `.reset-view`
   buttons — the same shrunk skin as `.wb-jobview` (one grouped CSS rule).
 - **`.wb-meshplan`** — the SETUP Mesh section's predicted per-zone cell sizes
-  (`base X m · wake Y m · surface Z m` — muted small tabular-nums, the line
+  (`background X m · wake Y m · surface Z m` — muted small tabular-nums, the line
   ABOVE the `~N cells` total) — from the SAME `meshEstimate.meshCellBreakdown`
-  as the total (Phase 6 B1a, so the two can't drift). It sits under the
-  **Mesh preview** toggle — a self-labelled `.tgl` (§3b), **on by default,
-  session-only** (not in the `BakeConfig` / `.wcc`) — that shows/hides the
-  amber (`warning`) near-building refinement box in the SETUP 3D preview: the
-  predicted region `make_case.py` refills at base/2 (`wakeBoxOf` — placed bbox
-  ± `WAKE_MARGIN_FACTOR` × the object dim, clamped to the domain), nested inside the blue (`accent`)
-  domain box.
+  as the total (Phase 6 B1a, so the two can't drift).
+- **Mesh display selector** (Phase 7 S7b) — a `makeSegGroup` one-of-N (§3a):
+  **None / Surface / Wake / Background** (default Surface), created panel-level
+  (survives object switches) and appended into the Mesh section; **session-only
+  display state** (not in the `BakeConfig` / `.wcc`). Each pick routes
+  `preview.setMeshDisplay(mode)`: **Surface** = the BUILT refined wall wireframe
+  (`#e6edf3`, `setSurfaceMesh` — shown only once a mesh is built); **Wake** = the
+  wake box as a regular lattice grid at the wake cell (warning amber `#e8b45a`,
+  `wakeBoxOf` — placed bbox ± `WAKE_MARGIN_FACTOR` × the object dim, clamped to
+  the domain); **Background** = the domain box as a regular lattice grid at the
+  base cell (dimmed accent-blue `#3a78b0`, distinct from the solid `#2a9df4`
+  domain box). Replaces the two former toggles ("Mesh preview" wireframe +
+  amber "Wake region" box).
+- **`.wb-zonecell`** — the Wake/Surface refinement seg's inline computed-cell
+  readout (`→ X m`, muted small tabular-nums, `margin-left: 0.5rem`) — the cell
+  that level actually builds (`baseCell / 2^level` via `meshCells`), re-synced
+  when the base cell or either level changes.
 - **`.wb-estcells`** — the SETUP Mesh section's live cell-count estimate
   (`~N cells`, tabular-nums, the number the pre-solve cap block tests);
   **danger** red + `— over the 2,500,000-cell solver cap` when the job would
