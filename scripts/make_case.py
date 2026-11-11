@@ -97,7 +97,7 @@ PURGE_WRITE = 5
 U_REF = 25.0        # RTWT cube case reference speed (I = 1% turbulence)
 K_REF = 0.09375     # = 1.5 * (0.01 * 25)^2
 OMEGA_REF = 63.8    # cube case inlet omega at U_REF
-WAKE_MARGIN = 15.0  # m, perpendicular wake-box extension beyond the building
+WAKE_MARGIN_FACTOR = 0.5  # fraction of the building dim per face (wake box = (1+2f)× the building) — scales with the object
 
 # Geometry mode: the three per-zone mesh controls (Phase 7 S6). Each zone is a
 # base size (m) + a Coarse/Medium/Fine refinement; a zone's cell = size / 2^level
@@ -203,8 +203,10 @@ def wake_box(
     z_base: float = 0.0,
 ) -> tuple[tuple, tuple]:
     """Direction-INDEPENDENT refinement box: the building bbox extended by
-    WAKE_MARGIN on every face, clamped to the domain. Returns
-    ((minx,miny,minz), (maxx,maxy,maxz)).
+    WAKE_MARGIN_FACTOR × the building's dimension on every face (so the box is
+    (1 + 2f)× the building — it scales with the object, so a small and a large
+    object get a proportionally-sized near-wake region), clamped to the domain.
+    Returns ((minx,miny,minz), (maxx,maxy,maxz)).
 
     `d` (the flow direction) is deliberately UNUSED. P2.0 makes the mesh
     direction-independent so ONE snappy run serves every azimuth (reused across
@@ -216,15 +218,16 @@ def wake_box(
     the building's base height (0 on the ground; the float clearance when
     floating).
     """
+    mx, my, mz = WAKE_MARGIN_FACTOR * Lx, WAKE_MARGIN_FACTOR * Ly, WAKE_MARGIN_FACTOR * Lz
     lo = (
-        max(dom["x"][0], -Lx / 2.0 - WAKE_MARGIN),
-        max(dom["y"][0], -Ly / 2.0 - WAKE_MARGIN),
-        max(dom["z"][0], z_base - WAKE_MARGIN),
+        max(dom["x"][0], -Lx / 2.0 - mx),
+        max(dom["y"][0], -Ly / 2.0 - my),
+        max(dom["z"][0], z_base - mz),
     )
     hi = (
-        min(dom["x"][1], Lx / 2.0 + WAKE_MARGIN),
-        min(dom["y"][1], Ly / 2.0 + WAKE_MARGIN),
-        min(dom["z"][1], z_base + Lz + WAKE_MARGIN),
+        min(dom["x"][1], Lx / 2.0 + mx),
+        min(dom["y"][1], Ly / 2.0 + my),
+        min(dom["z"][1], z_base + Lz + mz),
     )
     return lo, hi
 

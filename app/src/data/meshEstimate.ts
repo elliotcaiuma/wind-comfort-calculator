@@ -24,7 +24,8 @@
 //                down to surface, + a 2-cell-thick shell at the surface cell
 //
 // The WAKE BOX geometry mirrors make_case.py `wake_box`: the placed building
-// bbox padded WAKE_MARGIN=15 m on every axis, clamped to the domain. The
+// bbox padded by WAKE_MARGIN_FACTOR × the building dim on every axis (so the
+// box is (1 + 2·f)× the building), clamped to the domain. The
 // surface AREA is the scaled object mesh area (workbench passes
 // triangleSurfaceArea × scale² — snappy refines off faces, not the bbox
 // surface, and a tall tower's ~1100 m² faces are what the count should track).
@@ -38,9 +39,13 @@ import {
   type MeshZones,
 } from "./bakeConfig";
 
-/** Near-building padding (m) on every axis — the wake box (mirrors
- *  make_case.py WAKE_MARGIN). */
-export const WAKE_MARGIN = 15;
+/** Near-building wake-region factor: the wake box is padded by this FRACTION of
+ *  the object's dimension on every axis, so the box is (1 + 2·f)× the object,
+ *  clamped to the domain. A fixed 15 m (the old `WAKE_MARGIN`) did not scale
+ *  with the object — it dwarfed a small object and vanished for a big one — so
+ *  the wake region now tracks the object's size. Mirrors make_case.py
+ *  WAKE_MARGIN_FACTOR. */
+export const WAKE_MARGIN_FACTOR = 0.5;
 
 /** The browser-side solver cap (client-side warning). The server enforces
  *  MAX_CELLS = 5,000,000 as the hard backstop — this lower bound warns early.
@@ -132,11 +137,12 @@ export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
   let background = 1;
   for (const L of i.domain) background *= Math.max(1, Math.round(L / base));
 
-  // (2) wake-box cells — the near-building region (placed bbox ± WAKE_MARGIN,
-  //     clamped to the domain) at the MESHED wake cell.
+  // (2) wake-box cells — the near-building region (placed bbox padded by
+  //     WAKE_MARGIN_FACTOR × the object dim per axis, clamped to the domain) at
+  //     the MESHED wake cell.
   const wl = [0, 0, 0];
   for (let ax = 0; ax < 3; ax++) {
-    wl[ax]! = Math.min(i.domain[ax]!, i.dims[ax]! + 2 * WAKE_MARGIN);
+    wl[ax]! = Math.min(i.domain[ax]!, i.dims[ax]! * (1 + 2 * WAKE_MARGIN_FACTOR));
   }
   const wake = (wl[0]! * wl[1]! * wl[2]!) / Math.pow(wakeCell, 3);
 

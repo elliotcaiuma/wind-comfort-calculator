@@ -363,7 +363,7 @@ label-shrunk **View** action (`.wb-jobview`, opened via
   session-only** (not in the `BakeConfig` / `.wcc`) — that shows/hides the
   amber (`warning`) near-building refinement box in the SETUP 3D preview: the
   predicted region `make_case.py` refills at base/2 (`wakeBoxOf` — placed bbox
-  ± `WAKE_MARGIN`, clamped to the domain), nested inside the blue (`accent`)
+  ± `WAKE_MARGIN_FACTOR` × the object dim, clamped to the domain), nested inside the blue (`accent`)
   domain box.
 - **`.wb-estcells`** — the SETUP Mesh section's live cell-count estimate
   (`~N cells`, tabular-nums, the number the pre-solve cap block tests);

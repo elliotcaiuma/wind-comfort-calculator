@@ -119,7 +119,7 @@ tick-ready (add ✅ at the right when it lands + live-verifies).
 - **B1. Mesh preview.** Two layers (the *explicit user ask* "show how the object is meshed"):
   - **B1a — predicted refinement preview (SETUP, done 2026-11-08).** Client-side, no solve:
     the SETUP 3D preview draws the 3-zone structure `make_case.py` will generate — an amber
-    **wake box** (placed bbox ± `WAKE_MARGIN`, clamped to the domain) nested inside the blue
+    **wake box** (placed bbox ± `WAKE_MARGIN_FACTOR` × the object dim, clamped to the domain) nested inside the blue
     domain box around the object — + a per-zone **cell-size readout** (base / wake / surface,
     m) beside the existing `~N cells` estimate. A "Mesh preview" toggle (session, on by
     default) shows/hides the box; it's the pre-solve analogue of the estimate. Seam:

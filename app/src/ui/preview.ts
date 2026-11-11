@@ -78,9 +78,10 @@ export interface PreviewHandle {
   setMeshPreview: (visible: boolean) => void;
   /** Show / hide the predicted near-building refinement (wake) box — the workbench's
    *  "Wake region" toggle, session display state (off by default, not part of the
-   *  `BakeConfig`). The box is the placed bbox ± WAKE_MARGIN clamped to the domain
-   *  (the same `wakeBoxOf` seam the cell estimate's wake term uses), rebuilt on
-   *  every config change; toggling only flips its visibility. */
+   *  `BakeConfig`). The box is the placed bbox ± WAKE_MARGIN_FACTOR × the object
+   *  dim clamped to the domain (the same `wakeBoxOf` seam the cell estimate's wake
+   *  term uses — so it scales in lockstep with the object), rebuilt on every config
+   *  change; toggling only flips its visibility. */
   setWakeBox: (visible: boolean) => void;
   /** Set (or clear) the refined-surface wireframe from a built surface PLY.
    *  `null` removes it. The PLY is the placed FOAM surface (already scaled /
@@ -266,8 +267,9 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   }
 
   // The predicted near-building refinement (wake) box — the placed bbox padded
-  // WAKE_MARGIN per face, clamped to the domain (the pure `wakeBoxOf` seam; the
-  // SAME region the cell estimate's wake term + make_case.py's `wake_box` cover).
+  // by WAKE_MARGIN_FACTOR × the object dim per face, clamped to the domain (the
+  // pure `wakeBoxOf` seam; the SAME region the cell estimate's wake term +
+  // make_case.py's `wake_box` cover — it scales in lockstep with the object).
   // Amber, nested inside the blue domain box; hidden unless the "Wake region"
   // toggle is on (rebuilt on every config change so it tracks the object).
   function rebuildWakeBox(): void {

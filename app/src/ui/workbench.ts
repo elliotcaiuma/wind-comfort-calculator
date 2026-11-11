@@ -674,8 +674,8 @@ export function makeWorkbench(
   });
 
   // The "Wake region" toggle (Phase 7 S6b) — show/hide the predicted
-  // near-building refinement box (the amber wake box: placed bbox ± WAKE_MARGIN,
-  // clamped to the domain) in the SETUP 3D preview. Session display state like
+  // near-building refinement box (the amber wake box: placed bbox ± WAKE_MARGIN_FACTOR
+  // × the object dim, clamped to the domain) in the SETUP 3D preview. Session display state like
   // Mesh preview, OFF by default (it's a highlight, not the object). Created
   // once here so it survives an object switch; appended into the Mesh section's
   // body in buildPerObjectSection (under Boundary layer, above Mesh preview).

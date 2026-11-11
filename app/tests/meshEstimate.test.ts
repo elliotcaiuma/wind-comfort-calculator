@@ -24,7 +24,7 @@ import {
   scaleSanityWarning,
   triangleSurfaceArea,
   zoneCell,
-  WAKE_MARGIN,
+  WAKE_MARGIN_FACTOR,
 } from "../src/data/meshEstimate";
 import {
   DEFAULT_ELEMENT_SIZE_DIVISOR,
@@ -93,8 +93,8 @@ describe("meshCellBreakdown", () => {
     expect(bk.surfaceCell).toBeCloseTo(1.05, 6); // 2.1 / 2^1 (surface medium)
     // background = Π round(dom/base) = 140 × 70 × 42 (the blockMesh lattice).
     expect(bk.background).toBe(411_600);
-    // wake box = min(domain, dims+30) = [72, 51, 52]; vol / wakeCell³.
-    expect(bk.wake).toBeCloseTo((72 * 51 * 52) / 1.05 ** 3, 0);
+    // wake box = min(domain, dims×(1+2f)) = [84, 42, 44]; vol / wakeCell³.
+    expect(bk.wake).toBeCloseTo((84 * 42 * 44) / 1.05 ** 3, 0);
     // shell = 2·area/surfaceCell² (surface level 1 → no lower ladder).
     expect(bk.shell).toBeCloseTo((2 * 2800) / 1.05 ** 2, 0);
     expect(bk.total).toBe(Math.round(bk.background + bk.wake + bk.shell));
@@ -131,7 +131,7 @@ describe("meshCellBreakdown", () => {
     });
     expect(bk.wake).toBeCloseTo(aligned.wake, 6);
     // and it's strictly BELOW the (over-counting) raw-1.5 cell the old code used.
-    const raw15 = (72 * 51 * 52) / 1.5 ** 3;
+    const raw15 = (84 * 42 * 44) / 1.5 ** 3;
     expect(bk.wake).toBeLessThan(raw15);
   });
 
@@ -170,9 +170,10 @@ describe("estimateMeshCells", () => {
 
   it("a 1000×-scaled twin stays the same order (the cap does NOT catch a scale error)", () => {
     // The real FPE case (demo-1 left at Scale 1.0): background cells are
-    // scale-invariant (same domain/base ratio) and WAKE_MARGIN is an absolute
-    // 15 m, so the scaled mesh is the same ORDER — 523,124 actual vs 608,048
-    // for the good case. The per-zone sizes scale with the object (42000/20).
+    // scale-invariant (same domain/base ratio) and the wake region scales with
+    // the object (WAKE_MARGIN_FACTOR × dim, at the scaled wake cell), so the
+    // scaled mesh is the same ORDER — 523,124 actual vs 608,048 for the good
+    // case. The per-zone sizes scale with the object (42000/20).
     const est = estimateMeshCells({
       dims: [42_000, 21_000, 22_000],
       domain: [294_000, 147_000, 88_000],
@@ -207,9 +208,10 @@ describe("estimateMeshCells", () => {
     expect(est).toBeGreaterThan(MAX_MESH_CELLS);
   });
 
-  it("clamps the wake box to the domain when the clearances are < WAKE_MARGIN", () => {
-    // 1 m clearances: the wake box would be dims+30, but the domain is only
-    // dims+2 — the wake count must use the clamped (smaller) box.
+  it("clamps the wake box to the domain when the domain is smaller than the wake region", () => {
+    // a 1 m clearance: the proportional wake box is dims×(1+2f) = [84,42,44],
+    // but the domain is only dims+2 = [44,23,24] — the wake count must use the
+    // clamped (smaller) box.
     const clamped = meshCellBreakdown({ dims: [42, 21, 22], domain: [44, 23, 24], surfaceArea: 2800, zones: DEFAULT_ZONES });
     const unclamped = meshCellBreakdown({ dims: [42, 21, 22], domain: [72, 51, 52], surfaceArea: 2800, zones: DEFAULT_ZONES });
     expect(clamped.wake).toBeLessThan(unclamped.wake);
@@ -265,7 +267,7 @@ describe("constants mirror the pipeline", () => {
     expect(DEFAULT_ELEMENT_SIZE_DIVISOR).toBe(20));
   it("defaultElementSizeForMaxDim seeds maxDim/20 in metres (2.1 m for a 42 m tower)", () =>
     expect(defaultElementSizeForMaxDim(42)).toBeCloseTo(2.1, 6));
-  it("WAKE_MARGIN = 15 m (make_case.py)", () => expect(WAKE_MARGIN).toBe(15));
+  it("WAKE_MARGIN_FACTOR = 0.5 (make_case.py)", () => expect(WAKE_MARGIN_FACTOR).toBe(0.5));
   it("MAX_MESH_CELLS = 2,500,000 (run_case.sh MAX_CELLS)", () =>
     expect(MAX_MESH_CELLS).toBe(2_500_000));
 });
