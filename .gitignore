@@ -20,6 +20,9 @@ build-verify.log
 # Agent tooling artifacts (browse reports, etc.)
 .gstack/
 
+# Agent working docs + local settings (kept on disk, untracked)
+.claude/
+
 # Python
 __pycache__/
 *.pyc
