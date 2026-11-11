@@ -114,22 +114,36 @@ describe("meshConfigEqual", () => {
     ).toBe(false);
   });
 
-  it("catches a base-cell / level / boundary-layer change", () => {
+  it("catches a base-cell / surface-% / boundary-layer change", () => {
     expect(
       meshConfigEqual(
         meshConfigOf(base),
         meshConfigOf({ ...base, meshZones: { ...base.meshZones, baseCell: 4 } })
       )
     ).toBe(false);
+    // surface to "fine" (25% = level 2) differs from the default medium (50% =
+    // level 1) → a different mesh.
     expect(
       meshConfigEqual(
         meshConfigOf(base),
-        meshConfigOf({ ...base, meshZones: { ...base.meshZones, surface: "fine" } })
+        meshConfigOf({ ...base, meshZones: { ...base.meshZones, surface: 25 } })
       )
     ).toBe(false);
     expect(
       meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, boundaryLayer: false }))
     ).toBe(false);
+  });
+
+  it("reuses a mesh across a free-% re-dial that snaps to the same level (no spurious re-mesh)", () => {
+    // 48% and 52% both snap to level 1 (50%) → the same buildable mesh, so the
+    // stored builtFor must read as REUSED, not superseded. The client half of the
+    // server meshKeyOf mirror (server/test/mesh.test.js) — both sides snap.
+    const a = { ...base, meshZones: { ...base.meshZones, wake: 48 } };
+    const b = { ...base, meshZones: { ...base.meshZones, wake: 52 } };
+    expect(meshConfigEqual(meshConfigOf(a), meshConfigOf(b))).toBe(true);
+    // ...but a % that crosses into a different level (25% = level 2) supersedes.
+    const c = { ...base, meshZones: { ...base.meshZones, wake: 25 } };
+    expect(meshConfigEqual(meshConfigOf(a), meshConfigOf(c))).toBe(false);
   });
 
   it("treats a pre-S6/S7 stored subset (no/old meshZones) as superseded, not a crash", () => {

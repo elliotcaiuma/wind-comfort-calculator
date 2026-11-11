@@ -9,6 +9,42 @@ import path from "node:path";
 
 import { stageFiles } from "./result.js";
 
+// The buildable refinement levels snappyHexMesh can produce: level N = the zone
+// cell is baseCell / 2^N (0→100%, 1→50%, 2→25%, 3→12.5%, 4→6.25%). Mirrors the
+// client's MAX_REFINE_LEVEL + ZONE_REFINE_LEVEL (app/src/data/bakeConfig.ts).
+const MAX_REFINE_LEVEL = 4;
+const REFINE_LEVEL = { coarse: 0, medium: 1, fine: 2 };
+
+// Snap a per-zone refine value to its buildable LEVEL — the EXACT rule the
+// client's `pctToLevel(zoneValueToPct(x))` (meshConfig.ts `zonesEqual`) and
+// make_case.py's `_refine_level` use, so the mesh KEY, the client's builtFor
+// equality, and the solver all agree on which mesh a config builds. Accepts a
+// free % (any value), a legacy whole level 0–4, or a legacy "coarse/medium/
+// fine" name; a negative/missing/odd value falls to the medium default.
+function refineLevelOf(x) {
+  if (typeof x === "number" && Number.isFinite(x)) {
+    if (Number.isInteger(x) && x >= 0 && x <= MAX_REFINE_LEVEL) return x; // legacy whole level
+    if (x > 0) return Math.max(0, Math.min(MAX_REFINE_LEVEL, Math.round(Math.log2(100 / x))));
+    return REFINE_LEVEL.medium; // negative → the medium default
+  }
+  if (x === "coarse" || x === "medium" || x === "fine") return REFINE_LEVEL[x];
+  return REFINE_LEVEL.medium; // missing / odd → the medium default
+}
+
+// The meshZones in the form the mesh KEY hashes: the raw base cell (m) + each
+// zone's SNAPPED buildable level — NOT the raw free %. Two %s that round to the
+// same level (48% vs 52% → level 1) build a byte-identical mesh, so they must
+// share a key; hashing the raw % would re-mesh a re-dial that didn't cross a
+// level. Mirrors the client's `zonesEqual` comparison (the same snap). The
+// client always POSTs the flat `{ baseCell, wake, surface }` shape.
+function canonicalMeshZones(zones) {
+  return {
+    baseCell: zones.baseCell,
+    wake: refineLevelOf(zones.wake),
+    surface: refineLevelOf(zones.surface),
+  };
+}
+
 /** The config fields that change the snapped mesh. Everything else (windSpeed,
  *  windAzimuth/Elevation, the three sweeps, turbulenceModel, fluid, iterations)
  *  leaves constant/polyMesh byte-identical, so it stays OUT of the key. The
@@ -22,7 +58,7 @@ export function meshConfigSubset(config) {
     floatHeight: config.floatHeight,
     domainMult: config.domainMult,
     domainInc: config.domainInc,
-    meshZones: config.meshZones,
+    meshZones: canonicalMeshZones(config.meshZones),
     boundaryLayer: config.boundaryLayer,
   };
 }

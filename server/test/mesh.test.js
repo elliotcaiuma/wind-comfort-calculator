@@ -22,11 +22,9 @@ const CONFIG = {
   floatHeight: 0,
   domainMult: { px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 },
   domainInc: { px: 0, nx: 0, py: 0, ny: 0, pz: 0, nz: 0 },
-  meshZones: {
-    background: { size: 2, refine: "coarse" },
-    wake: { size: 2, refine: "medium" },
-    surface: { size: 2, refine: "medium" },
-  },
+  // the flat free-% shape the client POSTs (S7b): base cell (m) + wake/surface
+  // as a free % of it (50% = the "medium" buildable step, level 1).
+  meshZones: { baseCell: 2, wake: 50, surface: 50 },
   boundaryLayer: true,
   windSpeed: 10,
   windAzimuth: 90,
@@ -59,23 +57,28 @@ test("meshKeyOf changes when any mesh-relevant field changes", () => {
   const base = meshKeyOf(CONFIG, PLY);
   assert.notEqual(base, meshKeyOf({ ...CONFIG, scale: 2 }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, flip: { x: 0, y: 0, z: 0 } }, PLY));
-  assert.notEqual(
-    base,
-    meshKeyOf(
-      { ...CONFIG, meshZones: { ...CONFIG.meshZones, background: { size: 3, refine: "coarse" } } },
-      PLY,
-    ),
-  );
-  assert.notEqual(
-    base,
-    meshKeyOf(
-      { ...CONFIG, meshZones: { ...CONFIG.meshZones, surface: { size: 2, refine: "fine" } } },
-      PLY,
-    ),
-  );
+  // a base-cell change, or a zone whose % snaps to a DIFFERENT buildable level,
+  // each build a different mesh → a different key.
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, meshZones: { ...CONFIG.meshZones, baseCell: 3 } }, PLY));
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, meshZones: { ...CONFIG.meshZones, surface: 25 } }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, boundaryLayer: false }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, domainMult: { px: 4, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 } }, PLY));
   assert.notEqual(base, meshKeyOf(CONFIG, Buffer.from("different ply")));
+});
+
+test("meshKeyOf ignores a free-% re-dial that snaps to the SAME level (mirrors client zonesEqual)", () => {
+  // 48% and 52% both round to level 1 (50%) → a byte-identical mesh → the SAME
+  // key, so re-dialing within one level never re-meshes. The key hashes the
+  // SNAPPED level, not the raw % — the server mirror of the client's zonesEqual.
+  assert.equal(
+    meshKeyOf({ ...CONFIG, meshZones: { ...CONFIG.meshZones, wake: 48 } }, PLY),
+    meshKeyOf({ ...CONFIG, meshZones: { ...CONFIG.meshZones, wake: 52 } }, PLY),
+  );
+  // ...but a % that crosses into a different level (25% → level 2) is a new mesh.
+  assert.notEqual(
+    meshKeyOf({ ...CONFIG, meshZones: { ...CONFIG.meshZones, wake: 48 } }, PLY),
+    meshKeyOf({ ...CONFIG, meshZones: { ...CONFIG.meshZones, wake: 25 } }, PLY),
+  );
 });
 
 test("meshConfigSubset carries only the mesh-relevant fields", () => {

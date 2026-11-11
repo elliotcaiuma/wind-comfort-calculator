@@ -11,8 +11,10 @@
 
 import {
   multiplierOffsets,
+  pctToLevel,
   placeFlipped,
   scaleBox,
+  zoneValueToPct,
   type BakeConfig,
   type DomainMultipliers,
   type Flip,
@@ -69,16 +71,20 @@ function copyZones(z: MeshZones): MeshZones {
 }
 
 function zonesEqual(a: MeshZones | undefined, b: MeshZones | undefined): boolean {
-  // A pre-S7 stored builtFor has the old subset shape (the S6 nested
-  // {background/wake/surface:{size,refine}}, or the legacy elementSize +
-  // meshRefinement) — its mesh was built under the old recipe, so it can't match
-  // the Levels model. Return false (superseded), not a crash: a S3/S6-era
-  // IndexedDB record would otherwise throw on the first SETUP visit.
+  // Compare the SNAPPED buildable levels, not the raw %: two configs whose free
+  // %s round to the same level (48% vs 52% → level 1) build the SAME mesh, so
+  // they must read as REUSED. zoneValueToPct first normalises a pre-free-% stored
+  // builtFor (a whole level 0–4, or a legacy "coarse"/"medium"/"fine" name) to
+  // its buildable %, then pctToLevel snaps to the level — so a legacy record
+  // whose level matches the current one reuses, not supersedes. A record missing
+  // meshZones entirely (pre-S6) returns false (superseded), not a crash: a
+  // S3-era IndexedDB record would otherwise throw on the first SETUP visit.
   if (!a || !b) return false;
+  const lvl = (x: number) => pctToLevel(zoneValueToPct(x));
   return (
     a.baseCell === b.baseCell &&
-    a.wake === b.wake &&
-    a.surface === b.surface
+    lvl(a.wake) === lvl(b.wake) &&
+    lvl(a.surface) === lvl(b.surface)
   );
 }
 

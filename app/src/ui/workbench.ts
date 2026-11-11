@@ -64,9 +64,13 @@ import {
   type QuantitySweep,
   type TurbulenceModel,
   FLUID_PRESETS,
+  ZONE_REFINE_LEVEL,
+  MAX_REFINE_LEVEL,
   fluidLabel,
   fluidPresetOf,
   fmtExp,
+  levelToPct,
+  pctToLevel,
   kinematicViscosity,
   coalesceBakeConfig,
   defaultBakeConfig,
@@ -84,7 +88,6 @@ import {
 import { thetaDeg } from "../data/cases";
 import {
   meshCellBreakdown,
-  meshCells,
   type MeshEstimateInput,
   MAX_MESH_CELLS,
   scaleSanityWarning,
@@ -164,6 +167,9 @@ import { renderConvergence } from "./solveProgress";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
 import { meshBuildConfig, meshConfigEqual, meshConfigOf } from "../data/meshConfig";
 import { meshStore, type MeshRecord } from "../data/meshStore";
+import { type BBox } from "../viewer/geometry";
+import { renderObjectThumb } from "../viewer/thumb";
+import { makePreview, type MeshLayer, type PreviewConditions } from "./preview";
 
 /** The object's OWN base wind, shaped for the preview's conditions input —
  *  the per-object Solving values (global to the object across workbenches).
@@ -190,9 +196,21 @@ function meshSurfaceArea(bm: BuildingMesh): number {
   const idxArr = geo.index ? (geo.index.array as ArrayLike<number>) : null;
   return posArr ? triangleSurfaceArea(posArr, idxArr) : 0;
 }
-import { type BBox } from "../viewer/geometry";
-import { renderObjectThumb } from "../viewer/thumb";
-import { makePreview, type MeshDisplayMode, type PreviewConditions } from "./preview";
+
+/** The "snapped to X%" note for a free-% config — one clause per zone whose
+ *  chosen % is NOT itself a buildable step (100/50/25/12.5/6.25%), so the user
+ *  sees the gap between the % they dialed and the level snappy will actually
+ *  build (honest-claims: the readout shows the ACTUAL cell and flags when it
+ *  differs from the ask). Empty string when both zones sit exactly on a
+ *  buildable step (the common case — no misleading note). */
+function refineSnapNote(zones: MeshZones): string {
+  const note: string[] = [];
+  for (const [name, pct] of [["wake", zones.wake], ["surface", zones.surface]] as const) {
+    const built = levelToPct(pctToLevel(pct));
+    if (built !== pct) note.push(`${name} ${pct}%→${built}%`);
+  }
+  return note.length ? ` — ${note.join(" · ")}` : "";
+}
 
 /** In-memory cache of embedded field bytes, keyed by the 16-hex result key.
  *  The key IS the field's content identity (it hashes the full solve config),
@@ -658,35 +676,44 @@ export function makeWorkbench(
     preview.setGrid(gridOn);
   });
 
-  // The "Mesh display" selector (Phase 7 S7b) — which mesh the 3D preview draws:
-  // None / Surface / Wake / Background. Surface = the BUILT refined wall mesh
-  // (server-extracted, shown only when it exists); Wake = the refined wake-box
-  // lattice; Background = the base lattice (both client-side). ONE seg-group (the
-  // repo's one-of-N primitive), so exactly one mesh is shown at a time. Session
-  // display state like Grid: created once here (so it survives an object switch,
-  // which rebuilds the per-object sections) but APPENDED into the Mesh section's
-  // body in buildPerObjectSection.
-  // default Surface — matches the prior "Mesh preview" default-on; the workbench
-  // owns the default and pushes it down on init (declared before the seg callback
-  // closes over it, so it isn't read-before-declaration).
-  let meshDisplay: MeshDisplayMode = "surface";
-  const { row: meshDisplayRow, slot: meshDisplaySlot } = makeLabelledRow("Mesh display");
-  const { seg: meshDisplaySeg, btns: meshDisplayBtns } = makeSegGroup<MeshDisplayMode>(
-    [
-      ["none", "None"],
-      ["surface", "Surface"],
-      ["wake", "Wake"],
-      ["background", "Background"],
-    ],
-    (v) => {
-      meshDisplay = v;
-      meshDisplayBtns.forEach((b, k) => b.classList.toggle("active", k === v));
-      preview.setMeshDisplay(v);
-    }
-  );
-  meshDisplaySlot.appendChild(meshDisplaySeg);
-  meshDisplayBtns.forEach((b, v) => b.classList.toggle("active", v === meshDisplay));
-  preview.setMeshDisplay(meshDisplay);
+  // The three MESH DISPLAY toggles (Phase 7 S7b) — independent on/off switches,
+  // one per wireframe layer, in the Sync-tab self-labelled style (makeTglRow,
+  // UI-GUIDE §3b). Surface = the BUILT refined wall mesh (shown only when one
+  // exists); Wake = the refined wake-box lattice; Background = the base lattice
+  // (both client-side). The layers no longer compete — each keeps its own flag
+  // (the old one-of-N "Mesh display" seg is gone). Session display state like
+  // Grid: created once here (so they survive an object switch, which rebuilds
+  // the per-object sections) but APPENDED into the Mesh section's body in
+  // buildPerObjectSection. All start OFF (the preview is clean until a layer is
+  // opted in) and are DISABLED until a built mesh exists for the selected object
+  // matching its current setup (B4) — `setMeshDisplayGating` flips that, called
+  // from renderMeshStatus on every status refresh.
+  type MeshDisplayEntry = { layer: MeshLayer; tgl: HTMLButtonElement; on: boolean };
+  const meshDisplayEntries: MeshDisplayEntry[] = [];
+  const meshDisplayRows: HTMLElement[] = [];
+  const MESH_DISPLAY_LABELS: Record<MeshLayer, string> = {
+    surface: "Surface",
+    wake: "Wake",
+    background: "Background",
+  };
+  for (const layer of ["surface", "wake", "background"] as MeshLayer[]) {
+    const { row, tgl } = makeTglRow(MESH_DISPLAY_LABELS[layer]);
+    tgl.disabled = true; // gated until a built + matching mesh exists (B4)
+    const entry: MeshDisplayEntry = { layer, tgl, on: false };
+    tgl.addEventListener("click", () => {
+      if (tgl.disabled) return;
+      entry.on = !entry.on;
+      tgl.classList.toggle("active", entry.on);
+      preview.setMeshLayer(layer, entry.on);
+    });
+    meshDisplayEntries.push(entry);
+    meshDisplayRows.push(row);
+  }
+  // Flip all three display toggles enabled/disabled at once (B4): `ok` = a built
+  // mesh exists for the selected object and still matches its current setup.
+  function setMeshDisplayGating(ok: boolean): void {
+    for (const e of meshDisplayEntries) e.tgl.disabled = !ok;
+  }
 
   // The object switcher is a `<select>` dropdown (the viewer's case/velocity
   // picker, same shared skin) — the one-of-N choice that picks which object the
@@ -909,17 +936,19 @@ export function makeWorkbench(
    *  build AND refreshPreview — whichever runs last writes the same value). */
   async function renderMeshStatus(id: string, cfg: BakeConfig): Promise<void> {
     if (!meshStatusEl) return;
+    let ok = false;
     if (meshBuilding === id) {
       meshStatusEl.textContent = "building…";
     } else {
       const built = await meshStore.get(id);
-      const ok = !!(built && meshConfigEqual(meshConfigOf(cfg), built.builtFor));
+      ok = !!(built && meshConfigEqual(meshConfigOf(cfg), built.builtFor));
       meshStatusEl.textContent = ok ? fmtBuiltMesh(built!.mesh) : "not built";
     }
-    // The Mesh-display selector owns whether the BUILT surface wireframe is
-    // shown (Surface mode shows it when `setSurfaceMesh` has set one); this
-    // status line is independent of it — a not-built mesh simply means Surface
-    // mode draws nothing (the "not built" text here says why).
+    // Gate the three mesh-display toggles (B4): enabled only when a built mesh
+    // exists for this object and still matches the current setup. While building
+    // (ok stays false) they stay disabled; the status line is independent of
+    // which layers the toggles show.
+    setMeshDisplayGating(ok);
   }
 
   /** Show the indeterminate bar + disable the button while any build is in
@@ -1574,41 +1603,115 @@ export function makeWorkbench(
     const bgSizeRow = sliderRow("cell size", 0.05, 50, 1, " m", 2, { log: true });
     wireCfgSlider(bgSizeRow, () => cfg.meshZones.baseCell, (v) => {
       cfg.meshZones.baseCell = v;
-      syncMeshEstimate(); // re-derives the per-zone cells too (syncZoneCells)
+      syncMeshEstimate(); // re-derives the per-zone cells + total off the new base
     }, false);
     meshGroup.body.appendChild(bgSizeRow.row);
 
-    // Wake / Surface — a refinement level + a computed-cell readout (the cell
-    // they will actually build = baseCell / 2^level). The readouts re-sync when
-    // the base or either level changes.
-    const wakeCellReadout = document.createElement("span");
-    wakeCellReadout.className = "wb-zonecell";
-    const surfaceCellReadout = document.createElement("span");
-    surfaceCellReadout.className = "wb-zonecell";
+    // The per-zone refine slider (S7b) — a FREE % of the Background cell. The
+    // user dials ANY value: the slider's RAW position IS the % (6.25–100, step
+    // 0.25 — the range spans the buildable steps exactly, 6.25% = level
+    // MAX_REFINE_LEVEL the finest snappy can build, 100% = the background cell).
+    // The number box is free too (any %, clamped 6.25–100, no snap — so typing
+    // "30" means 30%). The ESTIMATE + SOLVER snap the chosen % to the nearest
+    // buildable level via pctToLevel; the "snapped to X%" note in
+    // A FREE % slider (6.25–100) — the same `sliderRow` scaffold as every other
+    // row, with a verbatim-% box (the `format` opt: no fixed decimals, clamp-only
+    // — the box shows the % the user dials, not a fixed-decimal or snapped value;
+    // the snapped buildable step is the readout's job). The bespoke part is its
+    // wiring at the call site (LIVE on `input`, not `wireCfgSlider`'s flow).
+    function pctSliderRow(initialPct: number): SliderRow {
+      const r = sliderRow("cell %", levelToPct(MAX_REFINE_LEVEL), 100, 0.25, "%", 0, {
+        format: (pct) => String(pct), // e.g. "30" / "12.5"
+      });
+      // `sliderRow` doesn't seed the value — the range input reports its min
+      // until touched, so set it and sync the box to the seeded %.
+      r.slider.value = String(initialPct);
+      r.box.set(initialPct);
+      return r;
+    }
+
+    // Wake / Surface — a FREE % of the background base cell (the cell they
+    // build = baseCell / 2^pctToLevel(pct) — the % snapped to the nearest
+    // buildable level), two controls: the Coarse/Medium/Fine PRESETS (the
+    // buildable steps 100/50/25%, preset-synced) + the FREE % slider (6.25–100,
+    // finer than "Fine"). The computed cell + any "snapped to X%" note are shown
+    // in the `meshPlanReadout` below — no redundant inline readout.
     const mkRefineZone = (
       headerText: string,
-      getLevel: () => MeshRefinement,
-      setLevel: (v: MeshRefinement) => void,
-      readout: HTMLSpanElement
+      getPct: () => number,
+      setPct: (v: number) => void,
+      isWake: boolean
     ): void => {
       const header = document.createElement("div");
       header.className = "wb-meshzone";
       header.textContent = headerText;
       meshGroup.body.appendChild(header);
-      const { row, slot } = makeLabelledRow("refine");
+
+      // The shell + per-zone cells + total are %-dependent — re-derive on every
+      // % change (seg preset OR slider). The MODEL stores the free %; the
+      // estimate/solver snap it (pctToLevel) — no snap here, so the readout can
+      // show the "snapped to X%" note off the stored %.
+      const applyPct = (pct: number): void => {
+        setPct(pct);
+        syncRefine(); // keep the preset highlight in step (seg or slider)
+        syncMeshEstimate();
+      };
+
+      // The refine row: the Coarse/Medium/Fine presets as a seg (the buildable
+      // steps 100/50/25%). `refine-seg` makes the three preset buttons share the
+      // slot's width equally (flex:1) so all three always fit — the old
+      // intrinsic-width seg clipped "Fine" once the row was narrow (the equal
+      // split keeps it robust at any panel width). A preset pick is a discrete
+      // click → commit immediately.
+      const { row: refineRow, slot: refineSlot } = makeLabelledRow("refine");
       const { seg, btns } = makeSegGroup<MeshRefinement>(refineOpts, (v) => {
-        setLevel(v);
-        btns.forEach((b, k) => b.classList.toggle("active", k === v));
+        applyPct(levelToPct(ZONE_REFINE_LEVEL[v])); // the preset's buildable step
         commit();
-        syncMeshEstimate(); // the shell term + the per-zone cells are level-dependent
       });
-      slot.appendChild(seg);
-      slot.appendChild(readout);
-      btns.forEach((b, v) => b.classList.toggle("active", v === getLevel()));
-      meshGroup.body.appendChild(row);
+      seg.classList.add("refine-seg");
+      refineSlot.appendChild(seg);
+      meshGroup.body.appendChild(refineRow);
+
+      // The FREE % slider row (6.25–100, as % of the Background cell). House
+      // pattern (wireCfgSlider): LIVE on `input` (the readouts track the drag
+      // without rebuilding), commit on `change` (release) — commit() →
+      // refresh() rebuilds this section, so committing mid-drag would drop the
+      // thumb.
+      const { row: pctRow, slider: pctSlider, box: pctBox } = pctSliderRow(getPct());
+      pctSlider.addEventListener("input", () => applyPct(Number(pctSlider.value)));
+      pctSlider.addEventListener("change", commit);
+      // A % TYPED into the box commits through the box's own `change` (the house
+      // wireCfgSlider pattern — the slider's `change` only fires on a thumb
+      // release, not a box edit). Without this a typed value updates the model
+      // (the box dispatches `input` → applyPct) but is never persisted.
+      pctBox.input.addEventListener("change", commit);
+      meshGroup.body.appendChild(pctRow);
+
+      // Preset-sync highlight: the seg marks the preset whose buildable step ==
+      // the level the current % snaps to (none when the % snaps past "fine",
+      // i.e. to level 3/4).
+      function syncRefine(): void {
+        const lvl = pctToLevel(getPct());
+        btns.forEach((b, k) => b.classList.toggle("active", ZONE_REFINE_LEVEL[k] === lvl));
+      }
+      syncRefine();
+
+      if (isWake) {
+        // The "Wake region" box toggle (B5) — show the predicted near-building
+        // refinement REGION as an amber Box3Helper (a PREDICTION, so it is NOT
+        // gated on a built mesh — unlike the three wireframe toggles). Lives in
+        // the per-object Wake zone, off by default.
+        const { row: wakeRegionRow, tgl: wakeRegionTgl } = makeTglRow("Wake region");
+        wakeRegionTgl.addEventListener("click", () => {
+          const on = !wakeRegionTgl.classList.contains("active");
+          wakeRegionTgl.classList.toggle("active", on);
+          preview.setWakeRegionBox(on);
+        });
+        meshGroup.body.appendChild(wakeRegionRow);
+      }
     };
-    mkRefineZone("Wake", () => cfg.meshZones.wake, (v) => { cfg.meshZones.wake = v; }, wakeCellReadout);
-    mkRefineZone("Surface", () => cfg.meshZones.surface, (v) => { cfg.meshZones.surface = v; }, surfaceCellReadout);
+    mkRefineZone("Wake", () => cfg.meshZones.wake, (v) => { cfg.meshZones.wake = v; }, true);
+    mkRefineZone("Surface", () => cfg.meshZones.surface, (v) => { cfg.meshZones.surface = v; }, false);
     const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
     blTgl.classList.toggle("active", cfg.boundaryLayer);
     blTgl.addEventListener("click", () => {
@@ -1618,8 +1721,8 @@ export function makeWorkbench(
     });
     // The predicted per-zone cell sizes (Phase 6 B1) — base / wake / surface
     // cell sizes (m) from the SAME breakdown as the total below, so they can't
-    // drift. Always shown (the Mesh-display selector, panel-level, chooses what
-    // the 3D preview draws — this readout is independent of it).
+    // drift. Always shown (the three mesh-display toggles, panel-level, choose
+    // which wireframe layers the 3D preview draws — this readout is independent).
     const meshPlanReadout = document.createElement("div");
     meshPlanReadout.className = "wb-meshplan";
     // The pre-solve mesh estimate (~N cells) + the per-zone cell sizes — mirrors
@@ -1628,14 +1731,6 @@ export function makeWorkbench(
     // over the cap it turns red here and runOne refuses the job before POSTing.
     const estReadout = document.createElement("div");
     estReadout.className = "wb-estcells";
-    // The two per-zone computed-cell readouts (Wake / Surface — `→ X m`) track
-    // the MESHED cells straight from `meshCells` (the explicit level, no snap),
-    // so they re-sync whenever the base cell or either level changes.
-    function syncZoneCells(): void {
-      const cells = meshCells(cfg.meshZones);
-      wakeCellReadout.textContent = `→ ${fmtM(cells.wake)} m`;
-      surfaceCellReadout.textContent = `→ ${fmtM(cells.surface)} m`;
-    }
     function syncMeshEstimate(): void {
       const placed = placeFlipped(
         scaleBox(bbox, cfg.scale),
@@ -1655,11 +1750,14 @@ export function makeWorkbench(
       estReadout.classList.toggle("over", b.total > MAX_MESH_CELLS);
       // background → wake → surface (the zone order — matches the three
       // controllers above and the built-mesh status readout). The wake/surface
-      // values are the MESHED cells (base / 2^level — the explicit level, no snap).
+      // values are the MESHED cells (base / 2^pctToLevel(pct) — the free %
+      // snapped to the nearest buildable level); a % off that grid appends a
+      // "snapped to X%" note (honest-claims: show the cell that will ACTUALLY
+      // be built, never a cell snappy can't build).
       meshPlanReadout.textContent =
-        `background ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m`;
+        `background ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m`
+        + refineSnapNote(cfg.meshZones);
       meshPlanReadout.title = "";
-      syncZoneCells(); // the Wake/Surface inline readouts track the same cells
     }
     // ---- Build Mesh (Phase 7 S3) ----
     // A first-class, user-controlled meshing step: a mesh-only server job
@@ -1688,8 +1786,11 @@ export function makeWorkbench(
     renderMeshProgress();
     void renderMeshStatus(id, cfg);
 
-    /** Run a mesh-only build: gate it (unsupported + cap) exactly like a solve,
-     *  POST {ply, config, mode:"mesh"}, then stream to a terminal state. */
+    /** Run a mesh-only build: gate it on the cell cap, POST {ply, config,
+     *  mode:"mesh"}, then stream to a terminal state. A free-air (ground-off)
+     *  object still builds its centred full-box mesh — the free-air/k-ε/
+     *  boundary-layer restrictions block a SOLVE, not a mesh build (the solve
+     *  gate below and the server's solve-mode check stay the backstops). */
     async function buildMeshNow(): Promise<void> {
       if (meshBuilding) return; // one build at a time (the button is disabled)
       meshBuilding = objectId;
@@ -1699,13 +1800,6 @@ export function makeWorkbench(
       // (meshBuildConfig mirrors bakeConfigForJob's re-derivation, so the mesh
       // domain can't drift from the solved one).
       const buildCfg = meshBuildConfig(cfg, bbox);
-      const reason = unsupportedSolveReason(buildCfg);
-      if (reason) {
-        meshBuilding = null;
-        renderMeshProgress();
-        if (meshStatusEl) meshStatusEl.textContent = classifySolveFailure("client", reason).summary;
-        return;
-      }
       const est = jobMeshEstimate(objectId, buildCfg, bbox, object.ply);
       if (est !== null && est > MAX_MESH_CELLS) {
         meshBuilding = null;
@@ -1802,7 +1896,7 @@ export function makeWorkbench(
     }
     meshGroup.body.append(
       blRow,
-      meshDisplayRow, // the one-of-N mesh selector (None/Surface/Wake/Background)
+      ...meshDisplayRows, // the three independent mesh-display toggles (Surface/Wake/Background)
       meshPlanReadout,
       estReadout,
       meshStatus,
@@ -3733,7 +3827,7 @@ export function makeWorkbench(
     step: number,
     unit: string,
     decimals: number,
-    opts: { log?: boolean; steps?: number } = {}
+    opts: { log?: boolean; steps?: number; format?: (v: number) => string } = {}
   ): SliderRow {
     const { row, slot } = makeLabelledRow(label);
     const slider = document.createElement("input");
@@ -3765,6 +3859,13 @@ export function makeWorkbench(
       slider.min = String(min);
       slider.max = String(max);
       slider.step = String(step);
+      if (opts.format) {
+        // A free-value slider (the Wake/Surface cell-%): the box shows the dialed
+        // value VERBATIM via `format` — no fixed decimals, clamped to [min, max]
+        // only (valueStep 0). The whole-level snap is the readout's job, never the
+        // box's — so a typed 30 stays 30 even though it builds at the nearest step.
+        boxOpts = { unit, valueMin: min, valueMax: max, valueStep: 0, format: opts.format };
+      }
     }
     slot.appendChild(slider);
     const box = makeNumberBox(slot, slider, boxOpts);

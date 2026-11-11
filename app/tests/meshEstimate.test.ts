@@ -1,10 +1,12 @@
 // Tests for the pre-solve mesh estimate (src/data/meshEstimate.ts) —
 // SOLVING-REQUIREMENTS §8 (error handling). The recipe mirrors scripts/
-// make_case.py's Levels model (Phase 7 S7): three independent zone controls,
+// make_case.py's free-% model (Phase 7 S7b): three independent zone controls,
 // ONE control per zone — the Background is a base cell SIZE (m), and the
-// Wake / Surface are REFINEMENT levels relative to it (coarse/medium/fine =
-// 1×/2×/4×, ZONE_REFINE_LEVEL). A zone's cell = baseCell / 2^level — direct,
-// no snap, no cascade.
+// Wake / Surface are a FREE % of that base (0–100; coarse/medium/fine are the
+// 100/50/25% preset steps). Because snappy refines by whole levels only, a free
+// % is snapped to the nearest buildable level (base / 2^pctToLevel(pct)); the
+// tests below dial BUILDABLE %s (100/50/25/12.5/6.25) so each pins to its exact
+// level (no off-ratio snap to hide behind).
 //
 // Calibration inputs are two REAL solved cases (container data/cases/,
 // 2026-11-06):
@@ -33,21 +35,23 @@ import {
   type MeshZones,
 } from "../src/data/bakeConfig";
 
-/** The default for a 42 m object (base = 42/20 = 2.1 m; Wake + Surface one step
- *  finer = medium, 2×) — what defaultBakeConfig seeds. */
+/** The default for a 42 m object (base = 42/20 = 2.1 m; Wake + Surface at the
+ *  "medium" buildable step = 50% of the base, 2× finer) — what defaultBakeConfig
+ *  seeds. */
 const DEFAULT_ZONES: MeshZones = {
   baseCell: 2.1,
-  wake: "medium",
-  surface: "medium",
+  wake: 50, // medium
+  surface: 50, // medium
 };
 
-/** The Levels model's closest to the pre-S6 `medium` recipe the calibrated
- *  demo-1 solve used (base 2.1 / wake L1 / surface L3): surface "fine" = L2
- *  (the model's ceiling) — the old surface L3 is not expressible now. */
+/** The free-% model's closest to the pre-S6 `medium` recipe the calibrated
+ *  demo-1 solve used (base 2.1 / wake L1 / surface L3): wake at the "medium"
+ *  step (50%) + surface at "fine" (25% = level 2, the preset the calibration
+ *  used). */
 const MEDIUM_ZONES: MeshZones = {
   baseCell: 2.1,
-  wake: "medium",
-  surface: "fine",
+  wake: 50, // medium
+  surface: 25, // fine
 };
 
 const GOOD = {
@@ -57,16 +61,33 @@ const GOOD = {
 };
 
 describe("meshCells", () => {
-  it("is base / 2^level per zone: coarse 1×, medium 2×, fine 4×", () => {
-    expect(meshCells({ baseCell: 2.1, wake: "coarse", surface: "coarse" })).toEqual({
+  it("is base / 2^pctToLevel(pct) per zone (the % snapped to its buildable level)", () => {
+    expect(meshCells({ baseCell: 2.1, wake: 100, surface: 100 })).toEqual({
       base: 2.1,
       wake: 2.1,
       surface: 2.1,
     });
-    expect(meshCells({ baseCell: 2.1, wake: "medium", surface: "fine" })).toEqual({
+    expect(meshCells({ baseCell: 2.1, wake: 50, surface: 25 })).toEqual({
       base: 2.1,
       wake: 1.05,
       surface: 0.525,
+    });
+  });
+
+  it("snaps a free % to the nearest buildable level (an off-ratio % builds the closest step)", () => {
+    // 30% is off the grid; the nearest buildable step is 25% (level 2).
+    expect(meshCells({ baseCell: 2.1, wake: 30, surface: 30 })).toEqual({
+      base: 2.1,
+      wake: 0.525, // 2.1 / 4
+      surface: 0.525,
+    });
+  });
+
+  it("reaches past the fine preset up to MAX_REFINE_LEVEL (6.25% = level 4 = 16×)", () => {
+    expect(meshCells({ baseCell: 2.1, wake: 12.5, surface: 6.25 })).toEqual({
+      base: 2.1,
+      wake: 0.2625, // 2.1 / 8
+      surface: 0.13125, // 2.1 / 16
     });
   });
 });
@@ -87,17 +108,17 @@ describe("meshCellBreakdown", () => {
     expect(bk.total).toBe(Math.round(bk.background + bk.wake + bk.shell));
   });
 
-  it("applies each zone's level directly (no snap — coarse/medium/fine are the truth)", () => {
-    // Surface coarse (L0) = base 2.1; medium (L1) = 1.05; fine (L2) = 0.525. The
-    // cells are the explicit level, never rounded to a whole level — a level IS
-    // whole by construction, so there is no off-ratio case to snap.
-    const coarse = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: "coarse" } });
-    const medium = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: "medium" } });
-    const fine = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: "fine" } });
+  it("maps each buildable surface % to its exact level (no drift on the preset steps)", () => {
+    // Surface 100% = level 0 = base 2.1; 50% = level 1 = 1.05; 25% = level 2 =
+    // 0.525. A buildable % snaps to its own level exactly, so the cell is
+    // precise (no off-ratio drift).
+    const coarse = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: 100 } });
+    const medium = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: 50 } });
+    const fine = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: 25 } });
     expect(coarse.surfaceCell).toBeCloseTo(2.1, 6);
     expect(medium.surfaceCell).toBeCloseTo(1.05, 6);
     expect(fine.surfaceCell).toBeCloseTo(0.525, 6);
-    // the wake is independent of the surface level.
+    // the wake is independent of the surface %.
     expect(coarse.wakeCell).toBeCloseTo(1.05, 6);
     expect(fine.wakeCell).toBeCloseTo(1.05, 6);
   });
@@ -135,18 +156,18 @@ describe("estimateMeshCells", () => {
       dims: [42_000, 21_000, 22_000],
       domain: [294_000, 147_000, 88_000],
       surfaceArea: 2_800_000_000, // area × 1000²
-      zones: { baseCell: 2100, wake: "medium", surface: "medium" },
+      zones: { baseCell: 2100, wake: 50, surface: 50 },
     });
     expect(est).toBeGreaterThan(400_000); // same order as the good case
     expect(est).toBeLessThan(MAX_MESH_CELLS); // so the cap passes it, as reality did
   });
 
-  it("coarse < medium < fine for the same shape (varying the Surface zone)", () => {
-    const withSurface = (refine: "coarse" | "medium" | "fine") =>
-      estimateMeshCells({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: refine } });
-    const coarse = withSurface("coarse");
-    const medium = withSurface("medium");
-    const fine = withSurface("fine");
+  it("coarser % give fewer cells (varying the Surface %)", () => {
+    const withSurface = (pct: number) =>
+      estimateMeshCells({ ...GOOD, zones: { ...DEFAULT_ZONES, surface: pct } });
+    const coarse = withSurface(100);
+    const medium = withSurface(50);
+    const fine = withSurface(25);
     expect(coarse).toBeLessThan(medium);
     expect(medium).toBeLessThan(fine);
   });
@@ -156,7 +177,7 @@ describe("estimateMeshCells", () => {
       dims: [50, 40, 30],
       domain: [2000, 1500, 900],
       surfaceArea: 12_000,
-      zones: { ...DEFAULT_ZONES, surface: "fine" },
+      zones: { ...DEFAULT_ZONES, surface: 25 },
     });
     expect(est).toBeGreaterThan(MAX_MESH_CELLS);
   });
@@ -189,9 +210,9 @@ describe("scaleSanityWarning", () => {
     expect(w).toMatch(/millimetres/i);
   });
 
-  it("fires exactly at the shared mm threshold (the import auto-scale's cutoff)", () => {
-    // the warning and defaultScaleForMaxDim both key off MM_SNIFF_THRESHOLD_M,
-    // so the boundary is pinned to the constant — if either drifts this fails.
+  it("fires exactly at the shared mm threshold", () => {
+    // the warning keys off MM_SNIFF_THRESHOLD_M, so the boundary is pinned to
+    // the constant — if it drifts this fails.
     expect(scaleSanityWarning(MM_SNIFF_THRESHOLD_M - 1)).toBeNull();
     expect(scaleSanityWarning(MM_SNIFF_THRESHOLD_M)).not.toBeNull();
   });

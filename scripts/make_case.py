@@ -51,7 +51,6 @@ from ply_io import read_ply  # noqa: E402
 from transform_geometry import (  # noqa: E402
     Flip,
     Offsets,
-    seat_height,
     transform_geometry,
 )
 from transform_geometry import (
@@ -99,14 +98,38 @@ K_REF = 0.09375     # = 1.5 * (0.01 * 25)^2
 OMEGA_REF = 63.8    # cube case inlet omega at U_REF
 WAKE_MARGIN_FACTOR = 0.5  # fraction of the building dim per face (wake box = (1+2f)× the building) — scales with the object
 
-# Geometry mode: the three per-zone mesh controls (Phase 7 S7 — Levels model).
+# Geometry mode: the three per-zone mesh controls (Phase 7 S7b — free-% model).
 # ONE control per zone: the background is a base cell SIZE (m); the wake +
-# surface are REFINEMENT levels relative to it (ZONE_REFINE_LEVEL: coarse 0 /
-# medium 1 / fine 2). Background = the blockMesh base cell (the coarsest — it
-# defines the domain lattice); Wake / Surface refine RELATIVE to it (snappy
-# levels are relative to the base). A zone's cell = base / 2^level — the client
-# estimate mirrors this directly (no snap, no cascade).
+# surface are a FREE % of that base (0–100 — the user dials any value;
+# coarse/medium/fine are the 100/50/25% preset quick-sets). Because
+# snappyHexMesh refines by whole levels only (base/2^N), a free % is snapped to
+# the nearest buildable level (_refine_level) — the SAME rule the client
+# estimate (meshEstimate.ts pctToLevel) uses, so the solver can't build a
+# different mesh than the estimate. A zone's cell = base / 2^level.
 ZONE_REFINE_LEVEL = {"coarse": 0, "medium": 1, "fine": 2}
+MAX_REFINE_LEVEL = 4  # finest buildable level (base/16 = 6.25% of the base)
+
+
+def _refine_level(x) -> int:
+    """Normalise a zone's FREE % to a whole snappy level (S7b). A positive
+    number is a % of the base cell: a whole integer 0..MAX_REFINE_LEVEL is a
+    LEGACY level (a pre-free-% record) → passes through; any other positive
+    value is snapped to the nearest buildable level via log2(100/pct), clamped
+    to 0..MAX_REFINE_LEVEL. The legacy "coarse"/"medium"/"fine" names map to
+    their levels (a pre-S7b .wcc still loads); anything else → "medium" (1).
+    Mirrors the client's zoneValueToPct + pctToLevel so the solver builds the
+    SAME mesh the estimate predicts. Half-up rounding (floor(x + 0.5)) matches
+    JS Math.round — Python round() is banker's and diverges at exact .5."""
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        if x > 0:
+            if x == int(x) and 0 <= x <= MAX_REFINE_LEVEL:
+                return int(x)  # legacy whole level (0..MAX)
+            return max(0, min(MAX_REFINE_LEVEL,
+                              int(math.floor(math.log2(100.0 / x) + 0.5))))
+        return ZONE_REFINE_LEVEL["medium"]  # x <= 0 → the medium default
+    if x in ZONE_REFINE_LEVEL:
+        return ZONE_REFINE_LEVEL[x]
+    return ZONE_REFINE_LEVEL["medium"]
 
 
 # Filled by finalise (wall patch names are only known after snappyHexMesh).
@@ -331,20 +354,29 @@ def prepare(args: argparse.Namespace) -> Path:
     stl_verts: list | None = None
     stl_faces: list | None = None
     if getattr(args, "geometry", None):
-        # Uploaded geometry (Phase 3B): read the raw PLY, apply scale/flip/seat in
-        # FOAM z-up (the same math the Setup preview uses), and size the domain
+        # Uploaded geometry (Phase 3B): read the raw PLY, apply scale/flip/place in
+        # FOAM z-up (the same math the Setup preview uses — grounded seats the base
+        # at --float, free-air centres the z-midpoint at the origin), and size the domain
         # from the six concrete clearances the viewer sent — NOT --domain-factor.
         verts, faces = read_ply(Path(args.geometry))
         flip = Flip(args.flip[0], args.flip[1], args.flip[2])
-        seat = seat_height(True, args.float)  # ground is always true here (free-air deferred)
-        stl_verts, placed = transform_geometry(verts, args.scale, flip, seat)
+        ground = bool(args.ground)
+        stl_verts, placed = transform_geometry(verts, args.scale, flip, args.float, ground)
         stl_faces = faces
         Lx = placed[1][0] - placed[0][0]
         Ly = placed[1][1] - placed[0][1]
         Lz = placed[1][2] - placed[0][2]
         h = args.float
         offsets = Offsets(*args.domain_offsets)
-        dom_b = offsets_domain_box(placed, offsets, True)
+        dom_b = offsets_domain_box(placed, offsets, ground)
+        # The building's PLACED z-extents: grounded → [h, h+Lz]; free-air (ground
+        # off) → the object is centred at the origin, so [-Lz/2, +Lz/2]. The wake
+        # box, force CoR, location_in_mesh and the over-tall guard all key off the
+        # ACTUAL placed z, so a free-air mesh's refinement region matches the
+        # client's centred prediction (the honest-claims invariant). For a grounded
+        # build zmin=h, zmax=h+Lz — byte-identical to the old `h`-based code.
+        zmin = placed[0][2]
+        zmax = placed[1][2]
         dom = {
             "x": (dom_b[0][0], dom_b[1][0]),
             "y": (dom_b[0][1], dom_b[1][1]),
@@ -352,8 +384,8 @@ def prepare(args: argparse.Namespace) -> Path:
         }
         zones = json.loads(args.mesh_zones)
         base = zones["baseCell"]
-        build_level = ZONE_REFINE_LEVEL[zones["surface"]]
-        wake_level = ZONE_REFINE_LEVEL[zones["wake"]]
+        build_level = _refine_level(zones["surface"])
+        wake_level = _refine_level(zones["wake"])
         # the MESHED cells (base/2^level, whole snappy levels) — what snappy
         # actually builds. The level IS the truth (no snap — the Levels model
         # stores it directly), so these are exact; the estimate (meshEstimate.ts)
@@ -388,6 +420,9 @@ def prepare(args: argparse.Namespace) -> Path:
         b = reg["buildings"][args.building]
         Lx, Ly, Lz = float(b["Lx"]), float(b["Ly"]), float(b["Lz"])
         h = args.float
+        # registry buildings are always grounded → placed z-extents [h, h+Lz].
+        zmin = h
+        zmax = h + Lz
         dom = domain_box(Lx, Ly, Lz, args.domain_factor)
         build_level = args.build_level
         base = args.base_cell
@@ -403,7 +438,7 @@ def prepare(args: argparse.Namespace) -> Path:
     u_vec = tuple(args.speed * c for c in d)
     k, omega, nut = turbulence(args.speed)
     aref = projected_area(d, Lx, Ly, Lz)
-    cofr = (0.0, 0.0, h + Lz / 2.0)  # force CoR follows the (raised) body
+    cofr = (0.0, 0.0, 0.5 * (zmin + zmax))  # force CoR at the placed body centre
     if args.float < 0:
         sys.exit(
             f"--float must be >= 0 (got {args.float}); a negative base height "
@@ -415,13 +450,13 @@ def prepare(args: argparse.Namespace) -> Path:
             f"floating building is exact only for horizontal flow "
             f"(got el={args.el})"
         )
-    if h + Lz > dom["z"][1] + 1e-9:
+    if zmax > dom["z"][1] + 1e-9:
         sys.exit(
-            f"--float {h} is too high: the building top (z={h + Lz}) exceeds "
-            f"the domain (z={dom['z'][1]}); raise --domain-factor"
+            f"the building top (z={zmax}) exceeds the domain (z={dom['z'][1]}); "
+            f"raise the +z domain clearance"
         )
-    wmin, wmax = wake_box(d, dom, Lx, Ly, Lz, h)
-    loc = location_in_mesh(d, dom, h + Lz)
+    wmin, wmax = wake_box(d, dom, Lx, Ly, Lz, zmin)
+    loc = location_in_mesh(d, dom, zmax)
     anchor = pressure_anchor(d)
 
     case = Path(args.case_dir).expanduser()
@@ -604,6 +639,13 @@ def main(argv: list[str] | None = None) -> int:
                          "(0 = on the ground; >0 = floating: solid raised +z, "
                          "slip floor, distinct cache key via floatHeight). "
                          "The slip floor is exact for horizontal flow (el=0).")
+    ap.add_argument("--ground", type=int, default=1, choices=(0, 1),
+                    help="1 = the case includes a ground plane (the building's "
+                         "base seats at --float above z=0); 0 = free-air (the "
+                         "building's z-midpoint is centred at the origin, "
+                         "--float ignored, full box around it). A free-air case "
+                         "builds its MESH but is not yet SOLVED (solve stays "
+                         "honestly blocked client/server-side).")
     ap.add_argument("--iters", type=int, default=500)
     ap.add_argument("--procs", type=int, default=16)
     ap.add_argument("--build-level", type=int, default=3,

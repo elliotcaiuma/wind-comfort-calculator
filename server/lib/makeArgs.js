@@ -40,6 +40,9 @@ export function configToArgs(config, plyPath, caseDir, procs) {
     "--az", String(config.windAzimuth),
     "--el", String(config.windElevation),
     "--float", String(config.floatHeight),
+    // 1 = grounded (base seats at --float), 0 = free-air (z-midpoint centred).
+    // Number(true)=1 / Number(false)=0, matching make_case.py --ground.
+    "--ground", String(Number(config.ground)),
     "--iters", String(config.iterations),
     "--procs", String(procs),
   ];

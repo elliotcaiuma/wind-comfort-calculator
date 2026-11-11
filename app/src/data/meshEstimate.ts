@@ -4,17 +4,19 @@
 // final count varies with the surface); the cap (MAX_MESH_CELLS = 2.5M) is a
 // client-side early warning; the server's MAX_CELLS abort stays the backstop.
 //
-// Levels model (Phase 7 S7) — three independent controls (Background / Wake /
+// Free-% model (Phase 7 S7b) — three independent controls (Background / Wake /
 // Surface), ONE control per zone: the background is a base cell SIZE (m); the
-// wake + surface are REFINEMENT levels relative to it (coarse/medium/fine =
-// 1×/2×/4×, ZONE_REFINE_LEVEL). Background = the blockMesh base cell (the
-// coarsest — it defines the domain lattice); Wake and Surface refine RELATIVE
-// to it (snappy can't un-refine below the base). No snap, no cascade — a zone's
-// cell is directly `base / 2^level`.
+// wake + surface are a FREE % of that base (0–100 — the user dials any value).
+// Background = the blockMesh base cell (the coarsest — it defines the domain
+// lattice); Wake and Surface refine RELATIVE to it (snappy can't un-refine
+// below the base). Because snappyHexMesh refines by WHOLE levels only
+// (base/2^N), the estimate (and the solver + readout) SNAP a free % to the
+// nearest buildable level via the shared `pctToLevel` seam — so the estimate,
+// preview + solver all build the SAME cell. No cascade, no redundancy.
 //
-//   base      = zones.baseCell                     (make_case.py base cell)
-//   wake      = base / 2^ZONE_REFINE_LEVEL[zones.wake]
-//   surface   = base / 2^ZONE_REFINE_LEVEL[zones.surface]
+//   base      = zones.baseCell                          (make_case.py base cell)
+//   wake      = base / 2^pctToLevel(zones.wake)         (zones.wake a free %, 0..100)
+//   surface   = base / 2^pctToLevel(zones.surface)      (zones.surface a free %)
 //
 // Cell COUNT per zone (what the readout shows; ~N = their sum):
 //   background = Π round(domain-axis / base)
@@ -33,7 +35,7 @@
 
 import {
   MM_SNIFF_THRESHOLD_M,
-  ZONE_REFINE_LEVEL,
+  pctToLevel,
   type MeshZones,
 } from "./bakeConfig";
 
@@ -50,17 +52,19 @@ export const WAKE_MARGIN_FACTOR = 0.5;
  *  (SOLVING-REQ §8.) */
 export const MAX_MESH_CELLS = 2_500_000;
 
-/** The three MESHED cells (m) from a Levels config — background = `baseCell`
- *  (the blockMesh base); wake/surface = `baseCell / 2^ZONE_REFINE_LEVEL[zone]`
- *  (the whole snappy level). This is the SAME direct recipe make_case.py uses
- *  (no snap — the level IS the truth), and the SETUP per-zone readout + the
- *  preview lattices both consume it. */
+/** The three MESHED cells (m) from a free-% config — background = `baseCell`
+ *  (the blockMesh base); wake/surface = `baseCell / 2^level` where the zone's
+ *  FREE % (0–100) is SNAPPED to the nearest buildable whole level via
+ *  `pctToLevel` (snappy refines by whole levels only). This is the SAME recipe
+ *  make_case.py uses (its `_refine_level` snaps the same way), and the SETUP
+ *  per-zone readout + the preview lattices consume it — so estimate/readout/
+ *  preview/solver can't drift. */
 export function meshCells(zones: MeshZones): { base: number; wake: number; surface: number } {
   const base = zones.baseCell;
   return {
     base,
-    wake: base / 2 ** ZONE_REFINE_LEVEL[zones.wake],
-    surface: base / 2 ** ZONE_REFINE_LEVEL[zones.surface],
+    wake: base / 2 ** pctToLevel(zones.wake),
+    surface: base / 2 ** pctToLevel(zones.surface),
   };
 }
 
@@ -78,10 +82,10 @@ export interface MeshEstimateInput {
 export interface MeshCellBreakdown {
   /** background hex cell size (m) = zones.baseCell — the blockMesh base */
   baseCell: number;
-  /** wake-box cell size (m) = baseCell / 2^ZONE_REFINE_LEVEL[wake] — the cell
-   *  snappy actually builds (the level is explicit, no snap) */
+  /** wake-box cell size (m) = baseCell / 2^pctToLevel(zones.wake) — the cell
+   *  snappy actually builds (the free % snapped to the nearest buildable level) */
   wakeCell: number;
-  /** surface cell size (m) = baseCell / 2^ZONE_REFINE_LEVEL[surface] */
+  /** surface cell size (m) = baseCell / 2^pctToLevel(zones.surface) */
   surfaceCell: number;
   /** background cells (blockMesh lattice: Π round(dom-axis / base)) */
   background: number;
@@ -94,17 +98,17 @@ export interface MeshCellBreakdown {
 }
 
 /** Break the estimate into its zones. The background IS the blockMesh base;
- *  wake + surface refine relative to it at whole levels (the explicit
- *  ZONE_REFINE_LEVEL — no snap), and the per-zone COUNTS are computed from those
- *  meshed cells (the honest-claims invariant: the readout predicts what snappy
- *  actually builds). */
+ *  wake + surface refine relative to it (each zone's free % SNAPPED to the
+ *  nearest buildable whole level via `pctToLevel`), and the per-zone COUNTS are
+ *  computed from those meshed cells (the honest-claims invariant: the readout
+ *  predicts what snappy actually builds). */
 export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
   const [Lx, Ly, Lz] = i.dims;
   const maxDim = Math.max(Lx, Ly, Lz);
   // the three MESHED cells come from the one `meshCells` seam (the SAME recipe
   // the preview lattices + the per-zone readout use — no inlined base/2^level here).
   const { base, wake: wakeCell, surface: surfaceCell } = meshCells(i.zones);
-  const surfaceLevel = ZONE_REFINE_LEVEL[i.zones.surface]; // the shell ladder iterates it
+  const surfaceLevel = pctToLevel(i.zones.surface); // the shell ladder iterates it (a whole level)
   if (!(maxDim > 0) || !(base > 0)) {
     return { baseCell: base, wakeCell, surfaceCell, background: 0, wake: 0, shell: 0, total: 0 };
   }
@@ -145,8 +149,9 @@ export function estimateMeshCells(i: MeshEstimateInput): number {
  *  passed the cell cap — the mesh is size-agnostic, so the ONLY pre-solve
  *  signal is "this object is absurdly big". 1000 m is 10× the largest sane
  *  pedestrian-scale object; at or above it the PLY is almost certainly in mm.
- *  The cutoff is the shared `MM_SNIFF_THRESHOLD_M` (the import-time
- *  auto-scale's cutoff — the two can't drift). */
+ *  The cutoff is the shared `MM_SNIFF_THRESHOLD_M` (bakeConfig.ts) — fresh
+ *  imports default to Scale 1.0, so a mm PLY lands here (≥ 1000 m) and this
+ *  warning is the signal that tells the user to set Scale 0.001. */
 export function scaleSanityWarning(placedMaxDim: number): string | null {
   if (!(placedMaxDim >= MM_SNIFF_THRESHOLD_M)) return null;
   return `the object is ${Math.round(placedMaxDim)} m across — likely a PLY in millimetres at Scale 1.0; try Scale 0.001`;

@@ -261,14 +261,16 @@ describe("bakeConfigForJob (one job → the POSTed BakeConfig)", () => {
       spec,
       cfg({
         ...bake,
-        meshZones: { baseCell: 2, wake: "medium", surface: "fine" },
+        meshZones: { baseCell: 2, wake: 25, surface: 30 },
         boundaryLayer: false,
         turbulenceModel: "kEpsilon",
         iterations: 800,
       }),
       rawBbox
     );
-    expect(c.meshZones.surface).toBe("fine");
+    // the object's own free % rides along (30 is off the buildable grid → builds
+    // at the nearest 25%, but STORES 30; a legacy whole level would migrate).
+    expect(c.meshZones.surface).toBe(30);
     expect(c.boundaryLayer).toBe(false);
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(800);
@@ -287,7 +289,7 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     windAzimuth: 75,
     scale: 4,
     domainMult: { px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 },
-    meshZones: { baseCell: 3, wake: "fine", surface: "fine" },
+    meshZones: { baseCell: 3, wake: 2, surface: 2 },
     boundaryLayer: false,
     sweepSpeed: { enabled: true, end: 20, steps: 2 },
     sweepTheta: { enabled: true, end: 150, steps: 3 },

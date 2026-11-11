@@ -13,11 +13,9 @@ const CONFIG = {
   windSpeed: 10,
   windAzimuth: 90,
   windElevation: 0,
-  meshZones: {
-    background: { size: 2, refine: "coarse" },
-    wake: { size: 2, refine: "medium" },
-    surface: { size: 2, refine: "medium" },
-  },
+  // the flat free-% shape the client POSTs (S7b): base cell (m) + wake/surface
+  // as a free % of it (50% = the "medium" buildable step, level 1).
+  meshZones: { baseCell: 2, wake: 50, surface: 50 },
   boundaryLayer: true,
   turbulenceModel: "kOmegaSST",
   iterations: 500,
@@ -44,8 +42,14 @@ test("configToArgs maps every BakeConfig field to a make_case.py arg", () => {
   assert.equal(arg(argv, "--az"), "90");
   assert.equal(arg(argv, "--el"), "0");
   assert.equal(arg(argv, "--float"), "0");
+  assert.equal(arg(argv, "--ground"), "1"); // grounded → 1
   assert.equal(arg(argv, "--iters"), "500");
   assert.equal(arg(argv, "--procs"), "4");
+});
+
+test("configToArgs maps a free-air (ground off) config to --ground 0", () => {
+  const argv = configToArgs({ ...CONFIG, ground: false }, "/tmp/u.ply", "/tmp/case", 4);
+  assert.equal(arg(argv, "--ground"), "0"); // free-air → 0 (the mesh build path)
 });
 
 test("unsupportedReason accepts the supported common config", () => {

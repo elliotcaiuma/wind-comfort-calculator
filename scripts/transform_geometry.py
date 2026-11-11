@@ -119,13 +119,27 @@ def oriented_corners(b: BBox, flip: Flip) -> BBox:
     return (mn[0], mn[1], mn[2]), (mx[0], mx[1], mx[2])
 
 
-def place_flipped(b: BBox, flip: Flip, float_height: float = 0.0) -> BBox:
+def reseat_dz(ground: bool, float_height: float, mn_z: float, mx_z: float) -> float:
+    """The z re-seat translation for a baked object (mirrors the TS `reseatDz`):
+    **grounded** → the object's min z is seated at `float_height`; **free-air**
+    (`ground` off) → the object's **z-midpoint sits at the origin** and
+    `float_height` is ignored ("no ground → no elevation"). Shared by
+    `place_flipped` + `bake_transform` so the two can't drift."""
+    return float_height - mn_z if ground else -(mn_z + mx_z) / 2
+
+
+def place_flipped(
+    b: BBox, flip: Flip, float_height: float = 0.0, ground: bool = True
+) -> BBox:
     """Re-orient the object by `flip` (rotating about its bbox centre) and re-seat
-    it for a bake: grounded (min z → `float_height`) and centred in x/y on the
-    origin. Returns the placed (FOAM) bbox."""
+    it for a bake, centred in x/y on the origin. The z placement depends on the
+    ground: **grounded** → min z seated at `float_height`; **free-air**
+    (`ground` off) → the object's **z-midpoint sits at the origin** (z=0) and
+    `float_height` is ignored (no ground plane to float above). Mirrors the TS
+    `reseatDz`. Returns the placed (FOAM) bbox."""
     mn, mx = oriented_corners(b, flip)
     rc = center((mn, mx))
-    dz = float_height - mn[2]
+    dz = reseat_dz(ground, float_height, mn[2], mx[2])
     return (
         (mn[0] - rc[0], mn[1] - rc[1], mn[2] + dz),
         (mx[0] - rc[0], mx[1] - rc[1], mx[2] + dz),
@@ -143,13 +157,17 @@ class BakeTransform:
     offset: Vec3
 
 
-def bake_transform(b: BBox, flip: Flip, float_height: float = 0.0) -> BakeTransform:
+def bake_transform(
+    b: BBox, flip: Flip, float_height: float = 0.0, ground: bool = True
+) -> BakeTransform:
     # The offset matches place_flipped's re-seat: centre the oriented corners in
-    # x/y on the origin and seat min z at `float_height`, so the per-vertex
-    # transform maps the 8 original corners exactly onto place_flipped's corners.
+    # x/y on the origin and seat z per the ground (grounded → min z at
+    # `float_height`; free-air → z-midpoint at the origin, `float_height`
+    # ignored), so the per-vertex transform maps the 8 original corners exactly
+    # onto place_flipped's corners.
     mn, mx = oriented_corners(b, flip)
     rc = center((mn, mx))
-    offset = (-rc[0], -rc[1], float_height - mn[2])
+    offset = (-rc[0], -rc[1], reseat_dz(ground, float_height, mn[2], mx[2]))
     return BakeTransform(center=center(b), flip=flip, offset=offset)
 
 
@@ -216,16 +234,18 @@ def transform_geometry(
     scale: float,
     flip: Flip,
     float_height: float,
+    ground: bool = True,
 ) -> tuple[list[Vec3], BBox]:
     """Apply the solve-path transform to a set of FOAM vertices: scale each vertex
     by `scale` (uniform, so it commutes with the flip), then re-orient + re-seat by
-    `flip`/`float_height` via the same `bake_transform`/`transform_for_bake` the
-    Setup preview uses. Returns the transformed vertices and the placed bbox.
+    `flip`/`float_height`/`ground` via the same `bake_transform`/`transform_for_bake`
+    the Setup preview uses. Returns the transformed vertices and the placed bbox.
 
-    `float_height` is the already-seated elevation — pass `seat_height(ground,
-    float_height)` (not the raw `floatHeight`) so a free-air solve seats at 0."""
+    `float_height` is the raw elevation and `ground` the ground flag (pass the
+    config's values directly — the seat/centre is derived from both, so a free-air
+    object (`ground` off) is centred at the origin and `float_height` is ignored)."""
     scaled = [(p[0] * scale, p[1] * scale, p[2] * scale) for p in points]
     sb = bbox_of(scaled)
-    t = bake_transform(sb, flip, float_height)
+    t = bake_transform(sb, flip, float_height, ground)
     out = [transform_for_bake(p, t) for p in scaled]
-    return out, place_flipped(sb, flip, float_height)
+    return out, place_flipped(sb, flip, float_height, ground)

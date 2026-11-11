@@ -211,3 +211,51 @@ def test_transform_geometry_free_air_seats_at_zero():
     pts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
     out, placed = tg.transform_geometry(pts, 1.0, Flip(), 0.0)
     assert placed[0][2] == 0
+
+
+# ---------------------------- free-air (ground off) — the z-midpoint centring
+# The free-air placement (Phase 7) centres the object's z-midpoint at the origin
+# (there is no ground plane to seat from), mirroring the TS `reseatDz`. The
+# grounded path above (seat at float_height) must stay byte-identical — these
+# add the ground=False branch.
+
+def test_place_flipped_free_air_centers_z_at_origin():
+    # a box whose z spans [5, 11] (midpoint 8): free-air re-seats the z-midpoint
+    # to 0, so it spans [-3, 3]; x/y are still centred on the origin.
+    placed = tg.place_flipped(_box([3, -1, 5], [8, 2, 11]), Flip(), 0.0, False)
+    assert placed == _box([-2.5, -1.5, -3], [2.5, 1.5, 3])
+
+
+def test_place_flipped_free_air_ignores_float_height():
+    # free-air has no ground to float above: float_height is inert.
+    placed = tg.place_flipped(_box([3, -1, 5], [8, 2, 11]), Flip(), 99.0, False)
+    assert placed == _box([-2.5, -1.5, -3], [2.5, 1.5, 3])
+
+
+def test_bake_transform_free_air_maps_corners_to_centred_bbox():
+    bbox = _box([3, -1, 2], [9, 4, 11])
+    f = Flip(x=1, y=2, z=1)
+    t = tg.bake_transform(bbox, f, 5, False)
+    placed = tg.place_flipped(bbox, f, 5, False)
+    # free-air: the placed z-midpoint is exactly 0 (float_height ignored).
+    assert (placed[0][2] + placed[1][2]) / 2 == 0
+    mn = [float("inf")] * 3
+    mx = [float("-inf")] * 3
+    for x in (bbox[0][0], bbox[1][0]):
+        for y in (bbox[0][1], bbox[1][1]):
+            for z in (bbox[0][2], bbox[1][2]):
+                p = tg.transform_for_bake((x, y, z), t)
+                for a in range(3):
+                    mn[a] = min(mn[a], p[a])
+                    mx[a] = max(mx[a], p[a])
+    assert tuple(mn) == placed[0]
+    assert tuple(mx) == placed[1]
+
+
+def test_transform_geometry_free_air_centers_z_at_origin():
+    # a unit cube at the origin, free-air: the z-midpoint (0.5) moves to 0, so
+    # the placed cube spans [-0.5, 0.5] in every axis.
+    pts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)]
+    out, placed = tg.transform_geometry(pts, 1.0, Flip(), 0.0, False)
+    assert placed == _box([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5])
+    assert len(out) == len(pts)

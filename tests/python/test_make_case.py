@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -562,3 +563,103 @@ def test_stl_conversion(tmp_path):
     ply_f = REPO / "data" / "building_meshes" / "tower_balconies.ply"
     n_f = mk.ply_to_stl(ply_f, tmp_path / "out_b.ply.stl")
     assert n_f > 12
+
+
+# ------------------------------------------------------- free-air mesh (ground off)
+# The free-air mesh build (Phase 7) centres the object's z-midpoint at the origin
+# (there is no ground plane to seat from). These run prepare() in geometry mode on
+# a SYNTHETIC 1-m unit-cube PLY — the `demo-geometry/demo-1.PLY` fixture is absent
+# on disk — so the free-air vs grounded placement, domain, force CoR and wake-box
+# are pinned without it.
+
+_CUBE_PLY = """ply
+format ascii 1.0
+element vertex 8
+property float x
+property float y
+property float z
+element face 12
+property list uchar int vertex_indices
+end_header
+0 0 0
+1 0 0
+1 1 0
+0 1 0
+0 0 1
+1 0 1
+1 1 1
+0 1 1
+3 0 1 2
+3 0 2 3
+3 4 5 6
+3 4 6 7
+3 0 1 5
+3 0 5 4
+3 1 2 6
+3 1 6 5
+3 2 3 7
+3 2 7 6
+3 3 0 4
+3 3 4 7
+"""
+
+
+def _prepare_unit_cube(tmp_path: Path, ground: int, **kw) -> dict:
+    """Run prepare() in geometry mode on a synthetic 1-m unit cube; return its
+    case_info.json. Symmetric 0.5-m clearances, base 0.2 m, wake/surface 50%."""
+    ply = tmp_path / "cube.PLY"
+    ply.write_text(_CUBE_PLY)
+    args = dict(
+        case_dir=str(tmp_path / "case"),  # prepare() mkdir -p's the case dir
+        geometry=str(ply),
+        object_id="obj-1",
+        scale=1.0,
+        flip=[0, 0, 0],
+        domain_offsets=[0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+        mesh_zones=json.dumps({"baseCell": 0.2, "wake": 50, "surface": 50}),
+        speed=10.0,
+        az=90.0,
+        el=0.0,
+        float=0.0,
+        ground=ground,
+        iters=100,
+        procs=2,
+        building=None,
+        facade=None,
+        build_level=3,
+        domain_factor=2.0,
+        base_cell=2.0,
+    )
+    args.update(kw)
+    case = mk.prepare(argparse.Namespace(**args))
+    return json.loads((case / "case_info.json").read_text())
+
+
+def test_free_air_mesh_builds_centred_full_box(tmp_path):
+    info = _prepare_unit_cube(tmp_path, ground=0)
+    # free-air: the cube's z-midpoint (0.5) is centred at the origin → placed
+    # [-0.5, 0.5] on every axis; the domain extends 0.5 m past each face → the
+    # floor sits BELOW the object (z = −1), a full box, not floored at z = 0.
+    assert info["domain"]["z"] == pytest.approx([-1.0, 1.0], abs=1e-9)
+    assert info["domain"]["x"] == pytest.approx([-1.0, 1.0], abs=1e-9)
+    # the force CoR is at the placed body centre (z = 0 for a centred cube), NOT
+    # at h + Lz/2 = 0.5 (the grounded value).
+    assert info["CofR"] == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
+    # the wake refinement box spans the centred cube + its 0.5× margin, clamped to
+    # the full-box domain → the whole domain in every axis here.
+    assert info["wake_box"]["min"] == pytest.approx([-1.0, -1.0, -1.0], abs=1e-9)
+    assert info["wake_box"]["max"] == pytest.approx([1.0, 1.0, 1.0], abs=1e-9)
+    # float_height is 0 (the client normalises a free-air object's float to 0);
+    # the centred placement is driven by `ground`, not by float.
+    assert info["float_height"] == 0.0
+
+
+def test_grounded_mesh_builds_seated_at_zero(tmp_path):
+    # The grounded path must stay unchanged: base seated at z = 0, domain floor at
+    # z = 0, force CoR at h + Lz/2 = 0.5. (x/y are centred on the origin either
+    # way → domain x/y = [-1, 1]; only z differs from the free-air case.)
+    info = _prepare_unit_cube(tmp_path, ground=1)
+    assert info["domain"]["z"] == pytest.approx([0.0, 1.5], abs=1e-9)
+    assert info["domain"]["x"] == pytest.approx([-1.0, 1.0], abs=1e-9)
+    assert info["CofR"] == pytest.approx([0.0, 0.0, 0.5], abs=1e-9)
+    assert info["float_height"] == 0.0

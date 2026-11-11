@@ -139,39 +139,92 @@ export interface Flip {
 }
 export const IDENTITY_FLIP: Flip = { x: 0, y: 0, z: 0 };
 
-/** A mesh zone's Coarse/Medium/Fine density (Phase 7 S6) — how far that zone is
- *  refined beyond its own base element size. A PER-ZONE control (background /
- *  wake / surface each carry one), paired with that zone's Element-size slider —
- *  not the old single global level. */
+/** The named refinement presets (Coarse / Medium / Fine buttons) — a quick-set
+ *  on each zone's FREE refine slider (S7b). The slider itself is FREE (any % of
+ *  the background cell, 0–100), so a zone can be finer than "Fine"; these three
+ *  names map to the three most common buildable levels. */
 export type MeshRefinement = "coarse" | "medium" | "fine";
 
-/** The refinement LEVEL a per-zone Coarse/Medium/Fine maps to (Phase 7 S7 —
- *  Levels model): coarse = same as the background base (1×), medium = 2× finer,
- *  fine = 4× finer. Wake / Surface refine RELATIVE to the background base cell
- *  (snappy levels are relative to the base), so a zone's cell =
- *  `baseCell / 2^level`. */
+/** The refinement LEVEL each named preset maps to (S7b): coarse = same as the
+ *  background base (1×), medium = 2× finer, fine = 4× finer. The Coarse/
+ *  Medium/Fine presets are quick-sets that set a zone's FREE % to the buildable
+ *  step at this level (level 0/1/2 → 100/50/25%); a zone's meshed cell =
+ *  `baseCell / 2^level` (snappy levels are relative to the background base). */
 export const ZONE_REFINE_LEVEL: Record<MeshRefinement, number> = {
   coarse: 0,
   medium: 1,
   fine: 2,
 };
 
-/** The three per-zone mesh controls (Phase 7 S7 — Levels model): the background
- *  is a base cell SIZE (m); wake + surface are REFINEMENT levels relative to it.
- *  One control per zone — no redundant size+refine pairing (the S6 complaint),
- *  no snap ambiguity (the level IS the truth), no background-refine cascade. */
+/** The finest refinement level the solver can BUILD (S7b): level N = the cell is
+ *  `baseCell / 2^N`, i.e. 100/2^N % of the Background cell: 0→100%, 1→50%,
+ *  2→25%, 3→12.5%, 4→6.25%. The Wake/Surface slider is FREE (any % of the
+ *  background cell, 0–100 — the user picks any value), but snappyHexMesh refines
+ *  by whole levels only, so the estimate + solver + readout SNAP the chosen % to
+ *  the nearest buildable level (clamped to 0..MAX_REFINE_LEVEL via
+ *  {@link pctToLevel}). The solver's cell cap (MAX_MESH_CELLS) is the practical
+ *  floor on how fine a level is usable. */
+export const MAX_REFINE_LEVEL = 4;
+
+/** The three per-zone mesh controls (Phase 7 S7b): the background is a base
+ *  cell SIZE (m); wake + surface are a FREE % of the background cell (0..100) —
+ *  the user dials ANY value on the slider, and the estimate + solver + readout
+ *  all SNAP it to the nearest buildable level (snappy refines by whole levels
+ *  only, base/2^N — a free % is not directly buildable). One control per zone —
+ *  no redundant size+refine pairing (the S6 complaint), no background-refine
+ *  cascade. A zone's meshed cell = `baseCell / 2^pctToLevel(pct)`. */
 export interface MeshZones {
   baseCell: number;          // background (blockMesh) base cell (m) — the coarsest
-  wake: MeshRefinement;      // wake refinement level (coarse/medium/fine = 1×/2×/4×)
-  surface: MeshRefinement;   // surface refinement level (coarse/medium/fine = 1×/2×/4×)
+  wake: number;              // wake cell as a FREE % of the background cell (0..100)
+  surface: number;           // surface cell as a FREE % of the background cell (0..100)
 }
 
-/** Normalise a refinement value of unknown provenance: "coarse"/"medium"/"fine"
- *  pass through, anything else (missing or odd) falls back to "medium" (the
- *  default). The single predicate the flat-shape parser + the two legacy
- *  `meshRefinement` migrations share (no hand-rolled ternary). */
-export function refineOf(x: unknown): MeshRefinement {
-  return x === "coarse" || x === "medium" || x === "fine" ? (x as MeshRefinement) : "medium";
+/** A refinement level expressed as a PERCENT of the Background (base) cell —
+ *  level N = the cell is `baseCell / 2^N`, i.e. `100 / 2^N` % of the base:
+ *  0→100%, 1→50%, 2→25%, 3→12.5%, 4→6.25%. Used by the Coarse/Medium/Fine preset
+ *  quick-sets, the level→pct migration (a pre-free-% record's whole level becomes
+ *  its %), and the "snapped to X%" readout note. The inverse of the
+ *  {@link pctToLevel} snap, so a buildable step round-trips exactly. */
+export function levelToPct(level: number): number {
+  return 100 / 2 ** level;
+}
+
+/** Snap a FREE % of the Background cell to the nearest WHOLE buildable
+ *  refinement level (0..MAX_REFINE_LEVEL). snappyHexMesh refines by whole levels
+ *  only (base/2^N), so a free % picks the closest buildable step — THIS is the
+ *  single seam the client estimate (meshCells / meshCellBreakdown), the mesh-key
+ *  equality (zonesEqual), the "snapped to X%" readout note, and the solver
+ *  (make_case.py `_refine_level`) all snap through, so the estimate + preview +
+ *  solver can't drift. Snaps to the nearest whole level (Math.round, half-up)
+ *  and clamps to 0..MAX_REFINE_LEVEL. */
+export function pctToLevel(pct: number): number {
+  if (!Number.isFinite(pct) || pct <= 0) return 0;
+  // level = log2(100 / pct), snapped to the nearest whole level and clamped.
+  const exact = Math.log2(100 / pct);
+  return Math.max(0, Math.min(MAX_REFINE_LEVEL, Math.round(exact)));
+}
+
+/** Normalise a stored per-zone value to a FREE % of the Background cell (the
+ *  value the current writer stores). A whole integer in 0..MAX_REFINE_LEVEL is
+ *  a LEGACY level (a pre-free-% record, S7) → its buildable % via levelToPct
+ *  (level 0 → 100% = the background cell, 1 → 50%, 2 → 25%, …); any other
+ *  positive number is already a free % (clamped to 0..100); a legacy
+ *  "coarse"/"medium"/"fine" name → its level's %; a negative number / missing /
+ *  non-number → 50 (medium, the default). The one predicate the flat-shape +
+ *  nested-S6 + legacy `meshRefinement` migrations share, so a pre-free-% record
+ *  (a whole level N) re-hydrates to the SAME mesh (level N → its buildable %,
+ *  no cell change). NOTE the deliberate read: a free % typed as a whole 1–4
+ *  (1%/2%/3%/4% — implausibly fine, past the solver cap) is read as a legacy
+ *  level 1–4 (50/25/12.5/6.25%); those are the only possible misreads, all
+ *  toward a COARSER (safe) mesh. */
+export function zoneValueToPct(x: unknown): number {
+  if (typeof x === "number" && Number.isFinite(x)) {
+    if (Number.isInteger(x) && x >= 0 && x <= MAX_REFINE_LEVEL) return levelToPct(x);
+    if (x > 0) return Math.max(0, Math.min(100, x));
+    return levelToPct(ZONE_REFINE_LEVEL.medium); // negative → the medium default (50%)
+  }
+  if (x === "coarse" || x === "medium" || x === "fine") return levelToPct(ZONE_REFINE_LEVEL[x]);
+  return levelToPct(ZONE_REFINE_LEVEL.medium);
 }
 
 /** The turbulence model the (future) bake solves with. `kOmegaSST` is the
@@ -327,11 +380,13 @@ export interface BakeConfig {
   sweepSpeed: QuantitySweep;
   sweepTheta: QuantitySweep;
   sweepPhi: QuantitySweep;
-  /** the three per-zone mesh controls (Phase 7 S7 — Levels model): a background
-   *  base cell (m) + wake/surface refinement levels relative to it. One control
-   *  per zone. Replaces the old single `elementSize` + `meshRefinement` AND the
-   *  S6 nested `{size, refine}` shape (both migrated on load — see
-   *  {@link coalesceBakeConfig}). A zone's cell = `baseCell / 2^level`. */
+  /** the three per-zone mesh controls (Phase 7 S7b — free-% model): a background
+   *  base cell (m) + wake/surface as a FREE % of that base (0–100 — the user
+   *  dials any value). One control per zone. Replaces the old single
+   *  `elementSize` + `meshRefinement` AND the S6 nested `{size, refine}` shape
+   *  (both migrated on load — see {@link coalesceBakeConfig}). A zone's cell =
+   *  `baseCell / 2^pctToLevel(pct)` (the estimate + solver snap to the nearest
+   *  buildable level). */
   meshZones: MeshZones;
   /** whether the bake adds near-wall (boundary-layer) refinement. */
   boundaryLayer: boolean;
@@ -347,39 +402,29 @@ export interface BakeConfig {
   updatedAt: number;
 }
 
-/** The mm-scale smell threshold (metres): an object whose (raw or placed) max
- *  dim is at or above this is almost certainly a millimetre PLY read as metres
- *  at Scale 1.0 — 1000 m is 10× the largest sane pedestrian-scale object.
- *  Shared by the import-time auto-scale ({@link defaultScaleForMaxDim}) and the
- *  SETUP warning (`scaleSanityWarning` in data/meshEstimate.ts), so the two
- *  can't drift. */
+/** The mm-scale smell threshold (metres): an object whose PLACED max dim is at
+ *  or above this is almost certainly a millimetre PLY read as metres at Scale
+ *  1.0 — 1000 m is 10× the largest sane pedestrian-scale object. The SETUP
+ *  warning (`scaleSanityWarning` in data/meshEstimate.ts) fires on it and tells
+ *  the user to try Scale 0.001. Fresh imports always default to Scale 1.0, so a
+ *  mm PLY lands 1000× too big and shows this warning (the user sets 0.001 to
+ *  fix it) rather than being auto-scaled. */
 export const MM_SNIFF_THRESHOLD_M = 1000;
 
-/** The scale to DEFAULT a freshly-imported object to, off its RAW (un-scaled)
- *  max dim: a PLY whose raw size is ≥ {@link MM_SNIFF_THRESHOLD_M} is assumed
- *  to be authored in millimetres → 0.001, so it lands at metre size without the
- *  user touching the Scale slider; anything smaller is assumed already in
- *  metres → 1. Used ONLY where there is no saved config to coalesce over (a
- *  stored scale always wins — see `coalesceBakeConfig`), and a size of 0
- *  (unknown) can't be sniffed, so it stays 1. */
-export function defaultScaleForMaxDim(rawMaxDimM: number): number {
-  return rawMaxDimM >= MM_SNIFF_THRESHOLD_M ? 0.001 : 1;
-}
-
-/** The default config for an object with no saved one yet: no flip, scale
- *  auto-sniffed from the raw max dim (metre → 1, mm → 0.001 — see
- *  {@link defaultScaleForMaxDim}), grounded, a medium domain sized off the
- *  object, 10 m/s, wind toward +x at the horizon. */
+/** The default config for an object with no saved one yet: no flip, scale 1.0,
+ *  grounded, a medium domain sized off the object, 10 m/s, wind toward +x at
+ *  the horizon. Scale is ALWAYS 1.0 on a fresh import (a stored scale always
+ *  wins — see `coalesceBakeConfig`); a millimetre PLY then lands 1000× too big
+ *  and the SETUP `scaleSanityWarning` tells the user to set Scale 0.001. */
 export function defaultBakeConfig(
   objectId: string,
   maxDimM: number,
   updatedAt: number
 ): BakeConfig {
-  const scale = defaultScaleForMaxDim(maxDimM);
   return {
     objectId,
     flip: { ...IDENTITY_FLIP },
-    scale,
+    scale: 1,
     ground: true,
     floatHeight: 0,
     // `domain` is DERIVED from `domainMult`; this is a best-effort UNIFORM seed
@@ -400,15 +445,14 @@ export function defaultBakeConfig(
     sweepSpeed: { enabled: false, end: 15, steps: 1 },
     sweepTheta: { enabled: false, end: 135, steps: 1 },
     sweepPhi: { enabled: false, end: 315, steps: 7 },
-    // the per-zone seeds (Phase 7 S7 — Levels model): the PLACED (metre) max dim
-    // = the raw dim × the sniffed scale, so the seed is a sane metre value
-    // whatever the PLY's units (a mm file at 0.001 → 42 m → 2.1 m, not 2100 m).
-    // background = the base cell (the coarsest); wake + surface refine one step
-    // finer (medium = 2×) relative to it.
+    // the per-zone seeds (Phase 7 S7b — free-% model): the background cell
+    // seeds in METRES at the object's max dim ÷ 20 (a ~20-cell span across the
+    // object as displayed at the default Scale 1.0); wake + surface seed at the
+    // "medium" buildable step (50% of the base = one level finer).
     meshZones: {
-      baseCell: defaultElementSizeForMaxDim(maxDimM * scale),
-      wake: "medium",
-      surface: "medium",
+      baseCell: defaultElementSizeForMaxDim(maxDimM),
+      wake: levelToPct(ZONE_REFINE_LEVEL.medium),
+      surface: levelToPct(ZONE_REFINE_LEVEL.medium),
     },
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
@@ -419,18 +463,22 @@ export function defaultBakeConfig(
 }
 
 /** Normalise a stored `meshZones` value of unknown provenance to the current
- *  flat Levels shape (Phase 7 S7): accepts the flat shape, the old S6 nested
- *  `{background/wake/surface: {size, refine}}` shape, or null/absent (→ null). A
- *  zone's refine that's missing or odd falls back to "medium" (the default);
- *  the base cell must be a positive number or the value is rejected. Shared by
- *  {@link coalesceBakeConfig} and the embedded `.wcc` parser so a pre-S7 record
- *  re-hydrates to the same mesh. */
+ *  flat free-% shape (Phase 7 S7b): accepts the flat shape (wake/surface a free
+ *  %, OR a pre-free-% whole level 0–4, OR a legacy "coarse"/"medium"/"fine"
+ *  name), the old S6 nested `{background/wake/surface: {size, refine}}` shape,
+ *  or null/absent (→ null). Each zone's value is run through
+ *  {@link zoneValueToPct} (a whole level → its buildable %; a free % passes
+ *  through clamped; a name → its level's %; missing/odd → 50); the base cell
+ *  must be a positive number or the value is rejected. Shared by
+ *  {@link coalesceBakeConfig} and the embedded `.wcc` parser so a pre-free-%
+ *  record (a whole level N) re-hydrates to the SAME mesh (level N → its
+ *  buildable %, no cell change). */
 function normalizeMeshZones(v: unknown): MeshZones | null {
   if (typeof v !== "object" || v === null) return null;
   const z = v as Record<string, unknown>;
-  // flat Levels shape
+  // flat shape (wake/surface a free %, a legacy whole level, or a legacy name)
   if (typeof z.baseCell === "number" && z.baseCell > 0) {
-    return { baseCell: z.baseCell, wake: refineOf(z.wake), surface: refineOf(z.surface) };
+    return { baseCell: z.baseCell, wake: zoneValueToPct(z.wake), surface: zoneValueToPct(z.surface) };
   }
   // old S6 nested shape { background/wake/surface: { size, refine } }
   const zone = (x: unknown): Record<string, unknown> | null =>
@@ -439,8 +487,8 @@ function normalizeMeshZones(v: unknown): MeshZones | null {
   if (bg && typeof bg.size === "number" && (bg.size as number) > 0) {
     return {
       baseCell: bg.size as number,
-      wake: refineOf(zone(z.wake)?.refine),
-      surface: refineOf(zone(z.surface)?.refine),
+      wake: zoneValueToPct(zone(z.wake)?.refine),
+      surface: zoneValueToPct(zone(z.surface)?.refine),
     };
   }
   return null;
@@ -457,10 +505,11 @@ export function coalesceBakeConfig(
   defaults: BakeConfig
 ): BakeConfig {
   const out = { ...defaults, ...saved } as BakeConfig;
-  // Migrate a pre-S7 `meshZones` to the flat Levels shape: the old S6 nested
-  // `{background/wake/surface:{size,refine}}`, or the legacy single
-  // `elementSize` + `meshRefinement` pair (pre-S6). `saved` may still carry
-  // those legacy keys even though the type no longer declares them.
+  // Migrate a pre-S7b `meshZones` to the flat free-% shape: the old S6 nested
+  // `{background/wake/surface:{size,refine}}`, a pre-free-% flat shape (whole
+  // levels), or the legacy single `elementSize` + `meshRefinement` pair (pre-S6).
+  // `saved` may still carry those legacy keys even though the type no longer
+  // declares them.
   const s = saved as Record<string, unknown> | undefined;
   const nz = normalizeMeshZones(s?.meshZones);
   if (nz) {
@@ -468,8 +517,8 @@ export function coalesceBakeConfig(
   } else if (typeof s?.elementSize === "number" && (s.elementSize as number) > 0) {
     out.meshZones = {
       baseCell: s.elementSize as number,
-      wake: "medium",
-      surface: refineOf(s.meshRefinement),
+      wake: levelToPct(ZONE_REFINE_LEVEL.medium),
+      surface: zoneValueToPct(s.meshRefinement),
     };
   }
   return out;
@@ -516,18 +565,19 @@ export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeCon
   if (sweep(v.sweepSpeed)) partial.sweepSpeed = { ...v.sweepSpeed };
   if (sweep(v.sweepTheta)) partial.sweepTheta = { ...v.sweepTheta };
   if (sweep(v.sweepPhi)) partial.sweepPhi = { ...v.sweepPhi };
-  // per-zone mesh controls (S7 — Levels model): the flat shape, the old S6 nested
-  // `{background/wake/surface:{size,refine}}` shape, or the legacy single
-  // `elementSize` + `meshRefinement` pair — normalised via normalizeMeshZones (the
-  // same rule coalesceBakeConfig uses, so a pre-S7 .wcc re-hydrates faithfully).
+  // per-zone mesh controls (S7b — Levels model): the flat shape (a number level,
+  // or a legacy name), the old S6 nested `{background/wake/surface:{size,refine}}`
+  // shape, or the legacy single `elementSize` + `meshRefinement` pair — normalised
+  // via normalizeMeshZones (the same rule coalesceBakeConfig uses, so a pre-S7b
+  // .wcc re-hydrates faithfully).
   const nz = normalizeMeshZones(v.meshZones);
   if (nz) {
     partial.meshZones = nz;
   } else if (num(v.elementSize) && v.elementSize > 0) {
     partial.meshZones = {
       baseCell: v.elementSize,
-      wake: "medium",
-      surface: refineOf(v.meshRefinement),
+      wake: levelToPct(ZONE_REFINE_LEVEL.medium),
+      surface: zoneValueToPct(v.meshRefinement),
     };
   }
   if (typeof v.boundaryLayer === "boolean") partial.boundaryLayer = v.boundaryLayer;

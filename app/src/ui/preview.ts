@@ -47,11 +47,12 @@ export interface PreviewConditions {
   windElevation: number;
 }
 
-/** Which mesh the SETUP preview draws (the workbench's "Mesh display" selector) —
- *  exactly one at a time. `surface` = the BUILT refined wall mesh (server-extracted,
- *  shown only when one exists); `wake` = the refined wake-box lattice; `background`
- *  = the base lattice (both client-side regular grids); `none` = no mesh overlay. */
-export type MeshDisplayMode = "none" | "surface" | "wake" | "background";
+/** Which of the three INDEPENDENT mesh wireframe layers the SETUP preview can
+ *  draw (the workbench's three display toggles — each toggled on its own, no
+ *  "none", the layers no longer compete). `surface` = the BUILT refined wall mesh
+ *  (server-extracted, shown only when one exists); `wake` = the refined wake-box
+ *  lattice; `background` = the base lattice (both client-side regular grids). */
+export type MeshLayer = "surface" | "wake" | "background";
 
 export interface PreviewHandle {
   /** Load (or reload) one object for preview. Re-fetches the PLY each call (a
@@ -78,17 +79,22 @@ export interface PreviewHandle {
    *  persists). `sizeGround` copies the grid's visibility onto any grid it
    *  recreates, so this one-shot set survives resizes + refits. */
   setGrid: (visible: boolean) => void;
-  /** Choose which mesh the preview draws (the workbench's "Mesh display"
-   *  selector — session display state, not part of the `BakeConfig`, so it never
-   *  persists): none / surface (the built wall mesh) / wake (the refined wake-box
-   *  lattice) / background (the base lattice). Exactly one is shown; `surface`
-   *  shows nothing until a built surface has been set. */
-  setMeshDisplay: (mode: MeshDisplayMode) => void;
+  /** Show / hide ONE mesh wireframe layer independently (the workbench's three
+   *  display toggles — session display state, not part of the `BakeConfig`, so
+   *  it never persists). The layers no longer compete: `surface` (the built wall
+   *  mesh — shows nothing until one has been set), `wake` (the refined wake-box
+   *  lattice) and `background` (the base lattice) each keep their own flag. */
+  setMeshLayer: (layer: MeshLayer, on: boolean) => void;
+  /** Show / hide the predicted near-building refinement REGION as a plain amber
+   *  box outline (the workbench's "Wake region" toggle). A PREDICTION drawn from
+   *  `wakeBoxOf` — it tracks the object and never needs a built mesh, so it is
+   *  not gated on one (unlike the three wireframe toggles). */
+  setWakeRegionBox: (on: boolean) => void;
   /** Set (or clear) the refined-surface wireframe from a built surface PLY.
    *  `null` removes it. The PLY is the placed FOAM surface (already scaled /
    *  flipped / seated by make_case.py), so its vertices map straight through
    *  `foamToThree` — no `bakeTransform` — and sit exactly on the object mesh.
-   *  Visibility is governed by the mesh-display mode (`surface`). */
+   *  Visibility is its own flag (the `surface` display layer). */
   setSurfaceMesh: (plyBytes: ArrayBuffer | null) => void;
 }
 
@@ -172,9 +178,18 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   let backgroundLattice: THREE.LineSegments | null = null;
   let surfaceMesh: THREE.LineSegments | null = null;
   let windArrow: THREE.ArrowHelper | null = null;
-  // the "Mesh display" mode (workbench session state) — Surface by default, so a
-  // built surface wireframe shows the moment `setSurfaceMesh` sets one.
-  let meshDisplay: MeshDisplayMode = "surface";
+  let wakeRegionBox: THREE.Box3Helper | null = null;
+  // Independent per-layer display flags (workbench session state, never
+  // persisted). Each of the three wireframe layers — the built surface, the wake
+  // lattice, the background lattice — has its own on/off flag, and the predicted
+  // wake-region box a fourth. All start OFF: the preview stays clean (object +
+  // domain box + arrow) until the user opts a layer in. The three wireframe
+  // toggles are gated on a built mesh (the workbench disables them otherwise);
+  // the wake-region box is a prediction and is always available.
+  let surfaceOn = false;
+  let wakeOn = false;
+  let backgroundOn = false;
+  let wakeRegionOn = false;
 
   // The refined-surface wireframe colour: the palette's light `text` (#e6edf3)
   // — a crisp CAD-style edge over the grey solid, distinct from the blue
@@ -343,8 +358,8 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   // the pure `wakeBoxOf` seam; the SAME region the cell estimate's wake term +
   // make_case.py's `wake_box` cover, so it scales in lockstep with the object),
   // drawn as a regular grid at the WAKE cell. Amber, nested inside the blue
-  // domain box; shown only in `wake` mode (rebuilt on every config change so it
-  // tracks the object).
+  // domain box; visibility is its own flag (the "Wake" display toggle), rebuilt
+  // on every config change so it tracks the object.
   function rebuildWakeLattice(): void {
     if (!st) return;
     if (wakeLattice) {
@@ -354,12 +369,13 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     }
     const { placed, dom } = placedAndDomain(st);
     wakeLattice = makeLattice(wakeBoxOf(placed, dom), meshCells(st.config.meshZones).wake, WAKE_COLOR);
-    wakeLattice.visible = meshDisplay === "wake";
+    wakeLattice.visible = wakeOn;
     handles.scene.add(wakeLattice);
   }
 
   // The background lattice — the domain box drawn as a regular grid at the BASE
-  // cell. A dimmed accent-blue, distinct from the solid domain-box wireframe.
+  // cell. A dimmed accent-blue, distinct from the solid domain-box wireframe;
+  // visibility is its own flag (the "Background" display toggle).
   function rebuildBackgroundLattice(): void {
     if (!st) return;
     if (backgroundLattice) {
@@ -369,8 +385,29 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     }
     const { dom } = placedAndDomain(st);
     backgroundLattice = makeLattice(dom, meshCells(st.config.meshZones).base, BACKGROUND_LATTICE_COLOR);
-    backgroundLattice.visible = meshDisplay === "background";
+    backgroundLattice.visible = backgroundOn;
     handles.scene.add(backgroundLattice);
+  }
+
+  // The predicted near-building REFINEMENT REGION as a plain amber box outline
+  // (the "Wake region" toggle) — the SAME `wakeBoxOf` region the wake lattice,
+  // the cell estimate, and make_case.py's `wake_box` all describe, drawn as a
+  // `Box3Helper` (the box edges only, no lattice) so the region's footprint reads
+  // at a glance. A PREDICTION: it rebuilds with the object on every config change
+  // and needs no built mesh, which is why its toggle is not gated on one. Shares
+  // the warning-amber the wake lattice uses (same region, two encodings).
+  function rebuildWakeRegionBox(): void {
+    if (!st) return;
+    if (wakeRegionBox) {
+      handles.scene.remove(wakeRegionBox);
+      wakeRegionBox.geometry.dispose();
+      (wakeRegionBox.material as THREE.Material).dispose();
+      wakeRegionBox = null;
+    }
+    const { placed, dom } = placedAndDomain(st);
+    wakeRegionBox = new THREE.Box3Helper(threeBox3(wakeBoxOf(placed, dom)), WAKE_COLOR);
+    wakeRegionBox.visible = wakeRegionOn;
+    handles.scene.add(wakeRegionBox);
   }
 
   // The freestream wind arrow: an arrow whose tail sits a short gap upstream of
@@ -409,6 +446,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     rebuildDomainBox();
     rebuildWakeLattice();
     rebuildBackgroundLattice();
+    rebuildWakeRegionBox();
     rebuildWindArrow();
   }
 
@@ -444,6 +482,12 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       disposeLine(backgroundLattice);
       backgroundLattice = null;
     }
+    if (wakeRegionBox) {
+      handles.scene.remove(wakeRegionBox);
+      wakeRegionBox.geometry.dispose();
+      (wakeRegionBox.material as THREE.Material).dispose();
+      wakeRegionBox = null;
+    }
     disposeSurface();
     if (windArrow) {
       handles.scene.remove(windArrow);
@@ -464,9 +508,16 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     (mesh.material as THREE.Material).dispose();
     surfaceMesh = new THREE.LineSegments(
       edges,
-      new THREE.LineBasicMaterial({ color: SURFACE_EDGE_COLOR })
+      // The refined surface is coplanar with the object's own solid faces, so
+      // depth-testing would occlude it (the solid face wins the z-fight) — the
+      // user sees nothing. Draw it OVER the solid: depth-test off + a high
+      // renderOrder so it renders last and stays on top. (The Wake/Background
+      // lattices are bigger boxes whose outer edges clear the object, so they
+      // don't need this.)
+      new THREE.LineBasicMaterial({ color: SURFACE_EDGE_COLOR, depthTest: false })
     );
-    surfaceMesh.visible = meshDisplay === "surface";
+    surfaceMesh.renderOrder = 100; // after the object + the two lattices (renderOrder 0)
+    surfaceMesh.visible = surfaceOn;
     handles.scene.add(surfaceMesh);
   }
 
@@ -497,6 +548,13 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     (mesh.material as THREE.Material).dispose();
 
     st = { id: objectId, foamSrc, indices, bbox, config, conditions };
+    // The "Wake region" box is a PER-OBJECT display choice (its toggle lives in
+    // the Wake zone and resets off on an object switch), so re-hide it for the
+    // new object — otherwise a box left on for the previous object would linger
+    // while the new toggle reads off. The three wireframe-layer flags (surface /
+    // wake / background) are panel-level (their toggles survive the switch) and
+    // are deliberately NOT reset.
+    wakeRegionOn = false;
     disposeSurface(); // a new object has no built surface until the caller sets one
     rebuildAll();
     fitView();
@@ -520,14 +578,24 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     setGrid: (visible) => {
       handles.grid.visible = visible; // sizeGround preserves this across recreations
     },
-    setMeshDisplay: (mode) => {
-      meshDisplay = mode;
-      // exactly one mesh is shown at a time: the built surface, the wake lattice,
-      // or the background lattice (each rebuilt with its own `.visible` from
-      // `meshDisplay`, so a mode change only re-flips the ones that exist).
-      if (surfaceMesh) surfaceMesh.visible = mode === "surface";
-      if (wakeLattice) wakeLattice.visible = mode === "wake";
-      if (backgroundLattice) backgroundLattice.visible = mode === "background";
+    setMeshLayer: (layer, on) => {
+      // one layer's own flag; the layer object may not exist yet (the surface
+      // before a build, or before `load` has run) — flip the flag either way so
+      // a later rebuild / setSurfaceMesh picks it up.
+      if (layer === "surface") {
+        surfaceOn = on;
+        if (surfaceMesh) surfaceMesh.visible = on;
+      } else if (layer === "wake") {
+        wakeOn = on;
+        if (wakeLattice) wakeLattice.visible = on;
+      } else {
+        backgroundOn = on;
+        if (backgroundLattice) backgroundLattice.visible = on;
+      }
+    },
+    setWakeRegionBox: (on) => {
+      wakeRegionOn = on;
+      if (wakeRegionBox) wakeRegionBox.visible = on;
     },
     setSurfaceMesh,
   };

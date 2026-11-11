@@ -10,21 +10,21 @@ import {
   IDENTITY_FLIP,
   DEFAULT_DOMAIN_MULT,
   DEFAULT_ELEMENT_SIZE_M,
-  MM_SNIFF_THRESHOLD_M,
   applyFlip,
   bakeTransform,
   FLUID_PRESETS,
   coalesceBakeConfig,
   defaultBakeConfig,
   defaultElementSizeForMaxDim,
-  defaultScaleForMaxDim,
   domainBox,
   fluidLabel,
   fluidPresetOf,
   fmtExp,
   kinematicViscosity,
+  levelToPct,
   multiplierOffsets,
   objectMaxDim,
+  pctToLevel,
   parseEmbeddedBakeConfig,
   parseFluid,
   placeFlipped,
@@ -34,7 +34,9 @@ import {
   transformForBake,
   transformThreeVertices,
   unsupportedSolveReason,
+  zoneValueToPct,
   DOMAIN_PRESET_FACTOR,
+  MAX_REFINE_LEVEL,
   ZERO_DOMAIN_INC,
   type BakeConfig,
   type DomainMultipliers,
@@ -151,26 +153,6 @@ describe("presetOf (which S/M/L preset the six multipliers match)", () => {
   });
 });
 
-describe("defaultScaleForMaxDim (auto-scale a fresh mm-PLY import to metre size)", () => {
-  it("a metre-scale raw size (well under the mm threshold) stays at scale 1", () => {
-    expect(defaultScaleForMaxDim(42)).toBe(1); // a 42 m tower authored in metres
-    expect(defaultScaleForMaxDim(1)).toBe(1); // a 1 m cube authored in metres
-  });
-  it("an unknown size (0) can't be sniffed — stays at scale 1", () => {
-    expect(defaultScaleForMaxDim(0)).toBe(1);
-  });
-  it("just under the threshold stays at scale 1", () => {
-    expect(defaultScaleForMaxDim(MM_SNIFF_THRESHOLD_M - 1)).toBe(1);
-  });
-  it("at the threshold it is assumed mm → scale 0.001", () => {
-    // the user's case: a 1 m cube authored in mm = 1000 raw units → 0.001 → 1 m
-    expect(defaultScaleForMaxDim(MM_SNIFF_THRESHOLD_M)).toBe(0.001);
-  });
-  it("well over the threshold (an mm tower) → scale 0.001", () => {
-    expect(defaultScaleForMaxDim(42000)).toBe(0.001); // a 42 m tower authored in mm
-  });
-});
-
 describe("defaultBakeConfig", () => {
   it("starts un-flipped, scale 1, grounded, medium domain, 10 m/s toward +x", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
@@ -189,20 +171,20 @@ describe("defaultBakeConfig", () => {
     expect(c.windElevation).toBe(0);
     expect(c.updatedAt).toBe(123);
   });
-  it("defaults the scale off the raw max dim (metre size → 1, mm size → 0.001)", () => {
-    expect(defaultBakeConfig("obj-9", 42, 123).scale).toBe(1); // metre PLY
-    expect(defaultBakeConfig("obj-9", 1000, 123).scale).toBe(0.001); // mm PLY (at threshold)
-    expect(defaultBakeConfig("obj-9", 42000, 123).scale).toBe(0.001); // mm PLY
+  it("always defaults a fresh import to scale 1 (mm PLYs rely on the SETUP warning)", () => {
+    expect(defaultBakeConfig("obj-9", 42, 123).scale).toBe(1); // a metre PLY
+    expect(defaultBakeConfig("obj-9", 1000, 123).scale).toBe(1); // an mm PLY (at threshold) — no auto-scale
+    expect(defaultBakeConfig("obj-9", 42000, 123).scale).toBe(1); // an mm PLY
   });
   it("defaults the per-zone mesh + solver detail (bg seed, wake/surface medium, k-ω SST, 500 iters)", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
     // the background seeds in METRES at the placed maxDim/20 (4/20 = 0.2 m here);
-    // wake + surface refine one step (medium = 2×) relative to it.
+    // wake + surface seed at the "medium" buildable step (50% of the base = 2× finer).
     const seed = defaultElementSizeForMaxDim(4);
     expect(c.meshZones).toEqual({
       baseCell: seed,
-      wake: "medium",
-      surface: "medium",
+      wake: 50, // medium
+      surface: 50, // medium
     });
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
@@ -226,20 +208,20 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(coalesceBakeConfig(undefined, defaults)).toEqual(defaults);
   });
 
-  it("the mm auto-detect default applies when nothing is saved (a fresh import)", () => {
-    // a fresh mm PLY (raw 42000, no saved config) → the default's scale 0.001
-    // wins, so it lands at metre size without the user touching the Scale slider.
+  it("a fresh mm PLY import defaults to scale 1 (no saved config)", () => {
+    // a fresh mm PLY (raw 42000, no saved config) → the default's scale 1.0 wins
+    // (the user then sets 0.001 after seeing the SETUP scale-sanity warning).
     const mmDefaults = defaultBakeConfig("obj-mm", 42000, 123);
-    expect(coalesceBakeConfig(undefined, mmDefaults).scale).toBe(0.001);
+    expect(coalesceBakeConfig(undefined, mmDefaults).scale).toBe(1);
   });
 
-  it("a saved scale always wins over the mm auto-detect default", () => {
-    // an existing object that the user deliberately left at scale 1 (or set to
-    // 2×) must NOT be silently re-scaled just because its raw size is mm-ish.
+  it("a saved scale always wins over the fresh-import default", () => {
+    // an existing object the user deliberately set (e.g. 0.001 for an mm PLY, or
+    // 2×) must NOT be silently reset just because of its raw size.
     const mmDefaults = defaultBakeConfig("obj-mm", 42000, 123);
     expect(coalesceBakeConfig({ scale: 1 }, mmDefaults).scale).toBe(1);
     expect(coalesceBakeConfig({ scale: 2 }, mmDefaults).scale).toBe(2);
-    // and a saved 0.001 (a prior manual fix) is preserved too
+    // and a saved 0.001 (a prior manual mm fix) is preserved too
     expect(coalesceBakeConfig({ scale: 0.001 }, mmDefaults).scale).toBe(0.001);
   });
 
@@ -276,11 +258,13 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.iterations).toBe(500);
   });
 
-  it("a fully-specified saved config keeps its own mesh/solver values", () => {
+  it("a fully-specified saved config keeps its own mesh/solver values (free %s pass through)", () => {
+    // free %s off the buildable grid (48/30) prove the migration keeps the stored
+    // value as-is — it does NOT re-snap a valid free-% config to a preset step.
     const zones: MeshZones = {
       baseCell: 3,
-      wake: "fine",
-      surface: "fine",
+      wake: 48,
+      surface: 30,
     };
     const full: Partial<BakeConfig> = {
       meshZones: zones,
@@ -305,8 +289,8 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     );
     expect(legacy.meshZones).toEqual({
       baseCell: 10,
-      wake: "medium",
-      surface: "fine",
+      wake: 50, // medium
+      surface: 25, // fine
     });
   });
 
@@ -321,7 +305,7 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
       } as unknown as Partial<BakeConfig>,
       defaults
     );
-    expect(nested.meshZones).toEqual({ baseCell: 3, wake: "fine", surface: "fine" });
+    expect(nested.meshZones).toEqual({ baseCell: 3, wake: 25, surface: 25 });
   });
 
   it("a pre-sweep record back-fills all three wind sweeps from the defaults (off)", () => {
@@ -340,6 +324,69 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     );
     expect(c.sweepPhi).toEqual({ enabled: true, end: 90, steps: 3 });
     expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
+  });
+});
+
+describe("zoneValueToPct (the one lenient per-zone → free-% predicate)", () => {
+  it("maps a legacy whole level to its buildable % (0..MAX → 100/50/25/12.5/6.25)", () => {
+    expect(zoneValueToPct(0)).toBe(100);
+    expect(zoneValueToPct(1)).toBe(50);
+    expect(zoneValueToPct(2)).toBe(25);
+    expect(zoneValueToPct(3)).toBe(12.5);
+    expect(zoneValueToPct(4)).toBe(6.25);
+  });
+  it("passes a free % through (a positive number off the level range)", () => {
+    expect(zoneValueToPct(48)).toBe(48);
+    expect(zoneValueToPct(72)).toBe(72);
+    expect(zoneValueToPct(30.5)).toBe(30.5);
+    expect(zoneValueToPct(5)).toBe(5); // 5 > MAX → a free %, not a level
+    expect(zoneValueToPct(100)).toBe(100);
+  });
+  it("clamps a free % above 100 to 100", () => {
+    expect(zoneValueToPct(140)).toBe(100);
+  });
+  it("maps the legacy names to their level's % (coarse 100 / medium 50 / fine 25)", () => {
+    expect(zoneValueToPct("coarse")).toBe(100);
+    expect(zoneValueToPct("medium")).toBe(50);
+    expect(zoneValueToPct("fine")).toBe(25);
+  });
+  it("falls back to medium (50%) for a negative / missing / non-number", () => {
+    expect(zoneValueToPct(-3)).toBe(50);
+    expect(zoneValueToPct(undefined)).toBe(50);
+    expect(zoneValueToPct(null)).toBe(50);
+    expect(zoneValueToPct("ultrafine")).toBe(50);
+    expect(zoneValueToPct(NaN)).toBe(50);
+  });
+});
+
+describe("levelToPct / pctToLevel (the free-% ↔ buildable-level seam)", () => {
+  it("maps each level to its % of the Background cell (100/50/25/12.5/6.25)", () => {
+    expect(levelToPct(0)).toBe(100);
+    expect(levelToPct(1)).toBe(50);
+    expect(levelToPct(2)).toBe(25);
+    expect(levelToPct(3)).toBe(12.5);
+    expect(levelToPct(4)).toBe(6.25);
+  });
+
+  it("round-trips a whole level through pct (levelToPct then pctToLevel)", () => {
+    for (const n of [0, 1, 2, 3, 4]) expect(pctToLevel(levelToPct(n))).toBe(n);
+  });
+
+  it("snaps a free % to the nearest level", () => {
+    expect(pctToLevel(100)).toBe(0);
+    expect(pctToLevel(50)).toBe(1);
+    expect(pctToLevel(75)).toBe(0); // closer to 100 (L0) than 50 (L1)
+    expect(pctToLevel(40)).toBe(1); // closer to 50 (L1) than 25 (L2)
+    expect(pctToLevel(30)).toBe(2); // closer to 25 (L2)
+    expect(pctToLevel(10)).toBe(3); // closer to 12.5 (L3)
+  });
+
+  it("clamps an over-fine % to MAX_REFINE_LEVEL and a non-positive % to level 0", () => {
+    expect(pctToLevel(0.0001)).toBe(MAX_REFINE_LEVEL);
+    expect(pctToLevel(0)).toBe(0);
+    expect(pctToLevel(-5)).toBe(0);
+    expect(pctToLevel(NaN)).toBe(0);
+    expect(pctToLevel(Infinity)).toBe(0);
   });
 });
 
@@ -669,11 +716,17 @@ describe("fluid phase (per-object density + viscosity)", () => {
       DEFAULT_ELEMENT_SIZE_M
     ); // non-number → default
   });
-  it("parseEmbeddedBakeConfig accepts the flat meshZones + the old S6 nested shape", () => {
+  it("parseEmbeddedBakeConfig accepts the flat free-% + the old S6 nested shape", () => {
+    // the flat shape: a free % passes through unchanged (no re-snap on load).
+    expect(
+      parseEmbeddedBakeConfig({ meshZones: { baseCell: 5, wake: 48, surface: 72 } }, "o")?.meshZones
+    ).toEqual({ baseCell: 5, wake: 48, surface: 72 });
+    // a legacy NAME level (pre-free-%) migrates to its buildable % (fine→25, coarse→100).
     expect(
       parseEmbeddedBakeConfig({ meshZones: { baseCell: 5, wake: "fine", surface: "coarse" } }, "o")
         ?.meshZones
-    ).toEqual({ baseCell: 5, wake: "fine", surface: "coarse" });
+    ).toEqual({ baseCell: 5, wake: 25, surface: 100 });
+    // the old S6 nested shape migrates too (baseCell = background.size; fine→25, coarse→100).
     expect(
       parseEmbeddedBakeConfig(
         {
@@ -685,7 +738,7 @@ describe("fluid phase (per-object density + viscosity)", () => {
         },
         "o"
       )?.meshZones
-    ).toEqual({ baseCell: 5, wake: "fine", surface: "coarse" });
+    ).toEqual({ baseCell: 5, wake: 25, surface: 100 });
   });
 });
 

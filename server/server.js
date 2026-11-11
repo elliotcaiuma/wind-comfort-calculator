@@ -259,12 +259,19 @@ const server = http.createServer((req, res) => {
         if (!config || typeof config !== "object") {
           return sendJson(res, 400, { error: "missing `config`" });
         }
-        const reason = unsupportedReason(config);
-        if (reason) return sendJson(res, 400, { error: reason });
-
         // mode "mesh" runs a mesh-only job (build + surface, no solve); the
         // default "solve" runs the full pipeline and also produces the surface.
         const mode = parsed.mode === "mesh" ? "mesh" : "solve";
+
+        // The solve restrictions (free-air / k-ε / boundary-layer-off) block a
+        // SOLVE, not a mesh build: a free-air object still builds its centred
+        // full-box mesh, it just isn't solved yet. So the backstop applies only
+        // to mode "solve" (the client's solve gate is the first line; this is
+        // the server-side defense-in-depth).
+        if (mode !== "mesh") {
+          const reason = unsupportedReason(config);
+          if (reason) return sendJson(res, 400, { error: reason });
+        }
 
         const job = store.create();
         if (!job) return sendJson(res, 409, { error: "a job is already running" });
