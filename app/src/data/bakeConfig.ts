@@ -76,8 +76,8 @@ export const DEFAULT_ELEMENT_SIZE_DIVISOR = 20;
  *  parse (`defaultBakeConfig(id, 0, …)`); every real object defaults off its own
  *  placed max dim. NOTE this is a DIFFERENT role from the per-object seed above:
  *  a flat metre value, not a divisor — and it is NOT mirrored by `make_case.py`
- *  (whose `--element-size` default is only for direct CLI use, since the client
- *  always passes the config's metre value). */
+ *  (the solver always meshes off the config's per-zone metre values, so a
+ *  direct-CLI caller is the only thing that would ever need a fixed default). */
 export const DEFAULT_ELEMENT_SIZE_M = 2.0;
 
 /** The default background (blockMesh) cell size in METRES for an object whose
@@ -139,11 +139,38 @@ export interface Flip {
 }
 export const IDENTITY_FLIP: Flip = { x: 0, y: 0, z: 0 };
 
-/** Overall mesh density for the (future) OpenFOAM bake — the obstacle's cell
- *  size, coarse → fine. A display-only convenience label the solver maps to a
- *  cell-size scale; the config stores the discrete level, not a concrete metre
- *  value (the solver's mesh pipeline resolves that in Phase 3B). */
+/** A mesh zone's Coarse/Medium/Fine density (Phase 7 S6) — how far that zone is
+ *  refined beyond its own base element size. A PER-ZONE control (background /
+ *  wake / surface each carry one), paired with that zone's Element-size slider —
+ *  not the old single global level. */
 export type MeshRefinement = "coarse" | "medium" | "fine";
+
+/** The subdivision steps a per-zone Coarse/Medium/Fine applies ON TOP of that
+ *  zone's base element size — a zone's cell = `size / 2^level`. coarse = no
+ *  extra subdivision (the size as-is); fine = 4× finer. The solver mirrors this:
+ *  the background is the blockMesh base, wake/surface refine relative to it. */
+export const ZONE_REFINE_LEVEL: Record<MeshRefinement, number> = {
+  coarse: 0,
+  medium: 1,
+  fine: 2,
+};
+
+/** One mesh zone's controls: a base element size in metres (`size`) + a
+ *  Coarse/Medium/Fine refinement (`refine`). The zone's cell =
+ *  `size / 2^ZONE_REFINE_LEVEL[refine]`. */
+export interface MeshZone {
+  size: number;
+  refine: MeshRefinement;
+}
+
+/** The three per-zone mesh controls (Phase 7 S6): the background (blockMesh
+ *  base), the wake box, and the building surface — each independently sized +
+ *  refined. */
+export interface MeshZones {
+  background: MeshZone;
+  wake: MeshZone;
+  surface: MeshZone;
+}
 
 /** The turbulence model the (future) bake solves with. `kOmegaSST` is the
  *  default (matches the case_template's k-ω SST solver). */
@@ -298,17 +325,13 @@ export interface BakeConfig {
   sweepSpeed: QuantitySweep;
   sweepTheta: QuantitySweep;
   sweepPhi: QuantitySweep;
-  /** overall mesh density (coarse/medium/fine) — the snappy surface-refinement
-   *  LEVEL. Independent of {@link elementSize}: this is how many refinement
-   *  levels hug the building surface; the element size is how big the background
-   *  cell is. */
-  meshRefinement: MeshRefinement;
-  /** the background (blockMesh) cell size in METRES — `base = elementSize`.
-   *  Seeded at `maxDim / 20` (5%) per object (size-agnostic — see
-   *  {@link defaultElementSizeForMaxDim}), then edited as an absolute metre
-   *  value. A separate, clearly-labelled control from Coarse/Medium/Fine (which
-   *  stays the surface-refinement level). */
-  elementSize: number;
+  /** the three per-zone mesh controls (Phase 7 S6) — background (blockMesh
+   *  base) / wake box / building surface, each with its own Element size (m) +
+   *  Coarse/Medium/Fine refinement. Replaces the old single `elementSize` +
+   *  `meshRefinement` (migrated on load — see {@link coalesceBakeConfig}). Each
+   *  zone's cell = `size / 2^ZONE_REFINE_LEVEL[refine]`; the background is the
+   *  coarsest cell and wake/surface refine relative to it. */
+  meshZones: MeshZones;
   /** whether the bake adds near-wall (boundary-layer) refinement. */
   boundaryLayer: boolean;
   /** the turbulence model the solve uses. */
@@ -376,11 +399,15 @@ export function defaultBakeConfig(
     sweepSpeed: { enabled: false, end: 15, steps: 1 },
     sweepTheta: { enabled: false, end: 135, steps: 1 },
     sweepPhi: { enabled: false, end: 315, steps: 7 },
-    meshRefinement: "medium",
-    // the PLACED (metre) max dim = the raw dim × the sniffed scale, so the seed
-    // is a sane metre value whatever the PLY's units (a mm file at 0.001 → 42 m
-    // → 2.1 m, not 2100 m).
-    elementSize: defaultElementSizeForMaxDim(maxDimM * scale),
+    // the per-zone seeds (Phase 7 S6): the PLACED (metre) max dim = the raw dim
+    // × the sniffed scale, so the seed is a sane metre value whatever the PLY's
+    // units (a mm file at 0.001 → 42 m → 2.1 m, not 2100 m). background is the
+    // coarsest (coarse = the size as-is); wake + surface refine one step finer.
+    meshZones: {
+      background: { size: defaultElementSizeForMaxDim(maxDimM * scale), refine: "coarse" },
+      wake: { size: defaultElementSizeForMaxDim(maxDimM * scale), refine: "medium" },
+      surface: { size: defaultElementSizeForMaxDim(maxDimM * scale), refine: "medium" },
+    },
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
     fluid: { ...FLUID_PRESETS.air },
@@ -399,7 +426,28 @@ export function coalesceBakeConfig(
   saved: Partial<BakeConfig> | undefined,
   defaults: BakeConfig
 ): BakeConfig {
-  return { ...defaults, ...saved };
+  const out = { ...defaults, ...saved } as BakeConfig;
+  // A pre-S6 record stores a single `elementSize` + `meshRefinement` (no
+  // `meshZones`): migrate it to the per-zone model so an older object keeps its
+  // chosen background size + surface density. `saved` may still carry those
+  // legacy keys even though the type no longer declares them.
+  if (!saved?.meshZones) {
+    const s = saved as Record<string, unknown> | undefined;
+    const legacySize =
+      typeof s?.elementSize === "number" && (s.elementSize as number) > 0
+        ? (s.elementSize as number)
+        : defaults.meshZones.background.size;
+    const legacyRefine =
+      s?.meshRefinement === "coarse" || s?.meshRefinement === "medium" || s?.meshRefinement === "fine"
+        ? (s.meshRefinement as MeshRefinement)
+        : defaults.meshZones.surface.refine;
+    out.meshZones = {
+      background: { size: legacySize, refine: "coarse" },
+      wake: { size: legacySize, refine: "medium" },
+      surface: { size: legacySize, refine: legacyRefine },
+    };
+  }
+  return out;
 }
 
 /** Lenient parse of a portable `.wcc`'s embedded per-object config (the
@@ -443,10 +491,38 @@ export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeCon
   if (sweep(v.sweepSpeed)) partial.sweepSpeed = { ...v.sweepSpeed };
   if (sweep(v.sweepTheta)) partial.sweepTheta = { ...v.sweepTheta };
   if (sweep(v.sweepPhi)) partial.sweepPhi = { ...v.sweepPhi };
-  if (v.meshRefinement === "coarse" || v.meshRefinement === "medium" || v.meshRefinement === "fine") {
-    partial.meshRefinement = v.meshRefinement;
+  // per-zone mesh controls (S6) — a new-format `meshZones` object, or the
+  // legacy single `elementSize` + `meshRefinement` (migrated the same way
+  // coalesceBakeConfig does, so a pre-S6 .wcc re-hydrates faithfully).
+  const zone = (x: unknown): MeshZone | null => {
+    if (typeof x !== "object" || x === null) return null;
+    const z = x as Record<string, unknown>;
+    if (!(num(z.size) && (z.size as number) > 0)) return null;
+    const refine =
+      z.refine === "coarse" || z.refine === "medium" || z.refine === "fine"
+        ? (z.refine as MeshRefinement)
+        : "medium";
+    return { size: z.size as number, refine };
+  };
+  const mz = v.meshZones as Record<string, unknown> | undefined;
+  if (typeof mz === "object" && mz !== null) {
+    const b = zone(mz.background);
+    const w = zone(mz.wake);
+    const s = zone(mz.surface);
+    if (b && w && s) partial.meshZones = { background: b, wake: w, surface: s };
   }
-  if (num(v.elementSize) && v.elementSize > 0) partial.elementSize = v.elementSize;
+  if (!partial.meshZones && num(v.elementSize) && v.elementSize > 0) {
+    const size = v.elementSize as number;
+    const refine =
+      v.meshRefinement === "coarse" || v.meshRefinement === "medium" || v.meshRefinement === "fine"
+        ? (v.meshRefinement as MeshRefinement)
+        : "medium";
+    partial.meshZones = {
+      background: { size, refine: "coarse" },
+      wake: { size, refine: "medium" },
+      surface: { size, refine },
+    };
+  }
   if (typeof v.boundaryLayer === "boolean") partial.boundaryLayer = v.boundaryLayer;
   if (v.turbulenceModel === "kOmegaSST" || v.turbulenceModel === "kEpsilon") {
     partial.turbulenceModel = v.turbulenceModel;

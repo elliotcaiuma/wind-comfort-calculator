@@ -16,7 +16,7 @@ import {
   type BakeConfig,
   type DomainMultipliers,
   type Flip,
-  type MeshRefinement,
+  type MeshZones,
 } from "./bakeConfig";
 import { type BBox } from "../viewer/geometry";
 
@@ -29,8 +29,7 @@ export interface MeshConfigSubset {
   floatHeight: number;
   domainMult: DomainMultipliers;
   domainInc: DomainMultipliers;
-  elementSize: number;
-  meshRefinement: MeshRefinement;
+  meshZones: MeshZones;
   boundaryLayer: boolean;
 }
 
@@ -49,8 +48,7 @@ export function meshConfigOf(cfg: BakeConfig): MeshConfigSubset {
     floatHeight: cfg.ground ? cfg.floatHeight : 0,
     domainMult: { ...cfg.domainMult },
     domainInc: { ...cfg.domainInc },
-    elementSize: cfg.elementSize,
-    meshRefinement: cfg.meshRefinement,
+    meshZones: copyZones(cfg.meshZones),
     boundaryLayer: cfg.boundaryLayer,
   };
 }
@@ -66,6 +64,30 @@ function multEqual(a: DomainMultipliers, b: DomainMultipliers): boolean {
   );
 }
 
+function copyZones(z: MeshZones): MeshZones {
+  return {
+    background: { ...z.background },
+    wake: { ...z.wake },
+    surface: { ...z.surface },
+  };
+}
+
+function zonesEqual(a: MeshZones | undefined, b: MeshZones | undefined): boolean {
+  // A pre-S6 stored builtFor has the old subset shape (elementSize +
+  // meshRefinement, no meshZones) — its mesh was built under the old recipe, so
+  // it can't match the per-zone model. Return false (superseded), not a crash:
+  // a S3-era IndexedDB record would otherwise throw on the first SETUP visit.
+  if (!a || !b) return false;
+  return (
+    a.background.size === b.background.size &&
+    a.background.refine === b.background.refine &&
+    a.wake.size === b.wake.size &&
+    a.wake.refine === b.wake.refine &&
+    a.surface.size === b.surface.size &&
+    a.surface.refine === b.surface.refine
+  );
+}
+
 /** Whether two mesh subsets describe the SAME snapped mesh — used to decide if
  *  a stored mesh key still applies after the user edits the setup (a wind/sweep/
  *  fluid/iterations change is INVISIBLE here, so it never invalidates a mesh). */
@@ -74,8 +96,7 @@ export function meshConfigEqual(a: MeshConfigSubset, b: MeshConfigSubset): boole
     a.scale === b.scale &&
     a.ground === b.ground &&
     a.floatHeight === b.floatHeight &&
-    a.elementSize === b.elementSize &&
-    a.meshRefinement === b.meshRefinement &&
+    zonesEqual(a.meshZones, b.meshZones) &&
     a.boundaryLayer === b.boundaryLayer &&
     flipEqual(a.flip, b.flip) &&
     multEqual(a.domainMult, b.domainMult) &&

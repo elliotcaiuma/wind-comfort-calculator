@@ -60,6 +60,7 @@ import {
   type DomainOffsets,
   type DomainPreset,
   type MeshRefinement,
+  type MeshZones,
   type QuantitySweep,
   type TurbulenceModel,
   FLUID_PRESETS,
@@ -129,7 +130,7 @@ import {
   type SyncKey,
 } from "../data/batchConfig";
 import { plyBytesToBase64, base64ToBytes } from "../data/plyBase64";
-import { formatBytes } from "../data/format";
+import { formatBytes, formatMetres } from "../data/format";
 import type * as THREE from "three";
 import type { MeshResult, SolveEvent, SolveEventName } from "../solve/contract";
 import {
@@ -672,6 +673,20 @@ export function makeWorkbench(
     preview.setMeshPreview(meshPreviewOn);
   });
 
+  // The "Wake region" toggle (Phase 7 S6b) — show/hide the predicted
+  // near-building refinement box (the amber wake box: placed bbox ± WAKE_MARGIN,
+  // clamped to the domain) in the SETUP 3D preview. Session display state like
+  // Mesh preview, OFF by default (it's a highlight, not the object). Created
+  // once here so it survives an object switch; appended into the Mesh section's
+  // body in buildPerObjectSection (under Boundary layer, above Mesh preview).
+  const { row: wakeRegionRow, tgl: wakeRegionTgl } = makeTglRow("Wake region");
+  let wakeRegionOn = false;
+  wakeRegionTgl.addEventListener("click", () => {
+    wakeRegionOn = !wakeRegionOn;
+    wakeRegionTgl.classList.toggle("active", wakeRegionOn);
+    preview.setWakeBox(wakeRegionOn);
+  });
+
   // The object switcher is a `<select>` dropdown (the viewer's case/velocity
   // picker, same shared skin) — the one-of-N choice that picks which object the
   // per-object settings + preview target. The option set changes as objects are
@@ -893,16 +908,27 @@ export function makeWorkbench(
    *  build AND refreshPreview — whichever runs last writes the same value). */
   async function renderMeshStatus(id: string, cfg: BakeConfig): Promise<void> {
     if (!meshStatusEl) return;
+    let builtOk = false;
     if (meshBuilding === id) {
       meshStatusEl.textContent = "building…";
-      return;
-    }
-    const built = await meshStore.get(id);
-    if (built && meshConfigEqual(meshConfigOf(cfg), built.builtFor)) {
-      meshStatusEl.textContent = fmtBuiltMesh(built.mesh);
     } else {
-      meshStatusEl.textContent = "not built";
+      const built = await meshStore.get(id);
+      const ok = !!(built && meshConfigEqual(meshConfigOf(cfg), built.builtFor));
+      meshStatusEl.textContent = ok ? fmtBuiltMesh(built!.mesh) : "not built";
+      builtOk = ok;
     }
+    // The "Mesh preview" toggle shows the BUILT wireframe — there is nothing to
+    // show until a mesh matches the setup (and none mid-build), so it is disabled
+    // until then. Act only on the enabled/disabled TRANSITION: enabling turns it
+    // on (show the fresh surface), disabling turns it off; the steady state
+    // leaves the user's on/off choice alone. Idempotent (called from the section
+    // build, the build-done handler, and refreshPreview — the last to run wins).
+    const currentlyEnabled = !meshPreviewTgl.disabled;
+    if (currentlyEnabled === builtOk) return;
+    meshPreviewTgl.disabled = !builtOk;
+    meshPreviewOn = builtOk;
+    meshPreviewTgl.classList.toggle("active", builtOk);
+    preview.setMeshPreview(builtOk);
   }
 
   /** Show the indeterminate bar + disable the button while any build is in
@@ -1343,8 +1369,10 @@ export function makeWorkbench(
     const flipState = document.createElement("span");
     flipState.className = "wb-flipstate";
     flipRow.appendChild(flipState);
-    const fmtM = (v: number): string =>
-      v >= 100 ? `${Math.round(v)}` : v >= 10 ? `${v.toFixed(1)}` : `${v.toFixed(2)}`;
+    // A metre value for the readouts (cell sizes + object size) — the shared
+    // data/format.ts seam (two decimals to 0.01 m, then 3-sig-fig scientific,
+    // so a sub-cm cell reads "4.00e-3" not "0.00").
+    const fmtM = formatMetres;
     const dimReadout = document.createElement("div");
     dimReadout.className = "wb-flipstate";
     // The scale-sanity warning (a ≥1000 m object is almost certainly a
@@ -1530,38 +1558,51 @@ export function makeWorkbench(
       commit();
     });
 
-    // ---- Mesh (per object) ----
-    // Refinement + boundary layer — the object's OWN bake settings (its
-    // BakeConfig, global to the object across workbenches), committed on
-    // change (no live preview — the mesh display doesn't change).
+    // ---- Mesh (per object) — three per-zone controllers (Phase 7 S6) ----
+    // Background / Wake / Surface, each an independent Coarse/Medium/Fine
+    // refinement + an element-size (m) slider (Background = the blockMesh base
+    // cell; Wake / Surface refine relative to it). + boundary layer. The
+    // object's OWN bake settings (its BakeConfig, global to the object across
+    // workbenches), committed on change (no live preview — the mesh display
+    // doesn't change).
     const meshGroup = collapsible("Mesh", "perobj-mesh", priorOpen);
     perObjHost.appendChild(meshGroup.det);
-    const { row: refineRow, slot: refineSlot } = makeLabelledRow("Surface refinement");
-    const { seg: refineSeg, btns: refineBtns } = makeSegGroup<MeshRefinement>(
-      [
-        ["coarse", "Coarse"],
-        ["medium", "Medium"],
-        ["fine", "Fine"],
-      ],
-      (v) => {
-        cfg.meshRefinement = v;
-        refineBtns.forEach((b, k) => b.classList.toggle("active", k === v));
+    const refineOpts: [MeshRefinement, string][] = [
+      ["coarse", "Coarse"],
+      ["medium", "Medium"],
+      ["fine", "Fine"],
+    ];
+    const meshZones = [
+      { label: "Background", zone: cfg.meshZones.background },
+      { label: "Wake", zone: cfg.meshZones.wake },
+      { label: "Surface", zone: cfg.meshZones.surface },
+    ];
+    for (const { label, zone } of meshZones) {
+      // a per-zone header so the six rows read as three controllers.
+      const header = document.createElement("div");
+      header.className = "wb-meshzone";
+      header.textContent = label;
+      meshGroup.body.appendChild(header);
+      const { row: zRefineRow, slot: zRefineSlot } = makeLabelledRow("refine");
+      const { seg: zSeg, btns: zBtns } = makeSegGroup<MeshRefinement>(refineOpts, (v) => {
+        zone.refine = v;
+        zBtns.forEach((b, k) => b.classList.toggle("active", k === v));
         commit();
         syncMeshEstimate(); // the shell term is level-dependent
-      }
-    );
-    refineSlot.appendChild(refineSeg);
-    refineBtns.forEach((b, v) => b.classList.toggle("active", v === cfg.meshRefinement));
-    // Element size — the background (blockMesh) cell in METRES, a SEPARATE,
-    // clearly-labelled knob from Coarse/Medium/Fine (which is the
-    // surface-refinement level). base = elementSize. Log-scale (0.05–50 m spans
-    // the sane range for a building-scale object). Changes the estimate (the
-    // base cell feeds every zone), so re-sync it live.
-    const elemRow = sliderRow("Element size", 0.05, 50, 1, " m", 2, { log: true });
-    wireCfgSlider(elemRow, () => cfg.elementSize, (v) => {
-      cfg.elementSize = v;
-      syncMeshEstimate();
-    }, false);
+      });
+      zRefineSlot.appendChild(zSeg);
+      zBtns.forEach((b, v) => b.classList.toggle("active", v === zone.refine));
+      meshGroup.body.appendChild(zRefineRow);
+      // this zone's element size (m) — Background is the blockMesh base cell;
+      // Wake / Surface are refined cells. Log-scale (0.05–50 m spans the sane
+      // range for a building-scale object). Changes the estimate, so re-sync.
+      const zSizeRow = sliderRow("cell size", 0.05, 50, 1, " m", 2, { log: true });
+      wireCfgSlider(zSizeRow, () => zone.size, (v) => {
+        zone.size = v;
+        syncMeshEstimate();
+      }, false);
+      meshGroup.body.appendChild(zSizeRow.row);
+    }
     const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
     blTgl.classList.toggle("active", cfg.boundaryLayer);
     blTgl.addEventListener("click", () => {
@@ -1590,13 +1631,7 @@ export function makeWorkbench(
       );
       const off = multiplierOffsets(placed, cfg.domainMult, cfg.domainInc, cfg.ground);
       const b = meshCellBreakdown(
-        meshEstimateArgs(
-          placed,
-          off,
-          baseSA * cfg.scale * cfg.scale,
-          cfg.meshRefinement,
-          cfg.elementSize
-        )
+        meshEstimateArgs(placed, off, baseSA * cfg.scale * cfg.scale, cfg.meshZones)
       );
       estReadout.textContent =
         `~${b.total.toLocaleString("en-US")} cells` +
@@ -1604,11 +1639,22 @@ export function makeWorkbench(
           ? ` — over the ${MAX_MESH_CELLS.toLocaleString("en-US")}-cell solver cap`
           : "");
       estReadout.classList.toggle("over", b.total > MAX_MESH_CELLS);
-      // surface FIRST — it's the refined element the surface-refinement level
-      // controls (background is the Element-size slider's cell), so a
-      // Coarse/Medium/Fine pick visibly changes the leading value.
+      // background → wake → surface (the zone order — matches the three
+      // controllers above and the built-mesh status readout). The wake/surface
+      // values are the MESHED cells (base/2^level); when a zone's requested size
+      // lands off a power-of-2 ratio of the background it snaps to the nearest
+      // level, so the readout shows reality + notes the snap (spec S6: "the
+      // readout notes the clamp").
+      const snapped = [
+        b.clamped.wake ? "wake" : null,
+        b.clamped.surface ? "surface" : null,
+      ].filter((z): z is string => z !== null);
       meshPlanReadout.textContent =
-        `surface ${fmtM(b.surfaceCell)} m · wake ${fmtM(b.wakeCell)} m · background ${fmtM(b.baseCell)} m`;
+        `background ${fmtM(b.baseCell)} m · wake ${fmtM(b.wakeCell)} m · surface ${fmtM(b.surfaceCell)} m` +
+        (snapped.length ? ` — ${snapped.join(" + ")} snapped to a base level` : "");
+      meshPlanReadout.title = snapped.length
+        ? "wake/surface refine relative to the background in whole levels — a size off a power-of-2 ratio snaps to the nearest level; the value shown is the cell the mesh will actually have"
+        : "";
     }
     // ---- Build Mesh (Phase 7 S3) ----
     // A first-class, user-controlled meshing step: a mesh-only server job
@@ -1658,7 +1704,7 @@ export function makeWorkbench(
         meshBuilding = null;
         renderMeshProgress();
         if (meshStatusEl)
-          meshStatusEl.textContent = `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — coarsen the refinement, shrink the Domain, or reduce the Scale`;
+          meshStatusEl.textContent = `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — enlarge the Background cell size, shrink the Domain, or reduce the Scale`;
         return;
       }
       try {
@@ -1727,9 +1773,8 @@ export function makeWorkbench(
       });
     }
     meshGroup.body.append(
-      refineRow,
-      elemRow.row,
       blRow,
+      wakeRegionRow, // the predicted wake box — under Boundary layer, above Mesh preview
       meshPreviewRow,
       meshPlanReadout,
       estReadout,
@@ -2826,8 +2871,7 @@ export function makeWorkbench(
     placed: BBox,
     domain: DomainOffsets,
     surfaceArea: number,
-    refinement: MeshRefinement,
-    elementSize: number
+    zones: MeshZones
   ): MeshEstimateInput {
     const w = placed.max[0]! - placed.min[0]!;
     const d = placed.max[1]! - placed.min[1]!;
@@ -2840,8 +2884,7 @@ export function makeWorkbench(
         h + domain.pz + domain.nz,
       ],
       surfaceArea,
-      refinement,
-      elementSize,
+      zones,
     };
   }
 
@@ -2849,12 +2892,9 @@ export function makeWorkbench(
     placed: BBox,
     domain: DomainOffsets,
     surfaceArea: number,
-    refinement: MeshRefinement,
-    elementSize: number
+    zones: MeshZones
   ): number {
-    return meshCellBreakdown(
-      meshEstimateArgs(placed, domain, surfaceArea, refinement, elementSize)
-    ).total;
+    return meshCellBreakdown(meshEstimateArgs(placed, domain, surfaceArea, zones)).total;
   }
 
   /** Raw PLY area per object id (file units) — a 16-job sweep parses the
@@ -2895,13 +2935,7 @@ export function makeWorkbench(
       cfg.floatHeight,
       cfg.ground
     );
-    return meshCellsFor(
-      placed,
-      cfg.domain,
-      raw * cfg.scale * cfg.scale,
-      cfg.meshRefinement,
-      cfg.elementSize
-    );
+    return meshCellsFor(placed, cfg.domain, raw * cfg.scale * cfg.scale, cfg.meshZones);
   }
 
   /** Run one spec end-to-end: resolve the object, POST it, stream it to a
@@ -2947,7 +2981,7 @@ export function makeWorkbench(
     if (est !== null && est > MAX_MESH_CELLS) {
       failLocal(
         spec,
-        `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — coarsen the Mesh refinement, shrink the Domain, or reduce the Scale in SETUP`
+        `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — enlarge the Background cell size, shrink the Domain, or reduce the Scale in SETUP`
       );
       return;
     }

@@ -40,6 +40,7 @@ import {
   type DomainMultipliers,
   type DomainOffsets,
   type Flip,
+  type MeshZones,
 } from "../src/data/bakeConfig";
 import { foamToThree, type BBox, type Vec3 } from "../src/viewer/geometry";
 
@@ -193,14 +194,19 @@ describe("defaultBakeConfig", () => {
     expect(defaultBakeConfig("obj-9", 1000, 123).scale).toBe(0.001); // mm PLY (at threshold)
     expect(defaultBakeConfig("obj-9", 42000, 123).scale).toBe(0.001); // mm PLY
   });
-  it("defaults the mesh + solver detail (medium, boundary layer, k-ω SST, 500 iters)", () => {
+  it("defaults the per-zone mesh + solver detail (bg coarse, wake/surface medium, k-ω SST, 500 iters)", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
-    expect(c.meshRefinement).toBe("medium");
+    // every zone seeds in METRES at the placed maxDim/20 (4/20 = 0.2 m here);
+    // background is the coarsest (coarse = the size as-is), wake + surface medium.
+    const seed = defaultElementSizeForMaxDim(4);
+    expect(c.meshZones).toEqual({
+      background: { size: seed, refine: "coarse" },
+      wake: { size: seed, refine: "medium" },
+      surface: { size: seed, refine: "medium" },
+    });
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
     expect(c.iterations).toBe(500);
-    // element size is seeded in METRES at maxDim/20 (the old maxDim/20, now absolute)
-    expect(c.elementSize).toBeCloseTo(defaultElementSizeForMaxDim(4), 6);
   });
   it("starts with all three wind sweeps OFF (each object runs its base value alone)", () => {
     // off = the single base value; end/steps are pre-seeded so the first ON run
@@ -262,29 +268,46 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.domain).toEqual(defaults.domain);
     expect(c.domainMult).toEqual(DEFAULT_DOMAIN_MULT); // a pre-mult record falls back to 3×
     expect(c.domainInc).toEqual(ZERO_DOMAIN_INC); // a pre-inc record falls back to 0 m
-    expect(c.meshRefinement).toBe("medium");
+    // a pre-S6 record (no meshZones, no legacy elementSize) migrates to the
+    // per-zone defaults (bg coarse, wake/surface medium, all at the bg seed).
+    expect(c.meshZones).toEqual(defaults.meshZones);
     expect(c.boundaryLayer).toBe(true);
     expect(c.turbulenceModel).toBe("kOmegaSST");
     expect(c.iterations).toBe(500);
   });
 
   it("a fully-specified saved config keeps its own mesh/solver values", () => {
+    const zones: MeshZones = {
+      background: { size: 3, refine: "coarse" },
+      wake: { size: 3, refine: "fine" },
+      surface: { size: 2, refine: "fine" },
+    };
     const full: Partial<BakeConfig> = {
-      meshRefinement: "fine",
+      meshZones: zones,
       boundaryLayer: false,
       turbulenceModel: "kEpsilon",
       iterations: 1500,
     };
     const c = coalesceBakeConfig(full, defaults);
-    expect(c.meshRefinement).toBe("fine");
+    expect(c.meshZones).toEqual(zones);
     expect(c.boundaryLayer).toBe(false);
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(1500);
   });
 
-  it("a stale record (no elementSize) falls back to the maxDim/20 seed, a saved one wins", () => {
-    expect(coalesceBakeConfig({ objectId: "obj-9" }, defaults).elementSize).toBeCloseTo(0.2, 6);
-    expect(coalesceBakeConfig({ elementSize: 10 }, defaults).elementSize).toBe(10);
+  it("a pre-S6 record (elementSize + meshRefinement) migrates to the per-zone model", () => {
+    // nothing legacy → the per-zone defaults; a legacy size + refine lands on
+    // background=coarse / wake=medium / surface=<refine>, all at the legacy size.
+    expect(coalesceBakeConfig({ objectId: "obj-9" }, defaults).meshZones).toEqual(defaults.meshZones);
+    const legacy = coalesceBakeConfig(
+      { elementSize: 10, meshRefinement: "fine" } as unknown as Partial<BakeConfig>,
+      defaults
+    );
+    expect(legacy.meshZones).toEqual({
+      background: { size: 10, refine: "coarse" },
+      wake: { size: 10, refine: "medium" },
+      surface: { size: 10, refine: "fine" },
+    });
   });
 
   it("a pre-sweep record back-fills all three wind sweeps from the defaults (off)", () => {
@@ -622,13 +645,13 @@ describe("fluid phase (per-object density + viscosity)", () => {
     expect(parseEmbeddedBakeConfig({ fluid: null }, "o")?.fluid).toEqual(FLUID_PRESETS.air);
     expect(parseEmbeddedBakeConfig({}, "o")?.fluid).toEqual(FLUID_PRESETS.air); // absent
   });
-  it("parseEmbeddedBakeConfig accepts elementSize (lenient numeric > 0, else the seed)", () => {
-    expect(parseEmbeddedBakeConfig({ elementSize: 10 }, "o")?.elementSize).toBe(10);
-    expect(parseEmbeddedBakeConfig({}, "o")?.elementSize).toBe(DEFAULT_ELEMENT_SIZE_M);
-    expect(parseEmbeddedBakeConfig({ elementSize: 0 }, "o")?.elementSize).toBe(
+  it("parseEmbeddedBakeConfig accepts elementSize (migrates to the per-zone background size)", () => {
+    expect(parseEmbeddedBakeConfig({ elementSize: 10 }, "o")?.meshZones.background.size).toBe(10);
+    expect(parseEmbeddedBakeConfig({}, "o")?.meshZones.background.size).toBe(DEFAULT_ELEMENT_SIZE_M);
+    expect(parseEmbeddedBakeConfig({ elementSize: 0 }, "o")?.meshZones.background.size).toBe(
       DEFAULT_ELEMENT_SIZE_M
     ); // ≤ 0 → default
-    expect(parseEmbeddedBakeConfig({ elementSize: "x" }, "o")?.elementSize).toBe(
+    expect(parseEmbeddedBakeConfig({ elementSize: "x" }, "o")?.meshZones.background.size).toBe(
       DEFAULT_ELEMENT_SIZE_M
     ); // non-number → default
   });

@@ -13,7 +13,12 @@ import {
   placeFlipped,
   scaleBox,
 } from "../src/data/bakeConfig";
-import { meshBuildConfig, meshConfigEqual, meshConfigOf } from "../src/data/meshConfig";
+import {
+  meshBuildConfig,
+  meshConfigEqual,
+  meshConfigOf,
+  type MeshConfigSubset,
+} from "../src/data/meshConfig";
 import type { BBox } from "../src/viewer/geometry";
 
 // A grounded tower, base at z=0, centred in x/y — the same fixture shape as
@@ -31,8 +36,11 @@ describe("meshConfigOf", () => {
       floatHeight: cfg.floatHeight,
       domainMult: { ...cfg.domainMult },
       domainInc: { ...cfg.domainInc },
-      elementSize: cfg.elementSize,
-      meshRefinement: cfg.meshRefinement,
+      meshZones: {
+        background: { ...cfg.meshZones.background },
+        wake: { ...cfg.meshZones.wake },
+        surface: { ...cfg.meshZones.surface },
+      },
       boundaryLayer: cfg.boundaryLayer,
     });
     // mutating the source's composites must NOT leak into the stored subset
@@ -110,16 +118,33 @@ describe("meshConfigEqual", () => {
     ).toBe(false);
   });
 
-  it("catches an element-size / refinement / boundary-layer change", () => {
+  it("catches a zone size / refine / boundary-layer change", () => {
     expect(
-      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, elementSize: 4 }))
+      meshConfigEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, meshZones: { ...base.meshZones, background: { size: 4, refine: "coarse" } } })
+      )
     ).toBe(false);
     expect(
-      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, meshRefinement: "fine" }))
+      meshConfigEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, meshZones: { ...base.meshZones, surface: { ...base.meshZones.surface, refine: "fine" } } })
+      )
     ).toBe(false);
     expect(
       meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, boundaryLayer: false }))
     ).toBe(false);
+  });
+
+  it("treats a pre-S6 stored subset (no meshZones) as superseded, not a crash", () => {
+    // A S3-era IndexedDB `builtFor` has the old shape (elementSize +
+    // meshRefinement, no meshZones). zonesEqual must return false (its mesh was
+    // built under the old recipe — superseded), NOT dereference undefined and
+    // throw: the first SETUP visit after the S6 update would otherwise crash in
+    // renderMeshStatus → meshConfigEqual.
+    const legacy = { ...meshConfigOf(base), meshZones: undefined } as unknown as MeshConfigSubset;
+    expect(meshConfigEqual(meshConfigOf(base), legacy)).toBe(false);
+    expect(meshConfigEqual(legacy, meshConfigOf(base))).toBe(false);
   });
 });
 

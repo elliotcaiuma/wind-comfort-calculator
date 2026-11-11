@@ -22,8 +22,7 @@ export function meshConfigSubset(config) {
     floatHeight: config.floatHeight,
     domainMult: config.domainMult,
     domainInc: config.domainInc,
-    elementSize: config.elementSize,
-    meshRefinement: config.meshRefinement,
+    meshZones: config.meshZones,
     boundaryLayer: config.boundaryLayer,
   };
 }

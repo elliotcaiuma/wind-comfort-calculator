@@ -22,8 +22,11 @@ const CONFIG = {
   floatHeight: 0,
   domainMult: { px: 3, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 },
   domainInc: { px: 0, nx: 0, py: 0, ny: 0, pz: 0, nz: 0 },
-  elementSize: 2,
-  meshRefinement: "medium",
+  meshZones: {
+    background: { size: 2, refine: "coarse" },
+    wake: { size: 2, refine: "medium" },
+    surface: { size: 2, refine: "medium" },
+  },
   boundaryLayer: true,
   windSpeed: 10,
   windAzimuth: 90,
@@ -56,8 +59,20 @@ test("meshKeyOf changes when any mesh-relevant field changes", () => {
   const base = meshKeyOf(CONFIG, PLY);
   assert.notEqual(base, meshKeyOf({ ...CONFIG, scale: 2 }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, flip: { x: 0, y: 0, z: 0 } }, PLY));
-  assert.notEqual(base, meshKeyOf({ ...CONFIG, elementSize: 3 }, PLY));
-  assert.notEqual(base, meshKeyOf({ ...CONFIG, meshRefinement: "fine" }, PLY));
+  assert.notEqual(
+    base,
+    meshKeyOf(
+      { ...CONFIG, meshZones: { ...CONFIG.meshZones, background: { size: 3, refine: "coarse" } } },
+      PLY,
+    ),
+  );
+  assert.notEqual(
+    base,
+    meshKeyOf(
+      { ...CONFIG, meshZones: { ...CONFIG.meshZones, surface: { size: 2, refine: "fine" } } },
+      PLY,
+    ),
+  );
   assert.notEqual(base, meshKeyOf({ ...CONFIG, boundaryLayer: false }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, domainMult: { px: 4, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 } }, PLY));
   assert.notEqual(base, meshKeyOf(CONFIG, Buffer.from("different ply")));
@@ -69,11 +84,10 @@ test("meshConfigSubset carries only the mesh-relevant fields", () => {
     "boundaryLayer",
     "domainInc",
     "domainMult",
-    "elementSize",
     "flip",
     "floatHeight",
     "ground",
-    "meshRefinement",
+    "meshZones",
     "scale",
   ]);
 });

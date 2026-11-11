@@ -132,14 +132,19 @@ def main(argv: list[str] | None = None) -> int:
     info = json.loads((args.case / "case_info.json").read_text())
     base = float(info["base_cell"])
     level = int(info["build_level"])
+    # per-zone cells (Phase 7 S6) — make_case.py stores wake_cell / surface_cell;
+    # fall back to the pre-S6 recipe (wake = base/2, surface = base/2^level) for
+    # a case built before those fields existed.
+    wake = float(info.get("wake_cell", base / 2.0))
+    surface = float(info.get("surface_cell", base / (2.0 ** level)))
 
     sidecar = {
         **quality,
         "key": args.key,
         "method": METHOD,
         "base": base,
-        "wake": base / 2.0,
-        "surface": base / (2.0 ** level),
+        "wake": wake,
+        "surface": surface,
         "created": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -153,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"building surface: {len(tri)} triangles, "
         f"{sidecar.get('cells', '?')} cells, "
-        f"base {base} / wake {base/2} / surface {base/(2**level)} m"
+        f"base {base} / wake {wake} / surface {surface} m"
     )
     return 0
 

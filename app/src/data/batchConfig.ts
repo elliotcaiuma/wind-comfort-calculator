@@ -269,7 +269,11 @@ export function applySyncFields(
         out.domainInc = { ...src.domainInc };
         break;
       case "refinement":
-        out.meshRefinement = src.meshRefinement;
+        out.meshZones = {
+          background: { ...src.meshZones.background },
+          wake: { ...src.meshZones.wake },
+          surface: { ...src.meshZones.surface },
+        };
         break;
       case "boundary":
         out.boundaryLayer = src.boundaryLayer;

@@ -1240,6 +1240,18 @@
         font-variant-numeric: tabular-nums;
         margin-top: 0.35rem;
       }
+      /* Mesh section (SETUP): the per-zone header (Background / Wake / Surface)
+         — a muted, letter-spaced sub-label that groups each zone's refine +
+         cell-size rows, so the six controls read as three independent
+         controllers. (Phase 7 S6.) */
+      .wb-meshzone {
+        margin-top: 0.5rem;
+        font-size: 0.72rem;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        opacity: 0.55;
+      }
       /* Fluid phase (SETUP): the derived ν readout — same small tabular line
          as the mesh-cell estimate — + the muted honest-scope hint. */
       .wb-fluidnu {

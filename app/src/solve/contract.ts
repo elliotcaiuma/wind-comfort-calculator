@@ -47,11 +47,11 @@ export interface MeshResult {
   key: string;
   /** Total snapped-mesh cells (from checkMesh). */
   cells: number;
-  /** Background hex cell size (m) — `base = elementSize` (m). */
+  /** Background hex cell size (m) = the Background zone cell (the blockMesh base). */
   base: number;
-  /** Wake-box cell size (m) = base/2. */
+  /** Wake-box cell size (m) = the Wake zone cell (refines relative to the background). */
   wake: number;
-  /** Surface (refinementSurfaces) cell size (m) = base / 2^level. */
+  /** Surface (refinementSurfaces) cell size (m) = the Surface zone cell. */
   surface: number;
   /** The meshing method ("snappyHexMesh (refined)"). */
   method: string;

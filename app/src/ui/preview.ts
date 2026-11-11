@@ -20,6 +20,7 @@ import {
   type BakeConfig,
 } from "../data/bakeConfig";
 import { objectStore } from "../data/objectStore";
+import { wakeBoxOf } from "../data/meshPreview";
 import { parseBuildingPly } from "../viewer/building";
 import {
   bboxCenter,
@@ -75,6 +76,12 @@ export interface PreviewHandle {
    *  persists). The wireframe is the refined building surface (the snappy wall
    *  patch) set by `setSurfaceMesh`; toggling only flips its visibility. */
   setMeshPreview: (visible: boolean) => void;
+  /** Show / hide the predicted near-building refinement (wake) box — the workbench's
+   *  "Wake region" toggle, session display state (off by default, not part of the
+   *  `BakeConfig`). The box is the placed bbox ± WAKE_MARGIN clamped to the domain
+   *  (the same `wakeBoxOf` seam the cell estimate's wake term uses), rebuilt on
+   *  every config change; toggling only flips its visibility. */
+  setWakeBox: (visible: boolean) => void;
   /** Set (or clear) the refined-surface wireframe from a built surface PLY.
    *  `null` removes it. The PLY is the placed FOAM surface (already scaled /
    *  flipped / seated by make_case.py), so its vertices map straight through
@@ -153,16 +160,22 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   // per-object preview objects, each recreated by the control that changes it.
   let objMesh: THREE.Mesh | null = null;
   let domBox: THREE.LineSegments | null = null;
+  let wakeBox: THREE.LineSegments | null = null;
   let surfaceMesh: THREE.LineSegments | null = null;
   let windArrow: THREE.ArrowHelper | null = null;
   // the "Mesh preview" toggle (workbench session state) — on by default, so a
   // built surface wireframe shows the moment `setSurfaceMesh` sets it.
   let meshPreviewVisible = true;
+  // the "Wake region" toggle (workbench session state) — off by default (opt-in);
+  // the predicted near-building refinement box is a highlight, not the object.
+  let wakeBoxVisible = false;
 
   // The refined-surface wireframe colour: the palette's light `text` (#e6edf3)
   // — a crisp CAD-style edge over the grey solid, distinct from the blue
-  // (accent) domain box and never the amber (warning) the old wake box used.
+  // (accent) domain box. The wake box is the warning-amber (0xe8b45a) the UI-GUIDE
+  // assigns the near-building refinement region (nested inside the blue domain box).
   const SURFACE_EDGE_COLOR = 0xe6edf3;
+  const WAKE_COLOR = 0xe8b45a;
 
   function disposeSurface(): void {
     if (surfaceMesh) {
@@ -252,6 +265,26 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     handles.scene.add(domBox);
   }
 
+  // The predicted near-building refinement (wake) box — the placed bbox padded
+  // WAKE_MARGIN per face, clamped to the domain (the pure `wakeBoxOf` seam; the
+  // SAME region the cell estimate's wake term + make_case.py's `wake_box` cover).
+  // Amber, nested inside the blue domain box; hidden unless the "Wake region"
+  // toggle is on (rebuilt on every config change so it tracks the object).
+  function rebuildWakeBox(): void {
+    if (!st) return;
+    if (wakeBox) {
+      handles.scene.remove(wakeBox);
+      disposeLine(wakeBox);
+      wakeBox = null;
+    }
+    const placed = placedBox(st);
+    const offsets = multiplierOffsets(placed, st.config.domainMult, st.config.domainInc, st.config.ground);
+    const dom = domainBox(placed, offsets, st.config.ground);
+    wakeBox = new THREE.Box3Helper(threeBox3(wakeBoxOf(placed, dom)), new THREE.Color(WAKE_COLOR));
+    wakeBox.visible = wakeBoxVisible;
+    handles.scene.add(wakeBox);
+  }
+
   // The freestream wind arrow: an arrow whose tail sits a short gap upstream of
   // the OBJECT's upwind face and whose head points AT the object (the flow
   // travels toward it). It scales with the OBJECT, not the domain — a
@@ -286,6 +319,7 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   function rebuildAll(): void {
     rebuildMesh();
     rebuildDomainBox();
+    rebuildWakeBox();
     rebuildWindArrow();
   }
 
@@ -310,6 +344,11 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       handles.scene.remove(domBox);
       disposeLine(domBox);
       domBox = null;
+    }
+    if (wakeBox) {
+      handles.scene.remove(wakeBox);
+      disposeLine(wakeBox);
+      wakeBox = null;
     }
     disposeSurface();
     if (windArrow) {
@@ -390,6 +429,10 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     setMeshPreview: (visible) => {
       meshPreviewVisible = visible;
       if (surfaceMesh) surfaceMesh.visible = visible;
+    },
+    setWakeBox: (visible) => {
+      wakeBoxVisible = visible;
+      if (wakeBox) wakeBox.visible = visible;
     },
     setSurfaceMesh,
   };

@@ -261,14 +261,18 @@ describe("bakeConfigForJob (one job → the POSTed BakeConfig)", () => {
       spec,
       cfg({
         ...bake,
-        meshRefinement: "fine",
+        meshZones: {
+          background: { size: 2, refine: "coarse" },
+          wake: { size: 2, refine: "medium" },
+          surface: { size: 2, refine: "fine" },
+        },
         boundaryLayer: false,
         turbulenceModel: "kEpsilon",
         iterations: 800,
       }),
       rawBbox
     );
-    expect(c.meshRefinement).toBe("fine");
+    expect(c.meshZones.surface.refine).toBe("fine");
     expect(c.boundaryLayer).toBe(false);
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(800);
@@ -287,7 +291,11 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     windAzimuth: 75,
     scale: 4,
     domainMult: { px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 },
-    meshRefinement: "fine",
+    meshZones: {
+      background: { size: 3, refine: "coarse" },
+      wake: { size: 3, refine: "fine" },
+      surface: { size: 3, refine: "fine" },
+    },
     boundaryLayer: false,
     sweepSpeed: { enabled: true, end: 20, steps: 2 },
     sweepTheta: { enabled: true, end: 150, steps: 3 },
@@ -307,7 +315,7 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     expect(out.scale).toBe(4);
     expect(out.domainMult).toEqual({ px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 });
     // the rest keeps the destination's own values
-    expect(out.meshRefinement).toBe("medium");
+    expect(out.meshZones).toEqual(dst.meshZones);
     expect(out.boundaryLayer).toBe(true);
     expect(out.turbulenceModel).toBe("kOmegaSST");
     expect(out.fluid).toEqual(FLUID_PRESETS.air); // dst keeps its own fluid
@@ -378,7 +386,7 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     expect(out.windSpeed).toBe(12);
     expect(out.scale).toBe(4);
     expect(out.domainMult).toEqual({ px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 });
-    expect(out.meshRefinement).toBe("fine");
+    expect(out.meshZones).toEqual(src.meshZones);
     expect(out.boundaryLayer).toBe(false);
     expect(out.sweepSpeed).toEqual({ enabled: true, end: 20, steps: 2 });
     expect(out.sweepTheta).toEqual({ enabled: true, end: 150, steps: 3 });

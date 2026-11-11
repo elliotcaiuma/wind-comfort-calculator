@@ -13,8 +13,11 @@ const CONFIG = {
   windSpeed: 10,
   windAzimuth: 90,
   windElevation: 0,
-  meshRefinement: "medium",
-  elementSize: 2,
+  meshZones: {
+    background: { size: 2, refine: "coarse" },
+    wake: { size: 2, refine: "medium" },
+    surface: { size: 2, refine: "medium" },
+  },
   boundaryLayer: true,
   turbulenceModel: "kOmegaSST",
   iterations: 500,
@@ -36,8 +39,7 @@ test("configToArgs maps every BakeConfig field to a make_case.py arg", () => {
     argv.slice(argv.indexOf("--domain-offsets") + 1, argv.indexOf("--domain-offsets") + 7),
     ["0.15", "0.15", "0.2", "0.2", "0.15", "0"],
   );
-  assert.equal(arg(argv, "--mesh-refinement"), "medium");
-  assert.equal(arg(argv, "--element-size"), "2");
+  assert.equal(arg(argv, "--mesh-zones"), JSON.stringify(CONFIG.meshZones));
   assert.equal(arg(argv, "--speed"), "10");
   assert.equal(arg(argv, "--az"), "90");
   assert.equal(arg(argv, "--el"), "0");

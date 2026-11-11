@@ -99,12 +99,28 @@ K_REF = 0.09375     # = 1.5 * (0.01 * 25)^2
 OMEGA_REF = 63.8    # cube case inlet omega at U_REF
 WAKE_MARGIN = 15.0  # m, perpendicular wake-box extension beyond the building
 
-# Geometry mode: the viewer's meshRefinement (coarse/medium/fine) → the snappy
-# build level around the building. base-cell is the absolute element size in
-# metres via --element-size (default 2 m — the client always passes the config's
-# metre value, so this default is only for direct CLI use).
-MESH_REFINEMENT_LEVEL = {"coarse": 2, "medium": 3, "fine": 4}
-DEFAULT_ELEMENT_SIZE_M = 2.0
+# Geometry mode: the three per-zone mesh controls (Phase 7 S6). Each zone is a
+# base size (m) + a Coarse/Medium/Fine refinement; a zone's cell = size / 2^level
+# (ZONE_REFINE_LEVEL: coarse 0 / medium 1 / fine 2). Background = the blockMesh
+# base cell (the coarsest — it defines the domain lattice); Wake / Surface refine
+# RELATIVE to it (snappy levels are relative to the base, so a zone coarser than
+# the background clamps to it — the client estimate mirrors this).
+ZONE_REFINE_LEVEL = {"coarse": 0, "medium": 1, "fine": 2}
+
+
+def zone_cell(zone: dict) -> float:
+    """A zone's cell size (m) = its base size / 2^level(refine)."""
+    return zone["size"] / (2.0 ** ZONE_REFINE_LEVEL[zone["refine"]])
+
+
+def refine_level(base_cell: float, cell: float) -> int:
+    """The snappy refinement level RELATIVE to the base for a zone whose cell is
+    `cell`. A zone coarser than the base clamps to the base (snappy can't
+    un-refine below it); the client estimate uses the same round(log2) rule."""
+    if base_cell <= 0 or cell >= base_cell:
+        return 0
+    return max(0, int(round(math.log2(base_cell / cell))))
+
 
 # Filled by finalise (wall patch names are only known after snappyHexMesh).
 FINALISE_TOKENS = frozenset(
@@ -344,8 +360,17 @@ def prepare(args: argparse.Namespace) -> Path:
             "y": (dom_b[0][1], dom_b[1][1]),
             "z": (dom_b[0][2], dom_b[1][2]),
         }
-        build_level = MESH_REFINEMENT_LEVEL[args.mesh_refinement]
-        base = args.element_size
+        zones = json.loads(args.mesh_zones)
+        base = zone_cell(zones["background"])
+        build_level = refine_level(base, zone_cell(zones["surface"]))
+        wake_level = refine_level(base, zone_cell(zones["wake"]))
+        # the MESHED cells (base/2^level, whole snappy levels) — what snappy
+        # actually builds. A zone off a power-of-2 ratio of the base snaps to the
+        # nearest level, so these can differ from the requested zone cells; store
+        # THESE (not the request) so the S3 "actual" readout (postprocess_mesh.py)
+        # reports reality. The estimate (meshEstimate.ts) mirrors this exactly.
+        wake_cell = base / (2.0 ** wake_level)
+        surface_cell = base / (2.0 ** build_level)
         # Interactive solves stream residuals live and only need the FINAL field
         # for the cache — write it once at endTime. (The registry pre-bake keeps
         # 100-iter checkpoints for restart.) This also fixes reconstructPar's
@@ -355,8 +380,7 @@ def prepare(args: argparse.Namespace) -> Path:
             "object_id": args.object_id,
             "flip": {"x": flip.x, "y": flip.y, "z": flip.z},
             "scale": args.scale,
-            "mesh_refinement": args.mesh_refinement,
-            "element_size_m": args.element_size,
+            "mesh_zones": zones,
             "domain_offsets": {
                 "px": offsets.px, "nx": offsets.nx, "py": offsets.py,
                 "ny": offsets.ny, "pz": offsets.pz, "nz": offsets.nz,
@@ -364,8 +388,7 @@ def prepare(args: argparse.Namespace) -> Path:
         }
         mode_label = (
             f"geometry {Path(args.geometry).name} "
-            f"(scale {args.scale}, flip {flip.x}/{flip.y}/{flip.z}, "
-            f"{args.mesh_refinement})"
+            f"(scale {args.scale}, flip {flip.x}/{flip.y}/{flip.z})"
         )
     else:
         if args.building not in reg["buildings"]:
@@ -378,6 +401,11 @@ def prepare(args: argparse.Namespace) -> Path:
         dom = domain_box(Lx, Ly, Lz, args.domain_factor)
         build_level = args.build_level
         base = args.base_cell
+        # registry mode has no per-zone controls: the wake box refines one level
+        # off the base and the surface to --build-level (the pre-S6 recipe).
+        wake_cell = base / 2.0
+        surface_cell = base / (2.0 ** build_level)
+        wake_level = 1
         write_interval = WRITE_INTERVAL
         mode_label = f"{args.building}/{args.facade}"
 
@@ -460,6 +488,7 @@ def prepare(args: argparse.Namespace) -> Path:
         "LIFT_DIR": fvec(lift),
         "PITCH_DIR": fvec(side),
         "BLDG_LEVEL": f"{build_level} {build_level}",
+        "WAKE_LEVEL": str(wake_level),
         "WAKE_MIN": fvec(wmin),
         "WAKE_MAX": fvec(wmax),
         "LOC": fvec(loc),
@@ -506,11 +535,14 @@ def prepare(args: argparse.Namespace) -> Path:
         "pressure_anchor": anchor,
         "domain": {ax: list(v) for ax, v in dom.items()},
         "base_cell": base,
+        "wake_cell": wake_cell,
+        "surface_cell": surface_cell,
         "wake_box": {"min": list(wmin), "max": list(wmax)},
         "locationInMesh": list(loc),
         "iters": args.iters,
         "procs": args.procs,
         "build_level": build_level,
+        "wake_level": wake_level,
         "rho_kgm3": reg["rho_kgm3"],
         "n_triangles": ntri,
     }
@@ -604,11 +636,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--domain-offsets", nargs=6, type=float,
                     metavar=("PX", "NX", "PY", "NY", "PZ", "NZ"),
                     help="six domain clearances in m (geometry mode)")
-    ap.add_argument("--mesh-refinement", choices=["coarse", "medium", "fine"],
-                    default="medium",
-                    help="geometry-mode mesh density (-> snappy build level 2/3/4)")
-    ap.add_argument("--element-size", type=float, default=DEFAULT_ELEMENT_SIZE_M,
-                    help="background cell size in metres (default 2 m)")
+    ap.add_argument("--mesh-zones",
+                    help='geometry-mode per-zone mesh controls (JSON): '
+                         '{"background":{"size":m,"refine":"coarse|medium|fine"},'
+                         '"wake":{...},"surface":{...}}')
     args = ap.parse_args(argv)
 
     case = Path(args.case_dir).expanduser()
@@ -617,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
         finalise(case, walls)
         return 0
     if args.geometry:
-        for req in ("object_id", "speed", "az", "domain_offsets"):
+        for req in ("object_id", "speed", "az", "domain_offsets", "mesh_zones"):
             if getattr(args, req) is None:
                 ap.error(f"--{req.replace('_', '-')} is required for --geometry")
     else:

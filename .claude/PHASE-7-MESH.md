@@ -63,8 +63,59 @@ when the current config still equals `builtFor`.
 - [x] **S1 — Element size config** (frontend + estimate + backend)
 - [x] **S2 — Mesh-only job + surface extraction + mesh cache** (backend)
 - [x] **S3 — Build Mesh button + progress + wireframe preview + remove amber box** (frontend)
-- [ ] **S4 — Solve reuse + "new replaces old"** (integration)
+- [ ] **S4 — Solve reuse + "new replaces old"** (integration). SOLVING detects a
+  pre-built mesh whose `meshKey` matches the config and **skips meshing**, reusing
+  it (the mesh was built in SETUP before solving). A fresh build **replaces** the
+  stored mesh and shows a **pop-up warning** ("the previous mesh was replaced").
+  User note 2026-11-10: building the mesh first means the free-air / "not solved
+  yet" warning is a solve-time concern only, not a mesh-time one.
 - [ ] **S5 — Method dropdown stub + docs + cleanup**
+
+## S6 (2026-11-10) — Per-zone mesh control (rework of single Element size + Refinement)
+
+**User decision (confirmed 2026-11-10):** replace the single *Element size* slider
++ single *Coarse/Medium/Fine* with **three per-zone controllers** — one each for the
+three zones the readout already names (**Background / Wake / Surface**) — each with
+its **own Coarse/Medium/Fine selector AND its own Element-size (m) slider** (6
+controls). Plus a **Show wake region** button (under Boundary layer, above Mesh
+preview). Also: scientific-notation for tiny cell sizes, Mesh preview disabled until
+a mesh is built, and the over-cap hint corrected (it said "coarsen the refinement";
+the real lever is a bigger *background* cell).
+
+### Semantics (the contract shared by the estimate and the solver)
+- A zone's cell = `zone.size / 2^level(zone.refine)`, `level = coarse 0 / medium 1 /
+  fine 2` (coarse = the size as-is; fine = 4× finer).
+- **Background** = the `blockMesh` base (the coarsest cell; refine defaults `coarse`).
+- **Wake / Surface** refine *relative* to the background: level =
+  `max(0, round(log2(bgCell / zoneCell)))` — a zone coarser than the background
+  clamps to it (snappy can't un-refine); the readout notes the clamp.
+- Fresh defaults: all three `size = maxDim/20`; `background.refine = coarse`,
+  `wake.refine = medium`, `surface.refine = medium`.
+- Migration (a pre-S6 record has `elementSize` + `meshRefinement`, no `meshZones`):
+  `size = elementSize ?? maxDim/20` for all three; `refine` = background `coarse`,
+  wake `medium`, surface = the old `meshRefinement` by name.
+
+### Data model
+`BakeConfig.meshZones: { background; wake; surface }` where each is a
+`MeshZone = { size: number; refine: MeshRefinement }`. **Deletes** `elementSize` +
+`meshRefinement`. Ripples (one atomic stage — `tsc` + estimate-vs-solver honesty
+gate it together): `bakeConfig.ts` (type + defaults + coalesce/parse migration),
+`meshEstimate.ts` (per-zone breakdown), `meshConfig.ts` (+ the server `mesh.js`
+mirror — the cache-key subset), `make_case.py` + `snappyHexMeshDict` template +
+`run_case.sh` (the solver), `workbench.ts` (the 6-control UI + readout + wake
+button + preview-until-built), `preview.ts` (the wake-region box).
+
+### Stages (house loop each: implement → tsc/eslint/vitest → :5174 → code-review → commit)
+- [x] **S6a — foundation:** per-zone model + estimate + mesh-key + solver args
+  (validated by a mesh-only dry-run token check), UI renders the 6 controls.
+  ✅ 2026-11-10 (both the estimate AND make_case.py snap a zone to a whole base
+  level + count/store the MESHED cell, not the request — the honest-claims
+  invariant; `refineLevel` mirrors `make_case.py` `refine_level` exactly).
+- [x] **S6b — display + wake:** scientific-notation readout, corrected over-cap
+  hint, **Show wake region** button, Mesh preview disabled until built.
+  ✅ 2026-11-10 (the readout shows the meshed cell + a "— wake/surface snapped
+  to a base level" note when a zone is off a power-of-2 ratio).
+- (S4 solve-reuse + S5 method-stub remain pending.)
 
 See the detailed per-stage file list + verification in
 `C:\Users\elliotcai\.claude\plans\before-moving-on-i-stateless-nygaard.md`.
