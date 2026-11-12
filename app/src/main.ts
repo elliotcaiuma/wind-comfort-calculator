@@ -19,6 +19,7 @@ import { buildPointInspector, type PointInspector } from "./ui/pointInspector";
 import { buildRoiControls, type RoiControls } from "./ui/roiControls";
 import type { DisplayState } from "./ui/displayConfig";
 import {
+  particleCount,
   planeToAxis,
   quiverStep,
   seedSpacing,
@@ -287,6 +288,10 @@ async function main(): Promise<void> {
   let particleDInf: Vec3 = [0, 1, 0];
   let particleSolid: BBox | null = null;
   let particleLastNow = 0;
+  // the position/colour buffers need (re)writing: set by rebuildParticles and
+  // by every advancing step; stepParticlesFrame writes them only when dirty, so
+  // a frozen field (speed 0) does not re-upload unchanged buffers every frame.
+  let particleDirty = false;
   let windInd: THREE.Group | null = null;
   let forces: THREE.Group | null = null;
   let probe: ProbeHandles | null = null;
@@ -573,7 +578,10 @@ async function main(): Promise<void> {
   // Custom) the dust is CONFINED to that plane — seeded on the flow's plane
   // (flowPlaneOf, the same physical plane the contour + flow draw) and advanced
   // along the in-plane component of the field — never the whole volume. Either
-  // way it is limited to the ROI (flowView's `region`).
+  // way it is limited to the ROI (flowView's `region`). The three particle
+  // sub-controls are its OWN: the count tracks `particleDensity` (NOT the
+  // flow's density), the dot size is `particleSize`, the advection rate
+  // `particleSpeed` (× real time, read live by stepParticlesFrame).
   function rebuildParticles(): void {
     if (particleField) {
       handles.scene.remove(particleField.points);
@@ -583,11 +591,13 @@ async function main(): Promise<void> {
     particles = null;
     particleRegion = null;
     particlePlane = null;
+    particleDirty = false;
     const v = flowView();
     if (!v || !v.f.particles) return;
-    // count tracks the density sub-control (more density = more of everything),
-    // in a range that reads as fine dust without overloading the point shader.
-    const n = Math.round(800 + v.f.density * 1400);
+    // count tracks the particle Density sub-control, in a range that reads as
+    // fine dust without overloading the point shader (particleCount is the one
+    // derivation, so the slider and the field can't disagree).
+    const n = particleCount(v.f.particleDensity);
     particleRegion = v.region;
     particleUInf = slVMax ?? v.entry.speed;
     particleDInf = flowDirection(v.entry.az, v.entry.el);
@@ -601,16 +611,23 @@ async function main(): Promise<void> {
     // the first draw is coloured (not a blue flash) + reseed any that landed in
     // the building solid (the field is zeroed there).
     advanceParticles(particles, v.vel, 0, v.region, Math.random, opts);
-    particleField = makeParticleField(n);
+    particleField = makeParticleField(n, v.f.particleSize);
     particleField.points.visible = controls.state().flowVisible;
     handles.scene.add(particleField.points);
+    // the fresh buffers are unwritten — stepParticlesFrame must write them once
+    // (even if the field is frozen at speed 0, so a rebuild-while-paused shows
+    // the seeded dust rather than an empty buffer at the origin).
+    particleDirty = true;
   }
 
-  // Step every particle one frame and rewrite its buffer attributes in place.
-  // Runs each frame from onFrame (the setAnimationLoop frame); no-op while the
-  // field is off/hidden or no case is loaded. `dt` = clamped real elapsed time,
-  // so a freestream particle crosses the domain at its physical speed (1× real
-  // time) and a stall (tab switch) can't teleport the field.
+  // Step every particle one frame and (when dirty) rewrite its buffer
+  // attributes in place. Runs each frame from onFrame (the setAnimationLoop
+  // frame); no-op while the field is off/hidden or no case is loaded. `dt` =
+  // clamped real elapsed time × the particle Speed sub-control, so at 1× a
+  // freestream particle crosses the domain at its physical speed and at 0× the
+  // dust freezes in place; a stall (tab switch) can't teleport the field. The
+  // speed is read LIVE from controls each frame (the slider is particle-only,
+  // so no rebuild is needed to take effect).
   function stepParticlesFrame(): void {
     if (!particleField || !particles || !particleRegion || !slVel) return;
     if (!particleField.points.visible) return;
@@ -618,17 +635,24 @@ async function main(): Promise<void> {
     const realDt = particleLastNow ? Math.min((now - particleLastNow) / 1000, 0.05) : 0;
     particleLastNow = now;
     if (realDt <= 0) return;
-    advanceParticles(
-      particles,
-      slVel,
-      realDt,
-      particleRegion,
-      Math.random,
-      {
-        solid: particleSolid ?? undefined,
-        ...(particlePlane ? { plane: particlePlane } : {}),
-      }
-    );
+    const dt = realDt * controls.flow().particleSpeed;
+    if (dt > 0) {
+      advanceParticles(
+        particles,
+        slVel,
+        dt,
+        particleRegion,
+        Math.random,
+        {
+          solid: particleSolid ?? undefined,
+          ...(particlePlane ? { plane: particlePlane } : {}),
+        }
+      );
+      particleDirty = true;
+    }
+    // write the buffers only when something changed — a fresh rebuild (the
+    // warmup seeds) or an advancing step; a frozen field keeps its last frame.
+    if (!particleDirty) return;
     const pos = particleField.positions;
     const col = particleField.colors;
     const uInf = particleUInf;
@@ -649,6 +673,7 @@ async function main(): Promise<void> {
       col.setXYZ(i, (bg0 + w * (c[0]! - bg0)) / 255, (bg1 + w * (c[1]! - bg1)) / 255, (bg2 + w * (c[2]! - bg2)) / 255);
     }
     particleField.commit();
+    particleDirty = false;
   }
 
   // The self-defined-plane drag handle, kept in lockstep with the flow state:
@@ -735,31 +760,44 @@ async function main(): Promise<void> {
     onCaseSelect: (key) => void load(key),
     onDisplay: (state) => applyDisplay(state),
     onFlow: (f, changed) => {
+      // the three particle sub-controls are PARTICLE-ONLY — they must not
+      // reseed the streamlines / vectors / contour (the flow's Density + Vector
+      // rows own those; re-seeding them on a particle drag would blink the flow).
+      const particleOnly =
+        changed === "particleSize" ||
+        changed === "particleSpeed" ||
+        changed === "particleDensity";
       // a plane change rescales + recentres the Position slider for the new held
       // axis BEFORE the rebuild, so flowView reads the centred value. (A density /
       // size / position drag keeps the plane, so it must not rescale.)
       if (changed === "plane") syncPlaneDomain(f.plane);
-      rebuildStreamlines();
-      // a pin/free toggle only re-runs the streamline integrator — the vector
-      // quiver (and the contour, a static |U| texture) don't depend on pin, so
-      // skip their (unneeded) rebuilds.
-      if (changed !== "pin") {
-        rebuildVectors();
-        rebuildContour();
+      if (!particleOnly) {
+        rebuildStreamlines();
+        // a pin/free toggle only re-runs the streamline integrator — the vector
+        // quiver (and the contour, a static |U| texture) don't depend on pin, so
+        // skip their (unneeded) rebuilds.
+        if (changed !== "pin") {
+          rebuildVectors();
+          rebuildContour();
+        }
       }
-      // the particle count tracks density and the toggle creates/disposes the
-      // field; plane/equation/position MOVE the confinement plane a plane-
-      // confined field is seeded on — all need a rebuild. pin doesn't: the
-      // dust is confined to the plane either way (it is a mode of the
-      // STREAMLINES, not of the particles). size doesn't.
+      // the particle count tracks its OWN particleDensity (the flow's density no
+      // longer sizes the field) and the toggle creates/disposes the field;
+      // plane/equation/position MOVE the confinement plane a plane-confined
+      // field is seeded on — all need a rebuild. pin doesn't: the dust is
+      // confined to the plane either way (it is a mode of the STREAMLINES, not
+      // of the particles). size doesn't (in-place below), speed never (read live
+      // per frame).
       if (
-        changed === "density" ||
+        changed === "particleDensity" ||
         changed === "particles" ||
         changed === "plane" ||
         changed === "equation" ||
         changed === "position"
       )
         rebuildParticles();
+      // size is applied in place — the dust keeps its positions (no reseed).
+      if (changed === "particleSize") particleField?.setSize(f.particleSize);
       applyFlowVisibility(controls.state());
       // the drag handle follows the plane kind + its equation (not density/size/
       // position/pin, which don't move the plane).

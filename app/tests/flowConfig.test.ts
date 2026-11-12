@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   customPlane,
   defaultFlow,
+  particleCount,
   planeToAxis,
   quiverStep,
   seedSpacing,
@@ -44,6 +45,20 @@ describe("planeToAxis re-export", () => {
   });
 });
 
+describe("particleCount: particle density 0..1 -> dust count", () => {
+  it("spans 800..2200 and is monotonic non-decreasing (denser = more dust)", () => {
+    expect(particleCount(0)).toBe(800);
+    expect(particleCount(1)).toBe(2200);
+    expect(particleCount(0.4)).toBe(1360); // the C4 default
+    let prev = -Infinity;
+    for (let d = 0; d <= 1.0001; d += 0.1) {
+      const n = particleCount(d);
+      expect(n).toBeGreaterThanOrEqual(prev);
+      prev = n;
+    }
+  });
+});
+
 describe("defaultFlow", () => {
   it("opens on full 3D at density 0.4, unit vector scale, placeholder position, pinned", () => {
     expect(defaultFlow()).toEqual({
@@ -54,6 +69,9 @@ describe("defaultFlow", () => {
       pinToPlane: true,
       contour: false,
       particles: false,
+      particleSize: 2,
+      particleSpeed: 1,
+      particleDensity: 0.4,
       ...customPlane(), // the inert self-defined plane defaults ride along
     });
   });

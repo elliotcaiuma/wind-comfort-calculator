@@ -15,30 +15,31 @@ export interface ParticleField {
   count: number;
   /** flag both attribute buffers dirty for the next draw (one call per frame). */
   commit(): void;
+  /** change the dot size (px) in place — the particle slider applies this
+   *  without a reseed (the dust keeps its positions). */
+  setSize(px: number): void;
   dispose(): void;
 }
 
-/** Point size in pixels (sizeAttenuation off → constant screen size, so the
- *  field reads as fine dust rather than growing dots as you zoom in). */
+/** Default point size in pixels (sizeAttenuation off → constant screen size,
+ *  so the field reads as fine dust rather than growing dots as you zoom in). */
 const POINT_SIZE = 2;
 
-export function makeParticleField(count: number): ParticleField {
+export function makeParticleField(count: number, sizePx: number = POINT_SIZE): ParticleField {
   const positions = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
   const colors = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", positions);
   geo.setAttribute("color", colors);
-  const points = new THREE.Points(
-    geo,
-    new THREE.PointsMaterial({
-      vertexColors: true,
-      size: POINT_SIZE,
-      sizeAttenuation: false,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-    })
-  );
+  const material = new THREE.PointsMaterial({
+    vertexColors: true,
+    size: sizePx,
+    sizeAttenuation: false,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+  });
+  const points = new THREE.Points(geo, material);
   // the particles move every frame; culling against a stale bounding sphere
   // would make the whole field pop out of view.
   points.frustumCulled = false;
@@ -51,9 +52,12 @@ export function makeParticleField(count: number): ParticleField {
       positions.needsUpdate = true;
       colors.needsUpdate = true;
     },
+    setSize: (px: number) => {
+      material.size = px;
+    },
     dispose: () => {
       geo.dispose();
-      (points.material as THREE.Material).dispose();
+      material.dispose();
     },
   };
 }

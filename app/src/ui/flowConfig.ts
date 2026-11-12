@@ -16,7 +16,9 @@ export interface FlowChange {
   /** which plane the flow lives on: "3d" = full volume, "xy/yz/xz" = an
    *  axis-aligned plane, "custom" = a self-defined plane (normal + offset). */
   plane: FlowPlane;
-  /** normalized density 0..1 (maps to streamline seed spacing / quiver step). */
+  /** normalized density 0..1 (maps to streamline seed spacing / quiver step /
+   *  contour grid step). FLOW-ONLY — the particle field has its own
+   *  `particleDensity`. */
   density: number;
   /** arrow length scale for the vector quiver (dimensionless). */
   vectorScale: number;
@@ -49,6 +51,16 @@ export interface FlowChange {
    *  streamlines. A volume effect (no plane needed, so unlike the contour it is
    *  NOT gated on "3d"), coexisting with the mode + contour. Off by default. */
   particles: boolean;
+  /** Particle dot size in screen pixels (sizeAttenuation off → constant screen
+   *  size). PARTICLE-ONLY — independent of the flow's density / vector rows. */
+  particleSize: number;
+  /** Particle advection time-scale: a multiplier on clamped real elapsed time
+   *  (1 = physical real time — a freestream particle crosses the domain at the
+   *  real wind speed; 0 = frozen in place). PARTICLE-ONLY. */
+  particleSpeed: number;
+  /** Normalized particle density 0..1 → the dust count (particleCount).
+   *  PARTICLE-ONLY — the flow's `density` no longer sizes the particle field. */
+  particleDensity: number;
 }
 
 /** The defaults the viewer opens with. Density 0.4 (≈ 11 m seed spacing /
@@ -66,6 +78,9 @@ export function defaultFlow(): FlowChange {
     pinToPlane: true,
     contour: false,
     particles: false,
+    particleSize: 2, // px — the C4 default point size
+    particleSpeed: 1, // × real time — physical speed by default
+    particleDensity: 0.4, // → 1360 particles (the C4 default at flow density 0.4)
     ...customPlane(),
   };
 }
@@ -90,6 +105,14 @@ export function seedSpacing(density: number): number {
  *  dense = smaller step). */
 export function quiverStep(density: number): number {
   return Math.max(2, Math.round(10 - density * 8));
+}
+
+/** Particle dust count from the normalized particle density: 800 at 0 → 2200 at
+ *  1 — a range that reads as fine dust without overloading the point shader.
+ *  The ONE place the count is derived, so the slider and the field can't
+ *  disagree. */
+export function particleCount(density: number): number {
+  return Math.round(800 + density * 1400);
 }
 
 // `planeToAxis` / `planePositionLabel` moved to ./flowPlane (the flow-plane

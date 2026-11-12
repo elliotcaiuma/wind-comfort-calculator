@@ -49,7 +49,10 @@ export type FlowSubKey =
   | "pin"
   | "equation"
   | "contour"
-  | "particles";
+  | "particles"
+  | "particleSize"
+  | "particleSpeed"
+  | "particleDensity";
 
 export interface ControlsHandlers {
   onCaseSelect: (key: string) => void;
@@ -64,7 +67,8 @@ export interface ControlsHandlers {
 export interface Controls {
   /** the current display state (live) */
   state: () => DisplayState;
-  /** the current flow sub-control values (plane/density/vector size; live) */
+  /** the current flow sub-control values (plane/density/vector size/particle
+   *  size·speed·density; live) */
   flow: () => FlowChange;
   /** populate the grouped case selector (building/facade/speed/az/placement) */
   setCases: (cases: CaseEntry[]) => void;
@@ -575,6 +579,9 @@ export function buildControls(
     pinToPlane: flowPin,
     contour: flowContour,
     particles: flowParticles,
+    particleSize: Number(pSizeSlider.value),
+    particleSpeed: Number(pSpeedSlider.value),
+    particleDensity: Number(pDensitySlider.value),
     normal: customNormal,
     offset: customOffset,
   });
@@ -674,9 +681,58 @@ export function buildControls(
   particlesBtn.addEventListener("click", () => {
     flowParticles = !flowParticles;
     particlesBtn.classList.toggle("active", flowParticles);
+    syncParticleOptions();
     handlers.onFlow(readFlow(), "particles");
   });
   panel.appendChild(particlesBtn);
+
+  // ── particle sub-controls: Size / Speed / Density ──
+  // Three labelled slider rows in a sub-block (the `equation-block` pattern),
+  // revealed only while the Particles toggle is on. All three are
+  // PARTICLE-ONLY — they must not touch the flow's Density / Vector rows
+  // (the streamlines + contour + quiver keep their own controls): Size = the
+  // dust dot size (px), Speed = the advection time-scale (× real time, 0 =
+  // frozen), Density = the dust count (independent of the flow density).
+  const pBlock = document.createElement("div");
+  pBlock.className = "particle-block";
+  panel.appendChild(pBlock);
+  section("Particles", pBlock);
+  const pSizeSlider = mkRange(
+    "1",
+    "8",
+    "0.5",
+    String(dfl.particleSize),
+    "particle dot size (pixels)"
+  );
+  liveSliderRow("Size", pSizeSlider, { decimals: 1, unit: " px" }, pBlock);
+  const pSpeedSlider = mkRange(
+    "0",
+    "3",
+    "0.1",
+    String(dfl.particleSpeed),
+    "particle speed (× real time; 0 = frozen, 1 = physical wind speed)"
+  );
+  liveSliderRow("Speed", pSpeedSlider, { decimals: 1, unit: "×" }, pBlock);
+  const pDensitySlider = mkRange(
+    "0",
+    "1",
+    "0.05",
+    String(dfl.particleDensity),
+    "particle density (more = more dust)"
+  );
+  liveSliderRow("Density", pDensitySlider, { decimals: 2 }, pBlock);
+  // Reveal the sub-block only while the Particles toggle is on. Hoisted
+  // function declaration (the particlesBtn click handler above calls it before
+  // this line runs — the handler only fires after build, so this is safe).
+  function syncParticleOptions(): void {
+    pBlock.style.display = flowParticles ? "" : "none";
+  }
+  syncParticleOptions();
+  // Particle-ONLY changes — main.ts must NOT reseed the streamlines / vectors /
+  // contour for these (the flow's Density + Vector rows own those).
+  pSizeSlider.addEventListener("input", () => handlers.onFlow(readFlow(), "particleSize"));
+  pSpeedSlider.addEventListener("input", () => handlers.onFlow(readFlow(), "particleSpeed"));
+  pDensitySlider.addEventListener("input", () => handlers.onFlow(readFlow(), "particleDensity"));
 
   // ── OVERLAYS ──
   // Independent on/off toggles — full-width toggle BUTTONS (`.tgl`), one per
