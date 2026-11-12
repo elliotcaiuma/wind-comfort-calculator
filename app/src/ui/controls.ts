@@ -342,8 +342,10 @@ export function buildControls(
   // unchanged until the user opts in). Inert for "3d" (no plane to contour).
   let flowContour = dfl.contour;
   // Lagrangian particles (C4) — the active `.tgl` button is the source of truth;
-  // this mirrors it for readFlow. Default off. A volume effect: NOT gated on the
-  // plane kind (unlike the contour, it works in "3d"), so it stays always visible.
+  // this mirrors it for readFlow. Default off. A VOLUME effect in "3d" but
+  // confined to the active plane when a specific plane is selected — NOT gated
+  // on the plane kind (unlike the contour, it works in "3d"), so it stays
+  // always visible.
   let flowParticles = dfl.particles;
   section("Flow");
 
@@ -353,7 +355,10 @@ export function buildControls(
   // group's mutual exclusivity is the `active`-class bookkeeping below.
   const modeRow = labelledRow("Mode");
   const modeGroup = document.createElement("span");
-  modeGroup.className = "seg";
+  // `.flow-mode`: the tighter top-bar sizing (index.html) — the default
+  // `.seg-btn` padding is wide enough to squeeze the right-hand top-bar blocks
+  // out of the row.
+  modeGroup.className = "seg flow-mode";
   const flowModeBtns = new Map<FlowMode, HTMLButtonElement>();
   for (const [mode, label] of [
     ["streamlines", "Streamlines"],
@@ -654,15 +659,18 @@ export function buildControls(
   // Lagrangian particle tracing (C4): a self-labelled full-width `.tgl` that
   // advects a THREE.Points of dust through the velocity field (debris/dust
   // carried through the corner jets + wake), colored by the speed LUT and
-  // emphasized against the freestream like the streamlines. A VOLUME effect —
-  // unlike the contour it is NOT gated on the plane kind (it works in "3d"), so
-  // no reveal function. Off by default.
+  // emphasized against the freestream like the streamlines. A VOLUME effect in
+  // "3d", but CONFINED to the active plane when a specific plane is selected
+  // (seeded on it, advanced along its in-plane flow) — unlike the contour it is
+  // NOT gated on the plane kind (it works in "3d"), so no reveal function. Off
+  // by default.
   const particlesBtn = document.createElement("button");
   particlesBtn.type = "button";
   particlesBtn.className = "tgl" + (flowParticles ? " active" : "");
   particlesBtn.textContent = "Particles";
   particlesBtn.title =
-    "trace dust particles advected through the flow (the corner jets + wake)";
+    "trace dust particles advected through the flow (the corner jets + wake) — " +
+    "on a selected plane the dust stays on that plane";
   particlesBtn.addEventListener("click", () => {
     flowParticles = !flowParticles;
     particlesBtn.classList.toggle("active", flowParticles);

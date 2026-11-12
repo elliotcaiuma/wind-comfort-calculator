@@ -26,7 +26,6 @@ import {
 } from "./ui/flowConfig";
 import { planeLayer, planeReach, resolveFlowPlane, roiBox, roiDefaults, resolvePlane } from "./ui/flowPlane";
 import { computeMetrics, renderMetricsPanel } from "./ui/metricsPanel";
-import { mountWindClimate } from "./ui/windRose";
 import { mountProfileChart } from "./ui/profileChart";
 import { probeProfiles } from "./data/profiles";
 import { loadBuildingPly, parseBuildingPly, type BuildingMesh } from "./viewer/building";
@@ -245,12 +244,9 @@ async function main(): Promise<void> {
     pointInspector.setMode(coordMode); // follow the shared coordinate mode
   }
 
-  // wind-climate block (Phase 6 §4.1): a site wind-rose (16-sector direction
-  // frequencies + Weibull k/A) — a persistent sibling, appended after the point
-  // inspector, so it survives case reloads like the coordinate / point blocks.
-  if (metricsEl) mountWindClimate(metricsEl);
   // wake-profiles block (Phase 6 C2): vertical |U|-vs-height probe lines — a
-  // persistent sibling like wind-climate; renderCase updates it per load.
+  // persistent sibling like the point-inspector block; renderCase updates it
+  // per load.
   if (metricsEl) profileChart = mountProfileChart(metricsEl);
 
   // click-to-probe readout (tooltip; hidden until the first successful probe)
@@ -284,6 +280,9 @@ async function main(): Promise<void> {
   let particles: Particle[] | null = null;
   let particleField: ParticleField | null = null;
   let particleRegion: BBox | null = null;
+  // the cut plane the field is confined to (null in "3d" = the 3-D volume);
+  // set by rebuildParticles, read by stepParticlesFrame each frame.
+  let particlePlane: Plane | null = null;
   let particleUInf = 0;
   let particleDInf: Vec3 = [0, 1, 0];
   let particleSolid: BBox | null = null;
@@ -516,15 +515,36 @@ async function main(): Promise<void> {
     handles.scene.add(vectors);
   }
 
+  // The ONE physical plane the flow draws: the custom plane itself, or — for
+  // the XY/YZ/XZ presets — the flow's SNAPPED voxel layer (the held coordinate
+  // replaced by `v.layer.pos`), so a consumer sits on the same physical plane
+  // the streamlines/vectors draw, never half a voxel off. Null for "3d". The
+  // contour texture and the plane-confined particles both read THIS, so they
+  // can't drift from each other or from the flow.
+  function flowPlaneOf(v: {
+    plane: Plane | null;
+    spec: { axis: 0 | 1 | 2 } | null;
+    layer: { pos: number } | null;
+    f: { plane: string };
+  }): Plane | null {
+    if (!v.plane) return null;
+    if (v.f.plane !== "custom" && v.spec && v.layer) {
+      const point: Vec3 = [v.plane.point[0]!, v.plane.point[1]!, v.plane.point[2]!];
+      point[v.spec.axis] = v.layer.pos;
+      return { normal: v.plane.normal, point };
+    }
+    return v.plane;
+  }
+
   // Scalar-contour plane (C3): a semi-transparent vertex-colored quad grid on the
   // active flow plane, textured by |U| through the SAME speed LUT the legend +
   // quiver use (slVMax = U∞), so the on-plane color reads exactly like the
-  // on-screen colorbar. It sits on the SAME physical plane the flow draws (the
-  // custom plane, or — for the presets — the flow's snapped voxel layer) within
-  // the same ROI footprint (flowView's `region`), so it is additive — it
-  // coexists with the mode + path rather than competing with them. No field, a
-  // "3d" plane (no plane to contour — flowView returns plane null), or the
-  // toggle off all dispose + skip.
+  // on-screen colorbar. It sits on the SAME physical plane the flow draws
+  // (flowPlaneOf) within the same ROI footprint (flowView's `region`), so it is
+  // additive — it coexists with the mode + path rather than competing with them.
+  // A static |U| texture: it is NEVER rebuilt by a Pinned/Free toggle (pin only
+  // changes the streamline integrator). No field, a "3d" plane (no plane to
+  // contour — flowView returns plane null), or the toggle off all dispose + skip.
   function rebuildContour(): void {
     if (contour) {
       handles.scene.remove(contour);
@@ -533,19 +553,9 @@ async function main(): Promise<void> {
       contour = null;
     }
     const v = flowView();
-    if (!v || !v.plane || !v.f.contour) return;
-    // The contour must sit on the SAME physical plane the flow draws. For the
-    // self-defined (custom) plane that is `v.plane` itself — the seeder + quiver
-    // already read it, so there is no drift. For the XY/YZ/XZ presets the flow is
-    // SNAPPED to a voxel layer (`v.layer.pos`), so the contour must be too: snap
-    // the held (axis) coordinate onto that layer, or the |U| texture would sit up
-    // to half a voxel off the vectors it accompanies.
-    let contourPlane = v.plane;
-    if (v.f.plane !== "custom" && v.spec && v.layer) {
-      const point: Vec3 = [v.plane.point[0]!, v.plane.point[1]!, v.plane.point[2]!];
-      point[v.spec.axis] = v.layer.pos;
-      contourPlane = { normal: v.plane.normal, point };
-    }
+    if (!v || !v.f.contour) return;
+    const contourPlane = flowPlaneOf(v);
+    if (!contourPlane) return;
     const grid = planeScalarGrid(v.vel, contourPlane, v.region, {
       step: quiverStep(v.f.density),
     });
@@ -558,8 +568,12 @@ async function main(): Promise<void> {
   // trilinear velocity field, drawn as a THREE.Points of dust that the flow
   // carries through the corner jets + wake. Created/disposed here (mirrors
   // rebuildContour); the per-frame motion lives in stepParticlesFrame. Off by
-  // default, a volume effect (no plane to contour — unlike the C3 contour it
-  // needs no "3d" guard) that coexists with the streamlines/vectors + contour.
+  // default; coexists with the streamlines/vectors + contour. A 3-D VOLUME
+  // effect in "3d" mode, but when a specific plane is selected (XY/YZ/XZ/
+  // Custom) the dust is CONFINED to that plane — seeded on the flow's plane
+  // (flowPlaneOf, the same physical plane the contour + flow draw) and advanced
+  // along the in-plane component of the field — never the whole volume. Either
+  // way it is limited to the ROI (flowView's `region`).
   function rebuildParticles(): void {
     if (particleField) {
       handles.scene.remove(particleField.points);
@@ -568,6 +582,7 @@ async function main(): Promise<void> {
     }
     particles = null;
     particleRegion = null;
+    particlePlane = null;
     const v = flowView();
     if (!v || !v.f.particles) return;
     // count tracks the density sub-control (more density = more of everything),
@@ -577,11 +592,15 @@ async function main(): Promise<void> {
     particleUInf = slVMax ?? v.entry.speed;
     particleDInf = flowDirection(v.entry.az, v.entry.el);
     particleSolid = v.bbox;
-    particles = makeParticles(n, v.region, Math.random, { solid: v.bbox });
+    // a specific plane confines the dust to it; "3d" keeps the 3-D volume.
+    const plane = flowPlaneOf(v);
+    particlePlane = plane;
+    const opts = { solid: v.bbox, ...(plane ? { plane } : {}) };
+    particles = makeParticles(n, v.region, Math.random, opts);
     // warmup read (dt 0): populate each particle's speed/dir from the field so
     // the first draw is coloured (not a blue flash) + reseed any that landed in
     // the building solid (the field is zeroed there).
-    advanceParticles(particles, v.vel, 0, v.region, Math.random, { solid: v.bbox });
+    advanceParticles(particles, v.vel, 0, v.region, Math.random, opts);
     particleField = makeParticleField(n);
     particleField.points.visible = controls.state().flowVisible;
     handles.scene.add(particleField.points);
@@ -605,7 +624,10 @@ async function main(): Promise<void> {
       realDt,
       particleRegion,
       Math.random,
-      { solid: particleSolid ?? undefined }
+      {
+        solid: particleSolid ?? undefined,
+        ...(particlePlane ? { plane: particlePlane } : {}),
+      }
     );
     const pos = particleField.positions;
     const col = particleField.colors;
@@ -725,10 +747,19 @@ async function main(): Promise<void> {
         rebuildVectors();
         rebuildContour();
       }
-      // the particle count tracks density, and the toggle creates/disposes the
-      // field — both need a rebuild. pin/plane/size/position don't change the
-      // count or the toggle, so they don't.
-      if (changed === "density" || changed === "particles") rebuildParticles();
+      // the particle count tracks density and the toggle creates/disposes the
+      // field; plane/equation/position MOVE the confinement plane a plane-
+      // confined field is seeded on — all need a rebuild. pin doesn't: the
+      // dust is confined to the plane either way (it is a mode of the
+      // STREAMLINES, not of the particles). size doesn't.
+      if (
+        changed === "density" ||
+        changed === "particles" ||
+        changed === "plane" ||
+        changed === "equation" ||
+        changed === "position"
+      )
+        rebuildParticles();
       applyFlowVisibility(controls.state());
       // the drag handle follows the plane kind + its equation (not density/size/
       // position/pin, which don't move the plane).

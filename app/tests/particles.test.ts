@@ -7,10 +7,12 @@ import { describe, it, expect } from "vitest";
 import {
   advanceParticles,
   makeParticles,
+  randOnPlane,
   stepParticle,
   type Particle,
 } from "../src/viewer/particles";
 import type { BBox, UniformField, Vec3 } from "../src/viewer/geometry";
+import type { Plane } from "../src/viewer/plane";
 
 // A 10×10×10 grid, 1 m spacing, origin (0,0,0), constant velocity (ux,uy,uz).
 // Sampleable box = [-0.5, 9.5] on every axis (the half-voxel band clamps).
@@ -142,5 +144,76 @@ describe("advanceParticles", () => {
     const parts = [mk([5, 5, 5], 4)];
     const out = advanceParticles(parts, constField(10, 0, 0), 0.1, REGION, rng);
     expect(out).toBe(parts);
+  });
+});
+
+// ── plane confinement (a specific flow plane confines the dust to THAT plane) ──
+// The cut plane: z = 5 (the XY preset's shape — a unit axis normal). A particle
+// on it must never leave it: the field's normal component is dropped at both
+// the start and the midpoint, and reseeds land back ON the plane.
+const PLANE: Plane = { normal: [0, 0, 1], point: [0, 0, 5] };
+const onPlane = (p: Vec3): boolean => Math.abs(p[2]! - 5) < 1e-9;
+
+describe("stepParticle with a plane normal", () => {
+  it("integrates the in-plane component: an in-plane field advances unchanged", () => {
+    const s = stepParticle(constField(10, 0, 0), [5, 5, 5], 0.1, [0, 0, 1])!;
+    expect(s.pos[0]).toBeCloseTo(6, 9);
+    expect(s.pos[2]).toBeCloseTo(5, 9); // stays on z = 5
+  });
+
+  it("drops the normal component: a normal-only field parks the particle but reports the TRUE speed/dir", () => {
+    const s = stepParticle(constField(0, 0, 10), [5, 5, 5], 0.1, [0, 0, 1])!;
+    expect(s.pos).toEqual([5, 5, 5]); // no in-plane motion → doesn't move
+    expect(s.speed).toBeCloseTo(10, 9); // color stays on the true |U|
+    expect(s.dir).toEqual([0, 0, 1]);
+  });
+
+  it("keeps the in-plane part of a diagonal field and reports its true magnitude", () => {
+    const s = stepParticle(constField(10, 0, 10), [5, 5, 5], 0.1, [0, 0, 1])!;
+    expect(s.pos[0]).toBeCloseTo(6, 9); // in-plane part advanced
+    expect(s.pos[2]).toBeCloseTo(5, 9); // normal part dropped
+    expect(s.speed).toBeCloseTo(Math.hypot(10, 10), 9); // |U|, not the projection
+  });
+});
+
+describe("randOnPlane", () => {
+  it("seeds ON the plane inside the region's in-plane footprint", () => {
+    for (let i = 0; i < 50; i++) {
+      const p = randOnPlane(PLANE, REGION, rng);
+      expect(onPlane(p)).toBe(true);
+      expect(p[0]!).toBeGreaterThanOrEqual(0);
+      expect(p[0]!).toBeLessThanOrEqual(9);
+      expect(p[1]!).toBeGreaterThanOrEqual(0);
+      expect(p[1]!).toBeLessThanOrEqual(9);
+    }
+  });
+});
+
+describe("plane-confined makeParticles / advanceParticles", () => {
+  it("seeds every particle on the plane within the ROI", () => {
+    const parts = makeParticles(40, REGION, rng, { plane: PLANE });
+    expect(parts).toHaveLength(40);
+    for (const p of parts) {
+      expect(onPlane(p.pos)).toBe(true);
+      expect(inRegion(p)).toBe(true);
+    }
+  });
+
+  it("keeps a live particle on the plane while it advances (a diagonal field)", () => {
+    const parts = [mk([5, 5, 5], 4)];
+    advanceParticles(parts, constField(10, 0, 10), 0.1, REGION, rng, { plane: PLANE });
+    const p = parts[0]!;
+    expect(onPlane(p.pos)).toBe(true);
+    expect(p.pos[0]).toBeCloseTo(6, 9);
+    expect(p.speed).toBeCloseTo(Math.hypot(10, 10), 9); // true |U| coloring
+  });
+
+  it("reseeds an out-of-region particle back ON the plane", () => {
+    const parts = [mk([8, 5, 5], 4)]; // +10·0.2 in x overshoots the region
+    advanceParticles(parts, constField(10, 0, 0), 0.2, REGION, rng, { plane: PLANE });
+    const p = parts[0]!;
+    expect(inRegion(p)).toBe(true);
+    expect(onPlane(p.pos)).toBe(true);
+    expect(p.age).toBe(0);
   });
 });

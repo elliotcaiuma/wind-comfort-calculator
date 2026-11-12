@@ -148,6 +148,13 @@ export function buildScalarPlaneMesh(grid: PlaneScalarGrid, vMax: number): THREE
     // 0.6: dark enough that the streamlines/vectors on the plane read through,
     // light enough that the |U| distribution still dominates.
     opacity: 0.6,
+    // a TRANSPARENT overlay must not write depth: with depthWrite on, the quad
+    // clipped everything drawn after it (streamlines crossing behind the plane
+    // in Free mode, the particle dust, far-side objects) — the reported
+    // "the contour hides what's behind it". depthWrite off keeps the quad
+    // depth-TESTED against the building (correctly occluded behind it) while
+    // the flow behind the quad still draws through the 0.6 alpha.
+    depthWrite: false,
   });
   return new THREE.Mesh(geo, mat);
 }

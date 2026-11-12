@@ -2,8 +2,8 @@
 // data/profiles.ts. A PERSISTENT sibling block in the #metrics aside — main.ts
 // appends it once and calls update() on every load; renderMetricsPanel (which
 // rebuilds only .metrics-body) never touches it, so it survives case reloads
-// exactly like the Wind climate block. The whole aside hides in empty mode, so
-// this section is automatically right.
+// exactly like the point-inspector block. The whole aside hides in empty mode,
+// so this section is automatically right.
 //
 // Form = the classic upwind-vs-wake velocity-deficit figure: |U| (x-axis) vs
 // height (y-axis, vertical), one curve per downwind station (−1H / 0H / +1H /
@@ -37,7 +37,7 @@ export function mountProfileChart(el: HTMLElement): {
   wrap.className = "wake-profiles";
 
   const header = document.createElement("div");
-  header.className = "wind-climate-head";
+  header.className = "wp-head";
   const hlabel = document.createElement("span");
   hlabel.className = "coord-label";
   hlabel.textContent = "Wake profiles";
