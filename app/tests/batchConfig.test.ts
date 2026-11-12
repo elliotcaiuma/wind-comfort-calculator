@@ -262,7 +262,6 @@ describe("bakeConfigForJob (one job → the POSTed BakeConfig)", () => {
       cfg({
         ...bake,
         meshZones: { baseCell: 2, wake: 25, surface: 30 },
-        boundaryLayer: false,
         turbulenceModel: "kEpsilon",
         iterations: 800,
       }),
@@ -271,7 +270,6 @@ describe("bakeConfigForJob (one job → the POSTed BakeConfig)", () => {
     // the object's own free % rides along (30 is off the buildable grid → builds
     // at the nearest 25%, but STORES 30; a legacy whole level would migrate).
     expect(c.meshZones.surface).toBe(30);
-    expect(c.boundaryLayer).toBe(false);
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(800);
     // the object's own sweeps ride along on the record — the server reads only
@@ -290,7 +288,6 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     scale: 4,
     domainMult: { px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 },
     meshZones: { baseCell: 3, wake: 2, surface: 2 },
-    boundaryLayer: false,
     sweepSpeed: { enabled: true, end: 20, steps: 2 },
     sweepTheta: { enabled: true, end: 150, steps: 3 },
     sweepPhi: { enabled: true, end: 180, steps: 4 },
@@ -368,7 +365,6 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
       "scale",
       "domain",
       "refinement",
-      "boundary",
       "sweepSpeed",
       "sweepTheta",
       "sweepPhi",
@@ -381,7 +377,6 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     expect(out.scale).toBe(4);
     expect(out.domainMult).toEqual({ px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 });
     expect(out.meshZones).toEqual(src.meshZones);
-    expect(out.boundaryLayer).toBe(false);
     expect(out.sweepSpeed).toEqual({ enabled: true, end: 20, steps: 2 });
     expect(out.sweepTheta).toEqual({ enabled: true, end: 150, steps: 3 });
     expect(out.sweepPhi).toEqual({ enabled: true, end: 180, steps: 4 });

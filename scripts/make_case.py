@@ -243,31 +243,51 @@ def wake_box(
 
 
 def location_in_mesh(
-    d: tuple, dom: dict[str, tuple[float, float]], z_top: float
+    d: tuple,
+    dom: dict[str, tuple[float, float]],
+    omin: tuple[float, float, float],
+    omax: tuple[float, float, float],
 ) -> tuple[float, float, float]:
-    """A point ~0.7 x the domain margin upstream of the domain center,
-    clamped 5% of the span inside the domain.
+    """A fluid point for snappyHexMesh's `locationInMesh` — guaranteed OUTSIDE
+    the building and INSIDE the domain, for ANY placement (grounded, floating,
+    or a free-air object centred at the origin).
 
-    Always fluid: the displacement from the domain center is 0.7*margin
-    while the building's farthest corner is at most ~0.9*margin from it
-    (for factor >= 2), and the point is at least ~0.6*Lz from any building
-    face along the dominant axis. `z_top` is the building's top height
-    (= Lz on the ground, = z_base + Lz when floating).
+    Per axis: on an axis the wind blows along (d != 0) the point sits at the
+    MIDPOINT between the building's upwind face and the domain's upwind face;
+    on a cross axis (no wind) it sits at the building's mid-plane. Being
+    strictly beyond the building face on every wind axis puts the point outside
+    the building's bbox (fluid); being between that face and the domain face
+    keeps it inside the domain. A final 5%-of-span inset guards a domain face.
 
-    The clamp is a fraction of each axis's span, NOT a fixed length: an
-    uploaded object scaled to millimetres has a domain under a metre across,
-    so a hardcoded 2 m inset lands the point outside the mesh and snappyHexMesh
-    dies ("Point ... is not inside the mesh").
+    (The old formula placed it 0.7*margin upstream of the DOMAIN centre — fine
+    for a grounded object, whose centre sits high above the body, but INSIDE a
+    free-air object centred at the origin. snappyHexMesh then treated the
+    building interior as the fluid, meshed the cube's inside, dropped the domain
+    patches and the pressure reference, and simpleFoam died on "Unable to set
+    reference cell for field p". Keying off the building face fixes every
+    placement; a convex body fully inside the domain keeps the SAME mesh — the
+    point only tells snappy which side of the surface is fluid.)
     """
-    center = tuple((dom[ax][0] + dom[ax][1]) / 2.0 for ax in "xyz")
-    margin = dom["z"][1] - z_top  # free space above the building top
-    dist = 0.7 * margin
-    raw = tuple(center[i] - dist * d[i] for i in range(3))
     out = []
     for i, ax in enumerate("xyz"):
         dlo, dhi = dom[ax]
+        blo, bhi = omin[i], omax[i]
+        if d[i] > 1e-12:
+            # wind blows toward +ax: the upwind side is the LOW end
+            out.append(0.5 * (blo + dlo))
+        elif d[i] < -1e-12:
+            # wind blows toward -ax: the upwind side is the HIGH end
+            out.append(0.5 * (bhi + dhi))
+        else:
+            # no wind along this axis: the building's mid-plane (the point is
+            # still outside the bbox overall — a wind axis clears a face)
+            out.append(0.5 * (blo + bhi))
+    # final safety: keep a 5%-of-span margin from every domain face (a fraction
+    # of the span, not a fixed length, so a tiny mm-scaled domain still works)
+    for i, ax in enumerate("xyz"):
+        dlo, dhi = dom[ax]
         inset = 0.05 * (dhi - dlo)
-        out.append(min(max(raw[i], dlo + inset), dhi - inset))
+        out[i] = min(max(out[i], dlo + inset), dhi - inset)
     return tuple(out)
 
 
@@ -456,7 +476,15 @@ def prepare(args: argparse.Namespace) -> Path:
             f"raise the +z domain clearance"
         )
     wmin, wmax = wake_box(d, dom, Lx, Ly, Lz, zmin)
-    loc = location_in_mesh(d, dom, zmax)
+    # The building's PLACED bbox (min/max corners) — geometry mode uses the
+    # transformed `placed`; registry buildings sit base-at-zmin, centred in x/y.
+    # location_in_mesh keys off this face (not the domain centre) so a free-air
+    # object centred at the origin still gets a fluid point outside the body.
+    if stl_verts is not None:
+        omin, omax = tuple(placed[0]), tuple(placed[1])
+    else:
+        omin, omax = (-Lx / 2.0, -Ly / 2.0, zmin), (Lx / 2.0, Ly / 2.0, zmax)
+    loc = location_in_mesh(d, dom, omin, omax)
     anchor = pressure_anchor(d)
 
     case = Path(args.case_dir).expanduser()
@@ -467,12 +495,42 @@ def prepare(args: argparse.Namespace) -> Path:
 
     p_zero = "type        zeroGradient;\n        value       uniform 0;"
     p_pin = "type        fixedValue;\n        value       uniform 0;"
-    # Ground-plane BC: noSlip floor (on the ground) or a free-slip floor with
-    # fluid below the base (floating). Values are inlined here (no nested
-    # @TOKEN@) because fill() does a single non-recursive replacement pass.
-    # A slip floor is exact only for horizontal flow (el = 0), where the
-    # freestream is parallel to it.
-    if h > 0:
+    # Domain-floor (bottom face) BC — three cases:
+    #   free-air (ground off): NO ground plane — the floor is OPEN to the
+    #     freestream, exactly like the top face. The object is centred at the
+    #     origin in a uniform flow with no solid surface below it, so top and
+    #     bottom are treated symmetrically (the "floats in the air" model, valid
+    #     for any wind elevation — no el=0 restriction).
+    #   floating (h > 0): a free-slip floor at z=0 with fluid below the base —
+    #     exact only for horizontal flow (el = 0), where the freestream is
+    #     parallel to it.
+    #   on the ground (h == 0): a noSlip floor at z=0 (the building's base).
+    # Values are inlined here (no nested @TOKEN@) because fill() does a single
+    # non-recursive replacement pass.
+    ground = bool(args.ground)
+    if not ground:
+        # Open floor: same BCs as the top face (inletOutlet U/k/omega,
+        # calculated nut, zeroGradient p via GROUND_P). A body in a uniform
+        # freestream with no solid surface below.
+        ground_u = (
+            "        type        inletOutlet;\n"
+            "        inletValue  uniform ("
+            f"{fnum(u_vec[0])} {fnum(u_vec[1])} {fnum(u_vec[2])});\n"
+            "        value       uniform ("
+            f"{fnum(u_vec[0])} {fnum(u_vec[1])} {fnum(u_vec[2])});"
+        )
+        ground_k = (
+            "        type        inletOutlet;\n"
+            f"        inletValue  uniform {fnum(k)};\n"
+            f"        value       uniform {fnum(k)};"
+        )
+        ground_omega = (
+            "        type        inletOutlet;\n"
+            f"        inletValue  uniform {fnum(omega)};\n"
+            f"        value       uniform {fnum(omega)};"
+        )
+        ground_nut = f"        type        calculated;\n        value       uniform {fnum(nut)};"
+    elif h > 0:
         ground_u = (
             "        type        slip;\n"
             "        value       uniform ("
@@ -580,7 +638,12 @@ def prepare(args: argparse.Namespace) -> Path:
         info["domain_factor"] = args.domain_factor
     (case / "case_info.json").write_text(json.dumps(info, indent=2) + "\n")
 
-    mode = f"float h={h} m (slip floor)" if h > 0 else "on-ground"
+    if not ground:
+        mode = "free-air (no ground)"
+    elif h > 0:
+        mode = f"float h={h} m (slip floor)"
+    else:
+        mode = "on-ground"
     print(f"prepared case: {case}  [{mode}]")
     print(
         f"  {mode_label}  U={args.speed} m/s  "

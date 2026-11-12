@@ -26,9 +26,13 @@ import { type BBox } from "../viewer/geometry";
  *  together whenever the mesh-building code changes (blockMeshDict /
  *  snappyHexMeshDict / transform_geometry.py / make_case.py mesh args) so a
  *  stale mesh — server `meshcache` and the client's stored `builtFor` — is
- *  superseded rather than reused. v2 = the free-air blockMesh floor
- *  (blockMeshDict bottom vertices @ZMIN@, 2026-11-12). */
-export const MESH_FORMAT_VERSION = "v2";
+ *  superseded rather than reused. v2 = the free-air blockMesh floor (blockMesh
+ *  bottom vertices @ZMIN@); v3 = the free-air `location_in_mesh` fix
+ *  (make_case.py now keys it off the placed z-extents at the per-axis upwind
+ *  midpoint — a free-air mesh cached under v2 classified the body's INSIDE as
+ *  the fluid region and the solve died, so it must be rebuilt, not reused;
+ *  grounded meshes are unchanged). */
+export const MESH_FORMAT_VERSION = "v3";
 
 /** The config fields that change the snapped mesh (mirrors server
  *  `meshConfigSubset`). Everything else is inert for meshing. */
@@ -117,6 +121,26 @@ export function meshConfigEqual(a: MeshConfigSubset, b: MeshConfigSubset): boole
     // a stored builtFor from an older mesh-builder revision (no/older
     // formatVersion) reads as superseded — its mesh must be rebuilt, not reused.
     a.formatVersion === b.formatVersion
+  );
+}
+
+/** Whether two mesh subsets place the object in the SAME size / orientation /
+ *  domain region — the scale, flip, ground, floatHeight + the six domain
+ *  multipliers + increments. This is a SUBSET of {@link meshConfigEqual}: it
+ *  EXCLUDES the meshing knobs (the meshZones cell %s + boundaryLayer) and the
+ *  format version, which change how the SAME region is refined, not the region
+ *  the object sits in. The SETUP invalidation warning fires when a built
+ *  mesh's `builtFor` stops matching on THESE (the object/domain the mesh was
+ *  built for is gone) — not on a cell-% or boundary-layer change, which
+ *  re-meshes the same region and simply reads "not built". Pure. */
+export function objectAndDomainEqual(a: MeshConfigSubset, b: MeshConfigSubset): boolean {
+  return (
+    a.scale === b.scale &&
+    flipEqual(a.flip, b.flip) &&
+    a.ground === b.ground &&
+    a.floatHeight === b.floatHeight &&
+    multEqual(a.domainMult, b.domainMult) &&
+    multEqual(a.domainInc, b.domainInc)
   );
 }
 

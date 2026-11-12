@@ -270,13 +270,13 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     };
     const full: Partial<BakeConfig> = {
       meshZones: zones,
-      boundaryLayer: false,
+      boundaryLayer: false, // a legacy stored value — coerced to true on load
       turbulenceModel: "kEpsilon",
       iterations: 1500,
     };
     const c = coalesceBakeConfig(full, defaults);
     expect(c.meshZones).toEqual(zones);
-    expect(c.boundaryLayer).toBe(false);
+    expect(c.boundaryLayer).toBe(true); // always on (off option removed 2026-11-12)
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(1500);
   });
@@ -399,10 +399,10 @@ describe("unsupportedSolveReason (client mirror of server/lib/makeArgs.js)", () 
     expect(unsupportedSolveReason(supported)).toBeNull();
   });
 
-  it("blocks free-air (ground off) with the server's exact reason", () => {
-    expect(unsupportedSolveReason({ ...supported, ground: false })).toBe(
-      "free-air (ground off) not solved yet"
-    );
+  // free-air (ground off) is now SOLVED — a ground-off object is a body in a
+  // uniform freestream (make_case.py opens the domain floor), so no longer blocked.
+  it("no longer flags free-air (ground off)", () => {
+    expect(unsupportedSolveReason({ ...supported, ground: false })).toBeNull();
   });
 
   it("blocks k-ε with the server's exact reason", () => {
@@ -411,10 +411,8 @@ describe("unsupportedSolveReason (client mirror of server/lib/makeArgs.js)", () 
     );
   });
 
-  it("blocks boundary-layer-off with the server's exact reason", () => {
-    expect(unsupportedSolveReason({ ...supported, boundaryLayer: false })).toBe(
-      "boundary-layer-off not solved yet"
-    );
+  it("no longer flags boundary-layer-off (the off option was removed 2026-11-12)", () => {
+    expect(unsupportedSolveReason({ ...supported, boundaryLayer: false })).toBeNull();
   });
 });
 

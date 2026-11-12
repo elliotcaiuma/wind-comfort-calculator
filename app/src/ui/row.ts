@@ -24,7 +24,7 @@ export function makeLabelledRow(
  *  Viewer's Display-overlay toggles use (the Viewer appends its `.tgl` straight
  *  onto the panel; this wraps the button in a `.display-row`). Use it instead of
  *  `makeLabelledRow` + a same-text button when the button text already says
- *  what it toggles ("Ground", "Grid", "Sweep speed", "Boundary layer") — but
+ *  what it toggles ("Ground", "Grid", "Sweep speed") — but
  *  NOT when the control is generic and the label carries the meaning (a bare
  *  slider under "Speed", a Coarse/Medium/Fine seg under "Refinement" keeps the
  *  `makeLabelledRow` shape). */

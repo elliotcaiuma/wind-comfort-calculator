@@ -20,6 +20,7 @@ import {
   type BakeConfig,
 } from "../data/bakeConfig";
 import { objectStore } from "../data/objectStore";
+import { meshConfigOf, objectAndDomainEqual } from "../data/meshConfig";
 import { wakeBoxOf } from "../data/meshPreview";
 import { meshCells } from "../data/meshEstimate";
 import { parseBuildingPly } from "../viewer/building";
@@ -96,6 +97,12 @@ export interface PreviewHandle {
    *  `foamToThree` — no `bakeTransform` — and sit exactly on the object mesh.
    *  Visibility is its own flag (the `surface` display layer). */
   setSurfaceMesh: (plyBytes: ArrayBuffer | null) => void;
+  /** Whether a refined-surface wireframe is currently in the scene (a built
+   *  surface PLY was successfully set). The workbench's Surface display toggle
+   *  gates on this AND the mesh matching — a surface PLY can 404 (its staged
+   *  artifact was cleared while the IndexedDB record persists), and gating on
+   *  the mesh-match alone would leave an enabled toggle that silently no-ops. */
+  hasSurfaceMesh: () => boolean;
 }
 
 /** Dispose a LineSegments' geometry + material(s) (the domain-box wireframe). */
@@ -554,17 +561,32 @@ export function makePreview(container: HTMLElement): PreviewHandle {
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
 
+    // A re-load of the SAME object (a config commit → refreshPreview, or a Save →
+    // render → refreshPreview) re-parses + rebuilds the object. Two cases:
+    //   • the object/domain MOVED (scale / flip / ground / float / domain changed)
+    //     → re-frame to it (fitView); the "Wake region" box tracks it.
+    //   • nothing moved (a Save, or a field-only wind/sweep/fluid edit) → the
+    //     user's camera pose + wake box are THEIR view choices, not object data —
+    //     preserve them (2026-11-12: "the save should not reset any camera angle
+    //     nor display"). Only sizeGround keeps the grid sized.
+    // Only an object SWITCH re-frames and re-hides the per-object box (its toggle
+    // lives in the Wake zone and resets off on a switch — otherwise a box left on
+    // for the previous object would linger while the new toggle reads off). The
+    // three wireframe-layer flags (surface / wake / background) are panel-level
+    // (their toggles survive the switch) and are deliberately NOT reset.
+    const prev = st;
+    const sameObject = !!prev && prev.id === objectId;
+    const objectOrDomainChanged =
+      sameObject && !objectAndDomainEqual(meshConfigOf(prev.config), meshConfigOf(config));
     st = { id: objectId, foamSrc, indices, bbox, config, conditions };
-    // The "Wake region" box is a PER-OBJECT display choice (its toggle lives in
-    // the Wake zone and resets off on an object switch), so re-hide it for the
-    // new object — otherwise a box left on for the previous object would linger
-    // while the new toggle reads off. The three wireframe-layer flags (surface /
-    // wake / background) are panel-level (their toggles survive the switch) and
-    // are deliberately NOT reset.
-    wakeRegionOn = false;
+    if (!sameObject) wakeRegionOn = false; // per-object display choice — off on a switch
     disposeSurface(); // a new object has no built surface until the caller sets one
-    rebuildAll();
-    fitView();
+    rebuildAll(); // rebuildWakeRegionBox reads the (preserved) wakeRegionOn flag
+    if (sameObject && !objectOrDomainChanged) {
+      handles.sizeGround(scaledMaxDim(st)); // keep the grid sized; no-op when maxDim unchanged
+    } else {
+      fitView(); // a switch, or the object moved: re-frame + sizeGround
+    }
   }
 
   return {
@@ -605,5 +627,6 @@ export function makePreview(container: HTMLElement): PreviewHandle {
       if (wakeRegionBox) wakeRegionBox.visible = on;
     },
     setSurfaceMesh,
+    hasSurfaceMesh: () => surfaceMesh !== null,
   };
 }

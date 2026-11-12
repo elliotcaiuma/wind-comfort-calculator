@@ -11,15 +11,13 @@
  *  The Stage 5 frontend blocks these same configs before POSTing; this is the
  *  server-side backstop (defense-in-depth, never a silent clamp). */
 export function unsupportedReason(config) {
-  if (config.ground !== true) {
-    return "free-air (ground off) not solved yet";
-  }
   if (config.turbulenceModel !== "kOmegaSST") {
     return "k-ε not solved yet (k-ω SST only)";
   }
-  if (config.boundaryLayer !== true) {
-    return "boundary-layer-off not solved yet";
-  }
+  // (free-air was a restriction too — a ground-off object now SOLVES as a body
+  // in a uniform freestream: make_case.py opens the domain floor to the
+  // freestream (no solid surface below), so the ground branch is gone.
+  // boundary-layer-off was removed the same way — it is always on.)
   return null;
 }
 

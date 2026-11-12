@@ -21,10 +21,13 @@ const REFINE_LEVEL = { coarse: 0, medium: 1, fine: 2 };
 // alters the snapped mesh WITHOUT altering the config would otherwise re-serve a
 // stale cached mesh (and the client's stored `builtFor` would still read
 // "current"). Bump this whenever that code changes so old meshes are rebuilt.
-// v2 = the free-air blockMesh floor (blockMeshDict bottom vertices @ZMIN@,
-// 2026-11-12) — a free-air mesh built before this was cut at z=0 (half the
-// object), so any such cache must be superseded.
-export const MESH_FORMAT_VERSION = "v2";
+// v2 = the free-air blockMesh floor (blockMeshDict bottom vertices @ZMIN@) —
+// a free-air mesh built before it was cut at z=0 (half the object). v3 = the
+// free-air location_in_mesh fix (make_case.py keys it off the placed z-extents
+// at the per-axis upwind midpoint) — a free-air mesh cached under v2 classified
+// the body's INSIDE as the fluid region (the solve died on "Unable to set
+// reference cell"), so it must be superseded; grounded meshes are unchanged.
+export const MESH_FORMAT_VERSION = "v3";
 
 // Snap a per-zone refine value to its buildable LEVEL — the EXACT rule the
 // client's `pctToLevel(zoneValueToPct(x))` (meshConfig.ts `zonesEqual`) and

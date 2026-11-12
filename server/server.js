@@ -263,11 +263,11 @@ const server = http.createServer((req, res) => {
         // default "solve" runs the full pipeline and also produces the surface.
         const mode = parsed.mode === "mesh" ? "mesh" : "solve";
 
-        // The solve restrictions (free-air / k-ε / boundary-layer-off) block a
-        // SOLVE, not a mesh build: a free-air object still builds its centred
-        // full-box mesh, it just isn't solved yet. So the backstop applies only
-        // to mode "solve" (the client's solve gate is the first line; this is
-        // the server-side defense-in-depth).
+        // The remaining solve restriction (k-ε) blocks a SOLVE, not a mesh
+        // build. So the backstop applies only to mode "solve" (the client's
+        // solve gate is the first line; this is the server-side defense-in-
+        // depth). (free-air is solved now — a ground-off object is a body in a
+        // uniform freestream; boundary layer is always on — so neither blocks.)
         if (mode !== "mesh") {
           const reason = unsupportedReason(config);
           if (reason) return sendJson(res, 400, { error: reason });

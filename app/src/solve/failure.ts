@@ -51,15 +51,10 @@ export function classifySolveFailure(
 ): SolveFailure {
   const e = error ?? "";
 
-  // Client-blocked: the exact unsupportedSolveReason golden strings, each
-  // with its own SETUP fix (bakeConfig.ts:260-265).
-  if (e.includes("free-air (ground off)")) {
-    return {
-      kind: "case",
-      summary: "free-air (ground off) not solved yet",
-      hint: "turn Ground on in SETUP → Domain, then Re-run.",
-    };
-  }
+  // Client-blocked: the exact unsupportedSolveReason golden string, with its
+  // SETUP fix. (free-air and boundary-layer-off were blocked too, but both are
+  // now solvable — a ground-off object solves as a body in a uniform freestream
+  // and the boundary layer is always on — so their classifiers are gone.)
   if (e.includes("k-ε not solved yet")) {
     return {
       kind: "case",
@@ -67,13 +62,8 @@ export function classifySolveFailure(
       hint: "set the turbulence model to k-ω SST in SETUP → Solving, then Re-run.",
     };
   }
-  if (e.includes("boundary-layer-off")) {
-    return {
-      kind: "case",
-      summary: "boundary-layer-off not solved yet",
-      hint: "turn Boundary layer on in SETUP → Mesh, then Re-run.",
-    };
-  }
+  // (boundary-layer-off was a client reason too — the off option was removed
+  //  2026-11-12, so the branch is gone.)
 
   // The solver diverged: simpleFoam's FPE trap (signal 8) kills the rank
   // mid-run. Observed 2026-11-06 on demo-1 left at Scale 1.0 (a 42 km tower):

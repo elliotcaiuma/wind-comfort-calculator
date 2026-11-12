@@ -25,24 +25,14 @@ mpirun has exited due to process rank 2 with PID 0 on node foam
 `;
 
 describe("client-blocked configs (exact unsupportedSolveReason strings)", () => {
-  it("free-air → turn Ground on", () => {
-    const f = classifySolveFailure(null, "free-air (ground off) not solved yet");
-    expect(f.kind).toBe("case");
-    expect(f.summary).toContain("free-air");
-    expect(f.hint).toMatch(/Ground on/i);
-  });
-
   it("k-ε → switch model to k-ω SST", () => {
     const f = classifySolveFailure(null, "k-ε not solved yet (k-ω SST only)");
     expect(f.kind).toBe("case");
     expect(f.hint).toMatch(/k-ω SST/);
   });
-
-  it("boundary-layer-off → turn Boundary layer on", () => {
-    const f = classifySolveFailure(null, "boundary-layer-off not solved yet");
-    expect(f.kind).toBe("case");
-    expect(f.hint).toMatch(/Boundary layer on/i);
-  });
+  // (The free-air + boundary-layer-off cases were removed 2026-11-12 — a
+  //  ground-off object now SOLVES as a body in a uniform freestream and the
+  //  boundary layer is always on, so there are no classifiers for them.)
 });
 
 describe("solver divergence (FPE)", () => {

@@ -57,7 +57,18 @@ test("unsupportedReason accepts the supported common config", () => {
 });
 
 test("unsupportedReason flags the deferred configs with a one-line reason", () => {
-  assert.equal(unsupportedReason({ ...CONFIG, ground: false }), "free-air (ground off) not solved yet");
   assert.equal(unsupportedReason({ ...CONFIG, turbulenceModel: "kEpsilon" }), "k-ε not solved yet (k-ω SST only)");
-  assert.equal(unsupportedReason({ ...CONFIG, boundaryLayer: false }), "boundary-layer-off not solved yet");
+});
+
+// Free-air (ground off) was a restriction — a ground-off object now SOLVES as
+// a body in a uniform freestream (make_case.py opens the domain floor, no
+// solid surface below), so a free-air config is no longer blocked.
+test("unsupportedReason no longer flags free-air (ground off)", () => {
+  assert.equal(unsupportedReason({ ...CONFIG, ground: false }), null);
+});
+
+// The boundary-layer-off restriction was removed 2026-11-12 (the off option is
+// gone; boundary layer is always on) — a false value no longer blocks a solve.
+test("unsupportedReason no longer flags boundaryLayer: false", () => {
+  assert.equal(unsupportedReason({ ...CONFIG, boundaryLayer: false }), null);
 });

@@ -226,7 +226,7 @@ export function bakeConfigForJob(
 }
 
 /** What the Workbench's Sync section can copy from one object's config to the
- *  others, as one named group per toggle button (ten). The three "sweep" keys
+ *  others, as one named group per toggle button (nine). The three "sweep" keys
  *  each carry their quantity's base value together with the sweep (see
  *  `applySyncFields`); "domain" is the six per-axis multipliers + their fixed
  *  metre increments (the derived offsets are re-derived by the caller);
@@ -237,7 +237,6 @@ export type SyncKey =
   | "scale"
   | "domain"
   | "refinement"
-  | "boundary"
   | "sweepSpeed"
   | "sweepTheta"
   | "sweepPhi"
@@ -270,9 +269,6 @@ export function applySyncFields(
         break;
       case "refinement":
         out.meshZones = { ...src.meshZones };
-        break;
-      case "boundary":
-        out.boundaryLayer = src.boundaryLayer;
         break;
       case "sweepSpeed":
         out.windSpeed = src.windSpeed;

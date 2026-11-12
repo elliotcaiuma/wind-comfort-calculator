@@ -9,7 +9,7 @@
 //              Object setting (flip / scale / reset) + Domain (ground /
 //              elevation / grid / preset / the six per-axis multipliers — each
 //              N × the object's own dimension along that axis) + Mesh
-//              (refinement + boundary layer) + Solving (the three wind
+//              (refinement) + Solving (the three wind
 //              quantities — speed / θ / φ — each with its own independent
 //              sweep, + the turbulence model + the iteration count). The
 //              object switcher is a <select>. Under the per-object sections a
@@ -165,7 +165,13 @@ import {
 } from "./workbenchQueue";
 import { renderConvergence } from "./solveProgress";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
-import { meshBuildConfig, meshConfigEqual, meshConfigOf } from "../data/meshConfig";
+import {
+  meshBuildConfig,
+  meshConfigEqual,
+  meshConfigOf,
+  objectAndDomainEqual,
+  type MeshConfigSubset,
+} from "../data/meshConfig";
 import { meshStore, type MeshRecord } from "../data/meshStore";
 import { type BBox } from "../viewer/geometry";
 import { renderObjectThumb } from "../viewer/thumb";
@@ -639,6 +645,17 @@ export function makeWorkbench(
   let meshStatusEl: HTMLElement | null = null; // "not built" → "building…" → "N cells · …"
   let meshBuildBtn: HTMLButtonElement | null = null; // the "Build Mesh" button
   let meshProgressBar: HTMLElement | null = null; // the indeterminate `.solve-progress` bar
+  // Mesh-invalidation warning (Phase 7 S7c): a built mesh whose object the user
+  // just changed — scale / flip / ground / float / the six domain knobs — is now
+  // physically wrong (wrong size, orientation, or region). Warn ONCE per mesh,
+  // PER OBJECT (`warnedMeshKey` — a single shared key would let one object's
+  // warning suppress another's), and, on confirm, delete it so no stale mesh
+  // lingers. A fresh Build Mesh re-arms that object (`delete`). `meshObjDomMatch`
+  // tracks the object/domain match per object across renders so the warning fires
+  // on the MATCH→MISMATCH transition — not for a mesh that was ALREADY stale when
+  // the workbench loaded (a first render has no prior → `?? false` → no spurious warn).
+  const meshObjDomMatch = new Map<string, boolean>();
+  const warnedMeshKey = new Map<string, string>();
   let plotJobId: string | null = null; // the job the big plot is bound to
   let plotCombo: string | null = null; // the clicked row's combo (routes a
   // stored-only row to its record's series — SOLVING-REQUIREMENTS §3.9a)
@@ -709,10 +726,17 @@ export function makeWorkbench(
     meshDisplayEntries.push(entry);
     meshDisplayRows.push(row);
   }
-  // Flip all three display toggles enabled/disabled at once (B4): `ok` = a built
-  // mesh exists for the selected object and still matches its current setup.
-  function setMeshDisplayGating(ok: boolean): void {
-    for (const e of meshDisplayEntries) e.tgl.disabled = !ok;
+  // Flip the three display toggles enabled/disabled at once (B4): `meshOk` = a
+  // built mesh exists for the selected object and still matches its current
+  // setup. Surface ADDITIONALLY needs its surface PLY to have ACTUALLY loaded
+  // (`surfaceOk`) — the staged artifact can 404 (cleared while the IndexedDB
+  // record persists), and gating Surface on the mesh-match alone would leave an
+  // enabled toggle that silently no-ops. Wake + Background are client-side
+  // lattices (no fetch), so only the mesh-match is required.
+  function setMeshDisplayGating(meshOk: boolean, surfaceOk: boolean): void {
+    for (const e of meshDisplayEntries) {
+      e.tgl.disabled = e.layer === "surface" ? !(meshOk && surfaceOk) : !meshOk;
+    }
   }
 
   // The object switcher is a `<select>` dropdown (the viewer's case/velocity
@@ -799,7 +823,6 @@ export function makeWorkbench(
     { key: "scale", label: "Scale" },
     { key: "domain", label: "Domain (preset + 6× + inc)" },
     { key: "refinement", label: "Mesh refinement" },
-    { key: "boundary", label: "Boundary layer" },
     { key: "sweepSpeed", label: "Wind speed + sweep" },
     { key: "sweepTheta", label: "θ + sweep" },
     { key: "sweepPhi", label: "φ + sweep" },
@@ -932,8 +955,11 @@ export function makeWorkbench(
   /** Re-render the Mesh section's build-status line from the stored mesh +
    *  the in-flight build flag: "building…" while building, "N cells · …" when a
    *  stored mesh still matches `cfg` (meshConfigEqual — a wind/sweep/fluid edit
-   *  is invisible here), else "not built". Idempotent (called from the section
-   *  build AND refreshPreview — whichever runs last writes the same value). */
+   *  is invisible here), else "not built". Appends an honest hint when the mesh
+   *  matches but its surface PLY is missing (the staged artifact 404s while the
+   *  IndexedDB record persists). Idempotent per settled surface state (called
+   *  from the section build AND refreshPreview — whichever runs last reflects
+   *  the surface the scene actually holds). */
   async function renderMeshStatus(id: string, cfg: BakeConfig): Promise<void> {
     if (!meshStatusEl) return;
     let ok = false;
@@ -941,14 +967,85 @@ export function makeWorkbench(
       meshStatusEl.textContent = "building…";
     } else {
       const built = await meshStore.get(id);
-      ok = !!(built && meshConfigEqual(meshConfigOf(cfg), built.builtFor));
-      meshStatusEl.textContent = ok ? fmtBuiltMesh(built!.mesh) : "not built";
+      const cur = meshConfigOf(cfg);
+      ok = !!(built && meshConfigEqual(cur, built.builtFor));
+      const surfaceOk = preview.hasSurfaceMesh();
+      meshStatusEl.textContent = ok
+        ? `${fmtBuiltMesh(built!.mesh)}${
+            surfaceOk ? "" : " · surface preview missing (rebuild the mesh)"
+          }`
+        : "not built";
+      // Invalidation warning (Phase 7 S7c): the built mesh's object / domain
+      // (scale · flip · ground · float · the six domain knobs) stopped matching
+      // — the user just changed the object size / flip / background domain, so
+      // the mesh is now physically wrong. Fire ONCE per mesh, per object
+      // (`warnedMeshKey`) on the MATCH→MISMATCH transition (`meshObjDomMatch`):
+      //   • confirm → DELETE the mesh so none lingers ("no mesh is generated");
+      //   • cancel → the user keeps the mesh — REWIND the object's config to the
+      //     state the mesh was built for, so object + mesh agree again.
+      // A cell-% change does NOT fire this — `objectAndDomainEqual`
+      // ignores the meshing knobs, so that just reads "not built" (re-mesh the
+      // same region).
+      const objDomMatch = built ? objectAndDomainEqual(built.builtFor, cur) : false;
+      const wasObjDomMatch = meshObjDomMatch.get(id) ?? false;
+      if (built && wasObjDomMatch && !objDomMatch && warnedMeshKey.get(id) !== built.meshKey) {
+        warnedMeshKey.set(id, built.meshKey);
+        const builtFor = built.builtFor;
+        if (
+          window.confirm(
+            "The object size / flip / domain changed — the built mesh no longer matches it.\nDelete the mesh?\n\nCancel keeps the mesh and reverts the object to the setup it was built with."
+          )
+        ) {
+          await meshStore.remove(id);
+          preview.setSurfaceMesh(null); // clear the now-stale surface wireframe
+          if (meshStatusEl) meshStatusEl.textContent = "not built";
+        } else {
+          // Keep the mesh → rewind the object to `builtFor`. Deferred to a
+          // microtask so the re-render it triggers doesn't interleave with this
+          // render pass (which is itself mid-render).
+          queueMicrotask(() => void rewindObjectToBuilt(id, builtFor));
+        }
+      }
+      meshObjDomMatch.set(id, objDomMatch);
     }
-    // Gate the three mesh-display toggles (B4): enabled only when a built mesh
-    // exists for this object and still matches the current setup. While building
-    // (ok stays false) they stay disabled; the status line is independent of
-    // which layers the toggles show.
-    setMeshDisplayGating(ok);
+    // Gate the three mesh-display toggles (B4): Surface needs the mesh to match
+    // AND its surface PLY to have loaded (it can 404 while the record persists);
+    // Wake + Background are client-side lattices and need only the match. While
+    // building (ok stays false) they stay disabled; the status line is
+    // independent of which layers the toggles show.
+    setMeshDisplayGating(ok, preview.hasSurfaceMesh());
+  }
+
+  /** The user kept a stale mesh (declined the invalidation delete) — rewind the
+   *  object's BakeConfig to the state the mesh was built for (`builtFor`), so the
+   *  object and its mesh agree again. Applies only the mesh-relevant fields (the
+   *  MeshConfigSubset — object placement + the meshing knobs); the field-only
+   *  settings (wind / sweep / fluid / iterations / turbulenceModel) are untouched.
+   *  Re-derives `domain` off the rewound placement (the same re-derivation a
+   *  commit does), then persists + refreshes (the re-render re-reads the rewound
+   *  config, so the sliders + preview reflect it). */
+  async function rewindObjectToBuilt(id: string, builtFor: MeshConfigSubset): Promise<void> {
+    const obj = objects.find((o) => o.id === id);
+    if (!obj) return; // the object is gone — nothing to rewind
+    const { config: cfg, bbox } = await resolvedObjectConfig(obj);
+    cfg.scale = builtFor.scale;
+    cfg.flip = { ...builtFor.flip };
+    cfg.ground = builtFor.ground;
+    cfg.floatHeight = builtFor.floatHeight;
+    cfg.domainMult = { ...builtFor.domainMult };
+    cfg.domainInc = { ...builtFor.domainInc };
+    cfg.meshZones = { ...builtFor.meshZones };
+    cfg.boundaryLayer = builtFor.boundaryLayer;
+    cfg.domain = multiplierOffsets(
+      placeFlipped(scaleBox(bbox, cfg.scale), cfg.flip, cfg.floatHeight, cfg.ground),
+      cfg.domainMult,
+      cfg.domainInc,
+      cfg.ground
+    );
+    cfg.updatedAt = Date.now();
+    if (active) active.dirty = true; // the .wcc embeds the config → header "not saved"
+    await bakeConfigStore.save(cfg);
+    void refresh(); // re-render: the sliders + preview reflect the rewound setup
   }
 
   /** Show the indeterminate bar + disable the button while any build is in
@@ -958,16 +1055,28 @@ export function makeWorkbench(
     if (meshBuildBtn) meshBuildBtn.disabled = meshBuilding !== null;
   }
 
-  /** Fetch a built surface PLY and set the refined-surface wireframe (best-effort
-   *  — a failed fetch leaves the stats readout intact). Shared by refreshPreview
-   *  (on commit) and the build-done handler, so the two can't drift. */
-  async function showBuiltSurface(surfacePath: string): Promise<void> {
+  /** Fetch a built surface PLY and set the refined-surface wireframe. Returns
+   *  whether the surface actually loaded — a 404 / empty / malformed PLY (the
+   *  staged artifact can be cleared while the IndexedDB record persists) clears
+   *  the surface and reports `false`, so the caller can gate the Surface toggle
+   *  and show an honest "rebuild" hint instead of a silent no-op. Shared by
+   *  refreshPreview (on commit) and the build-done handler, so the two can't drift. */
+  async function showBuiltSurface(surfacePath: string): Promise<boolean> {
+    let loaded = false;
     try {
       const res = await fetch(surfacePath);
-      if (res.ok) preview.setSurfaceMesh(await res.arrayBuffer());
+      if (res.ok) {
+        const bytes = await res.arrayBuffer();
+        if (bytes.byteLength > 0) {
+          preview.setSurfaceMesh(bytes);
+          loaded = true;
+        }
+      }
     } catch {
-      /* surface fetch failed — the readout still shows the stats */
+      /* a network error or a malformed PLY — treated as "no surface" */
     }
+    if (!loaded) preview.setSurfaceMesh(null); // honest: nothing to show
+    return loaded;
   }
 
   async function refreshPreview(): Promise<void> {
@@ -1584,7 +1693,7 @@ export function makeWorkbench(
     // REFINEMENT levels relative to it (coarse/medium/fine = 1×/2×/4×,
     // ZONE_REFINE_LEVEL). A zone's meshed cell = baseCell / 2^level — direct,
     // no redundant size+refine pair (the S6 complaint), no snap ambiguity, no
-    // background-refine cascade. + boundary layer. The object's OWN bake
+    // background-refine cascade. The object's OWN bake
     // settings (its BakeConfig, global to the object across workbenches),
     // committed on change (no live preview — the mesh display doesn't change).
     const meshGroup = collapsible("Mesh", "perobj-mesh", priorOpen);
@@ -1647,12 +1756,25 @@ export function makeWorkbench(
       header.textContent = headerText;
       meshGroup.body.appendChild(header);
 
+      // The FREE % slider row (6.25–100, as % of the Background cell). Built
+      // FIRST so `applyPct` below can snap its thumb to the dialed value — a
+      // Coarse/Medium/Fine preset pick (or a box edit) moves the slider to that
+      // %, and a drag keeps the box in step. House pattern (wireCfgSlider): LIVE
+      // on `input` (the readouts track the drag without rebuilding), commit on
+      // `change` (release) — commit() → refresh() re-runs refreshPreview WITHOUT
+      // rebuilding this section, so the thumb must be moved here, not rely on a
+      // rebuild to re-seed it.
+      const { row: pctRow, slider: pctSlider, box: pctBox } = pctSliderRow(getPct());
+
       // The shell + per-zone cells + total are %-dependent — re-derive on every
       // % change (seg preset OR slider). The MODEL stores the free %; the
       // estimate/solver snap it (pctToLevel) — no snap here, so the readout can
-      // show the "snapped to X%" note off the stored %.
+      // show the "snapped to X%" note off the stored %. The slider thumb + box
+      // are set to the dialed % so a preset / box pick and a drag all agree.
       const applyPct = (pct: number): void => {
         setPct(pct);
+        pctSlider.value = String(pct); // snap the thumb to the dialed % (a no-op on a drag)
+        pctBox.set(pct); // keep the box in step (drag OR preset OR box edit)
         syncRefine(); // keep the preset highlight in step (seg or slider)
         syncMeshEstimate();
       };
@@ -1662,7 +1784,7 @@ export function makeWorkbench(
       // slot's width equally (flex:1) so all three always fit — the old
       // intrinsic-width seg clipped "Fine" once the row was narrow (the equal
       // split keeps it robust at any panel width). A preset pick is a discrete
-      // click → commit immediately.
+      // click → applyPct (snaps the slider) + commit immediately.
       const { row: refineRow, slot: refineSlot } = makeLabelledRow("refine");
       const { seg, btns } = makeSegGroup<MeshRefinement>(refineOpts, (v) => {
         applyPct(levelToPct(ZONE_REFINE_LEVEL[v])); // the preset's buildable step
@@ -1672,12 +1794,6 @@ export function makeWorkbench(
       refineSlot.appendChild(seg);
       meshGroup.body.appendChild(refineRow);
 
-      // The FREE % slider row (6.25–100, as % of the Background cell). House
-      // pattern (wireCfgSlider): LIVE on `input` (the readouts track the drag
-      // without rebuilding), commit on `change` (release) — commit() →
-      // refresh() rebuilds this section, so committing mid-drag would drop the
-      // thumb.
-      const { row: pctRow, slider: pctSlider, box: pctBox } = pctSliderRow(getPct());
       pctSlider.addEventListener("input", () => applyPct(Number(pctSlider.value)));
       pctSlider.addEventListener("change", commit);
       // A % TYPED into the box commits through the box's own `change` (the house
@@ -1712,13 +1828,7 @@ export function makeWorkbench(
     };
     mkRefineZone("Wake", () => cfg.meshZones.wake, (v) => { cfg.meshZones.wake = v; }, true);
     mkRefineZone("Surface", () => cfg.meshZones.surface, (v) => { cfg.meshZones.surface = v; }, false);
-    const { row: blRow, tgl: blTgl } = makeTglRow("Boundary layer");
-    blTgl.classList.toggle("active", cfg.boundaryLayer);
-    blTgl.addEventListener("click", () => {
-      cfg.boundaryLayer = !cfg.boundaryLayer;
-      blTgl.classList.toggle("active", cfg.boundaryLayer);
-      commit();
-    });
+    // (The boundary-layer toggle was removed 2026-11-12 — it is always on.)
     // The predicted per-zone cell sizes (Phase 6 B1) — base / wake / surface
     // cell sizes (m) from the SAME breakdown as the total below, so they can't
     // drift. Always shown (the three mesh-display toggles, panel-level, choose
@@ -1787,10 +1897,11 @@ export function makeWorkbench(
     void renderMeshStatus(id, cfg);
 
     /** Run a mesh-only build: gate it on the cell cap, POST {ply, config,
-     *  mode:"mesh"}, then stream to a terminal state. A free-air (ground-off)
-     *  object still builds its centred full-box mesh — the free-air/k-ε/
-     *  boundary-layer restrictions block a SOLVE, not a mesh build (the solve
-     *  gate below and the server's solve-mode check stay the backstops). */
+     *  mode:"mesh"}, then stream to a terminal state. The only solve
+     *  restriction (k-ε) blocks a SOLVE, not a mesh build — a ground-off
+     *  object builds its centred full-box mesh AND now solves it as a body in
+     *  a uniform freestream (the solve gate below and the server's solve-mode
+     *  check stay the backstops). */
     async function buildMeshNow(): Promise<void> {
       if (meshBuilding) return; // one build at a time (the button is disabled)
       meshBuilding = objectId;
@@ -1870,11 +1981,18 @@ export function makeWorkbench(
             builtAt: Date.now(),
           };
           void meshStore.save(record).then(async () => {
+            warnedMeshKey.delete(objectId); // a fresh mesh re-arms that object's warning
             if (sectionFor !== objectId) return; // the user switched objects mid-build
-            // Re-derives the status from the just-saved record; if the user
-            // changed the setup mid-build the config no longer matches → "not built".
+            // Show the surface ONLY if the just-built mesh still matches the
+            // current setup — a setup change mid-build must not leave a stale
+            // surface on screen. Then re-derive the status + gating AFTER the
+            // surface is settled (renderMeshStatus reads hasSurfaceMesh, so the
+            // order matters). If the user changed the setup mid-build the config
+            // no longer matches → "not built".
+            const stillMatches = meshConfigEqual(record.builtFor, meshConfigOf(cfg));
+            if (stillMatches) await showBuiltSurface(record.surface);
+            else preview.setSurfaceMesh(null);
             await renderMeshStatus(objectId, cfg);
-            await showBuiltSurface(record.surface);
           });
         } else if (sectionFor === objectId) {
           const cls = classifySolveFailure(st.stage, st.error);
@@ -1895,7 +2013,6 @@ export function makeWorkbench(
       });
     }
     meshGroup.body.append(
-      blRow,
       ...meshDisplayRows, // the three independent mesh-display toggles (Surface/Wake/Background)
       meshPlanReadout,
       estReadout,

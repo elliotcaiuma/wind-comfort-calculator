@@ -18,6 +18,7 @@ import {
   meshBuildConfig,
   meshConfigEqual,
   meshConfigOf,
+  objectAndDomainEqual,
   type MeshConfigSubset,
 } from "../src/data/meshConfig";
 import type { BBox } from "../src/viewer/geometry";
@@ -175,6 +176,66 @@ describe("meshConfigEqual", () => {
     expect(meshConfigEqual(missing, meshConfigOf(base))).toBe(false);
     const older = { ...meshConfigOf(base), formatVersion: "v1" } as unknown as MeshConfigSubset;
     expect(meshConfigEqual(meshConfigOf(base), older)).toBe(false);
+  });
+});
+
+describe("objectAndDomainEqual", () => {
+  const base = defaultBakeConfig("obj", 42, 0);
+
+  it("is true for two identical subsets", () => {
+    expect(objectAndDomainEqual(meshConfigOf(base), meshConfigOf(base))).toBe(true);
+  });
+
+  it("catches an object / placement / domain change (the invalidation-warning trigger)", () => {
+    expect(objectAndDomainEqual(meshConfigOf(base), meshConfigOf({ ...base, scale: 2 }))).toBe(false);
+    expect(
+      objectAndDomainEqual(meshConfigOf(base), meshConfigOf({ ...base, flip: { x: 1, y: 0, z: 0 } }))
+    ).toBe(false);
+    expect(objectAndDomainEqual(meshConfigOf(base), meshConfigOf({ ...base, ground: false }))).toBe(
+      false
+    );
+    expect(
+      objectAndDomainEqual(meshConfigOf(base), meshConfigOf({ ...base, floatHeight: 5 }))
+    ).toBe(false);
+    expect(
+      objectAndDomainEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, domainMult: { ...base.domainMult, py: 8 } })
+      )
+    ).toBe(false);
+    expect(
+      objectAndDomainEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, domainInc: { ...base.domainInc, nz: 10 } })
+      )
+    ).toBe(false);
+  });
+
+  it("IGNORES the meshing knobs (cell %s + boundary layer) and the field-only settings", () => {
+    // A cell-% or boundary-layer change re-meshes the SAME region — it is NOT an
+    // object/domain invalidation, so the warning must not fire on it.
+    expect(
+      objectAndDomainEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, meshZones: { ...base.meshZones, baseCell: 4 } })
+      )
+    ).toBe(true);
+    expect(
+      objectAndDomainEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, meshZones: { ...base.meshZones, surface: 25 } })
+      )
+    ).toBe(true);
+    expect(
+      objectAndDomainEqual(meshConfigOf(base), meshConfigOf({ ...base, boundaryLayer: false }))
+    ).toBe(true);
+    // field-only (wind/sweep/fluid/iterations) are not even in the subset → invisible.
+    expect(
+      objectAndDomainEqual(
+        meshConfigOf(base),
+        meshConfigOf({ ...base, windSpeed: 25, iterations: 3000 })
+      )
+    ).toBe(true);
   });
 });
 

@@ -388,7 +388,10 @@ export interface BakeConfig {
    *  `baseCell / 2^pctToLevel(pct)` (the estimate + solver snap to the nearest
    *  buildable level). */
   meshZones: MeshZones;
-  /** whether the bake adds near-wall (boundary-layer) refinement. */
+  /** Near-wall (boundary-layer) refinement — ALWAYS on. The off option was
+   *  removed 2026-11-12 ("assume it is on by default"); kept as an inert
+   *  constant so the portable `.wcc` + the client/server mesh-key contract are
+   *  unchanged. Coerced to `true` on every load (see {@link coalesceBakeConfig}). */
   boundaryLayer: boolean;
   /** the turbulence model the solve uses. */
   turbulenceModel: TurbulenceModel;
@@ -520,6 +523,12 @@ export function coalesceBakeConfig(
   defaults: BakeConfig
 ): BakeConfig {
   const out = { ...defaults, ...saved } as BakeConfig;
+  // Boundary layer is ALWAYS on (the off option was removed 2026-11-12). A
+  // stored / legacy config may still carry `boundaryLayer: false`; force it
+  // `true` here — the single chokepoint every config load goes through (the
+  // Workbench `resolvedObjectConfig` + the `.wcc` parse both funnel here) — so
+  // a stale false can't silently block a solve with no UI left to fix it.
+  out.boundaryLayer = true;
   // Migrate a pre-S7b `meshZones` to the flat free-% shape: the old S6 nested
   // `{background/wake/surface:{size,refine}}`, a pre-free-% flat shape (whole
   // levels), or the legacy single `elementSize` + `meshRefinement` pair (pre-S6).
@@ -595,7 +604,8 @@ export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeCon
       surface: zoneValueToPct(v.meshRefinement),
     };
   }
-  if (typeof v.boundaryLayer === "boolean") partial.boundaryLayer = v.boundaryLayer;
+  // boundaryLayer is no longer read from the file (the off option was removed
+  // 2026-11-12) — coalesceBakeConfig below forces it true ("assume it is on").
   if (v.turbulenceModel === "kOmegaSST" || v.turbulenceModel === "kEpsilon") {
     partial.turbulenceModel = v.turbulenceModel;
   }
@@ -612,12 +622,13 @@ export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeCon
  *  the **client mirror** of `server/lib/makeArgs.js` `unsupportedReason` (Phase
  *  3B Stage 5). The Setup Solve handler blocks these before POSTing (the honest
  *  reason, never a silent clamp); the server's copy is the backstop
- *  (defense-in-depth). Keep the two byte-identical — a node test pins each of the
- *  three reasons against the server's golden strings. */
+ *  (defense-in-depth). Keep the two byte-identical — a node test pins the reason
+ *  against the server's golden string. (free-air and boundary-layer-off were
+ *  restrictions too; both are now solvable — a ground-off object solves as a body
+ *  in a uniform freestream, and the boundary layer is always on — so their
+ *  branches are gone.) */
 export function unsupportedSolveReason(config: BakeConfig): string | null {
-  if (config.ground !== true) return "free-air (ground off) not solved yet";
   if (config.turbulenceModel !== "kOmegaSST") return "k-ε not solved yet (k-ω SST only)";
-  if (config.boundaryLayer !== true) return "boundary-layer-off not solved yet";
   return null;
 }
 

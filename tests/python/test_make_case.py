@@ -126,9 +126,11 @@ def test_wake_box_float_base_follows_raised_solid():
 def test_location_in_mesh_fluid_all_24_directions():
     dom = mk.domain_box(30.0, 20.0, 50.0, 2.0)
     bounds = [dom["x"], dom["y"], dom["z"]]
+    # registry tower: base at z=0, centred in x/y -> placed bbox
+    omin, omax = (-15.0, -10.0, 0.0), (15.0, 10.0, 50.0)
     for th, ph in _dirs24():
         d, _, _ = mk.reference_frame(th, ph)
-        loc = mk.location_in_mesh(d, dom, TOWER["Lz"])
+        loc = mk.location_in_mesh(d, dom, omin, omax)
         for i, (dlo, dhi) in enumerate(bounds):
             inset = 0.05 * (dhi - dlo)
             assert dlo + inset - 1e-9 <= loc[i] <= dhi - inset + 1e-9, (th, ph, i)
@@ -143,15 +145,33 @@ def test_location_in_mesh_fluid_all_24_directions():
 
 
 def test_location_in_mesh_sub_metre_domain_stays_inside():
-    # A millimetre-scaled upload: domain under a metre across. The old hardcoded
-    # 2 m clamp pushed the point to (-1.9, -1.9, -1.85) — outside the mesh.
+    # A millimetre-scaled upload: domain under a metre across. The point must
+    # land in the fluid gap, inside the mesh, clearing the thin plate.
     dom = {"x": (-0.1, 0.1), "y": (-0.0535, 0.0535), "z": (0.0, 0.15)}
-    loc = mk.location_in_mesh((0.0, 1.0, 0.0), dom, 0.1)  # az=90 -> flow toward +y
+    omin, omax = (-0.05, -0.0035, 0.05), (0.05, 0.0035, 0.075)  # the plate
+    loc = mk.location_in_mesh((0.0, 1.0, 0.0), dom, omin, omax)  # az=90 -> +y
     for i, ax in enumerate("xyz"):
         dlo, dhi = dom[ax]
         assert dlo <= loc[i] <= dhi, (ax, loc)
     # in fluid: the plate is y in [-0.0035, 0.0035], so the point must clear it
     assert not (-0.0035 <= loc[1] <= 0.0035)
+
+
+def test_location_in_mesh_free_air_centred_body_stays_fluid():
+    # The 2026-11-12 free-air bug: a ground-off object is centred at the origin,
+    # so "upstream of the domain centre" landed INSIDE the body — snappyHexMesh
+    # meshed the cube's interior, dropped the domain patches + pressure ref, and
+    # simpleFoam died on "Unable to set reference cell for field p". The point
+    # must sit in the fluid gap, outside the centred body, for every direction.
+    dom = {"x": (-2.5, 2.5), "y": (-1.5, 3.5), "z": (-2.5, 2.5)}
+    omin, omax = (-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)  # 1 m cube, centred
+    for th, ph in _dirs24():
+        d, _, _ = mk.reference_frame(th, ph)
+        loc = mk.location_in_mesh(d, dom, omin, omax)
+        for i, (dlo, dhi) in enumerate([dom["x"], dom["y"], dom["z"]]):
+            assert dlo - 1e-9 <= loc[i] <= dhi + 1e-9, (th, ph, i)
+        # OUTSIDE the cube: at least one coordinate strictly beyond a face
+        assert not all(-0.5 <= loc[i] <= 0.5 for i in range(3)), (th, ph, loc)
 
 
 def test_pressure_anchor():
@@ -178,6 +198,7 @@ def _prepare(tmp_path: Path, **kw) -> Path:
         domain_factor=2.0,
         base_cell=2.0,
         float=0.0,  # on the ground by default; pass float=<h> for a raised base
+        ground=1,   # on-ground by default; pass ground=0 for a free-air (centred) build
     )
     args.update(kw)
     return mk.prepare(argparse.Namespace(**args))
@@ -210,7 +231,9 @@ def test_prepare_substitutes_all_direction_tokens(tmp_path):
     assert re.search(r"side1\n    \{\n        type        fixedValue", p)
 
     sn = (case / "system" / "snappyHexMeshDict").read_text()
-    assert "locationInMesh (0 70 75)" in sn  # 0.7 * margin upstream of center
+    # az=270 -> flow toward -y: midpoint between the tower's upwind (+y) face
+    # (y=10) and the domain's +y face (y=110) = 60; x/z at the building mid-plane.
+    assert "locationInMesh (0 60 25)" in sn
 
     # default domain: factor 2 (100 m margin) tower -> 230 x 220 x 150 m,
     # base cell 2 m -> (115 110 75) background cells
