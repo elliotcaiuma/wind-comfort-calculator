@@ -495,6 +495,7 @@ def prepare(args: argparse.Namespace) -> Path:
         "XMAX": fnum(dom["x"][1]),
         "YMIN": fnum(dom["y"][0]),
         "YMAX": fnum(dom["y"][1]),
+        "ZMIN": fnum(dom["z"][0]),
         "ZMAX": fnum(dom["z"][1]),
         "NX": str(int(round((dom["x"][1] - dom["x"][0]) / base))),
         "NY": str(int(round((dom["y"][1] - dom["y"][0]) / base))),

@@ -31,10 +31,10 @@ scale 1;  // v2412 spelling of the old (deprecated) `convertToMeters`
 
 vertices
 (
-    (@XMIN@ @YMIN@ 0)    // 0
-    (@XMAX@ @YMIN@ 0)    // 1
-    (@XMAX@ @YMAX@ 0)    // 2
-    (@XMIN@ @YMAX@ 0)    // 3
+    (@XMIN@ @YMIN@ @ZMIN@)    // 0
+    (@XMAX@ @YMIN@ @ZMIN@)    // 1
+    (@XMAX@ @YMAX@ @ZMIN@)    // 2
+    (@XMIN@ @YMAX@ @ZMIN@)    // 3
     (@XMIN@ @YMIN@ @ZMAX@) // 4
     (@XMAX@ @YMIN@ @ZMAX@) // 5
     (@XMAX@ @YMAX@ @ZMAX@) // 6
@@ -92,7 +92,7 @@ boundary
             (4 5 6 7)
         );
     }
-    ground   // z = 0    plane, outward normal -z (no-slip floor; only wall
+    ground   // z = ZMIN plane, outward normal -z (no-slip floor; only wall
              // of the domain — isolated-building open terrain)
     {
         type wall;

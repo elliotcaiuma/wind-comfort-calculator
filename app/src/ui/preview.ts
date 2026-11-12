@@ -497,13 +497,20 @@ export function makePreview(container: HTMLElement): PreviewHandle {
   }
 
   // Set (or clear) the refined-surface wireframe: parse the built surface PLY
-  // (already three-remapped by parseBuildingPly), take its edges, and dispose
-  // the parsed mesh (only the LineSegments live on). `null` tears it down.
+  // (already three-remapped by parseBuildingPly), take its wireframe, and
+  // dispose the parsed mesh (only the LineSegments live on). `null` tears it
+  // down.
+  //
+  // NOTE: `WireframeGeometry`, not `EdgesGeometry`. The refined snappy surface
+  // is smooth (adjacent triangles near-coplanar), so `EdgesGeometry` (default
+  // 1° crease threshold) collapses it to the handful of sharp silhouette/
+  // corner edges — "only a small portion shown as white frames". The user wants
+  // the *mesh*, so every triangle edge is drawn.
   function setSurfaceMesh(plyBytes: ArrayBuffer | null): void {
     disposeSurface();
     if (!plyBytes) return;
     const { mesh } = parseBuildingPly(plyBytes);
-    const edges = new THREE.EdgesGeometry(mesh.geometry);
+    const edges = new THREE.WireframeGeometry(mesh.geometry);
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
     surfaceMesh = new THREE.LineSegments(

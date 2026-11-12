@@ -663,3 +663,15 @@ def test_grounded_mesh_builds_seated_at_zero(tmp_path):
     assert info["domain"]["x"] == pytest.approx([-1.0, 1.0], abs=1e-9)
     assert info["CofR"] == pytest.approx([0.0, 0.0, 0.5], abs=1e-9)
     assert info["float_height"] == 0.0
+
+
+def test_free_air_blockmesh_extends_below_z_zero(tmp_path):
+    # The free-air domain floor is BELOW the object (z = -1 for the centred unit
+    # cube) — the blockMesh must reach that floor, not hardcode its bottom at z = 0
+    # (which would leave the object's bottom half outside the mesh and cut the
+    # extracted surface in half). The @ZMIN@ token fills the bottom four vertices.
+    _prepare_unit_cube(tmp_path, ground=0)
+    bm = (tmp_path / "case" / "system" / "blockMeshDict").read_text()
+    assert "@ZMIN@" not in bm  # filled, not left as a raw token
+    assert "(-1 -1 -1)" in bm  # vertex 0 — the bottom back-left corner at z = -1
+    assert "(-1 -1 1)" in bm    # vertex 4 — the top back-left corner at z = +1
