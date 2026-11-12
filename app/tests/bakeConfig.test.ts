@@ -171,10 +171,12 @@ describe("defaultBakeConfig", () => {
     expect(c.windElevation).toBe(0);
     expect(c.updatedAt).toBe(123);
   });
-  it("always defaults a fresh import to scale 1 (mm PLYs rely on the SETUP warning)", () => {
+  it("auto-scales a fresh mm import to 0.001 (metre PLYs stay 1)", () => {
     expect(defaultBakeConfig("obj-9", 42, 123).scale).toBe(1); // a metre PLY
-    expect(defaultBakeConfig("obj-9", 1000, 123).scale).toBe(1); // an mm PLY (at threshold) — no auto-scale
-    expect(defaultBakeConfig("obj-9", 42000, 123).scale).toBe(1); // an mm PLY
+    expect(defaultBakeConfig("obj-9", 999, 123).scale).toBe(1); // just under the threshold
+    expect(defaultBakeConfig("obj-9", 1000, 123).scale).toBe(0.001); // at threshold → mm
+    expect(defaultBakeConfig("obj-9", 42000, 123).scale).toBe(0.001); // a mm PLY
+    expect(defaultBakeConfig("obj-9", 0, 123).scale).toBe(1); // unknown dim → metre default
   });
   it("defaults the per-zone mesh + solver detail (bg seed, wake/surface medium, k-ω SST, 500 iters)", () => {
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
@@ -208,16 +210,16 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(coalesceBakeConfig(undefined, defaults)).toEqual(defaults);
   });
 
-  it("a fresh mm PLY import defaults to scale 1 (no saved config)", () => {
-    // a fresh mm PLY (raw 42000, no saved config) → the default's scale 1.0 wins
-    // (the user then sets 0.001 after seeing the SETUP scale-sanity warning).
+  it("a fresh mm PLY import auto-scales to 0.001 (no saved config)", () => {
+    // a fresh mm PLY (raw 42000, no saved config) → the default's auto-scale 0.001
+    // wins, so the object lands at metre size (no manual fix needed).
     const mmDefaults = defaultBakeConfig("obj-mm", 42000, 123);
-    expect(coalesceBakeConfig(undefined, mmDefaults).scale).toBe(1);
+    expect(coalesceBakeConfig(undefined, mmDefaults).scale).toBe(0.001);
   });
 
   it("a saved scale always wins over the fresh-import default", () => {
-    // an existing object the user deliberately set (e.g. 0.001 for an mm PLY, or
-    // 2×) must NOT be silently reset just because of its raw size.
+    // an existing object the user deliberately set (e.g. 2×) must NOT be silently
+    // reset just because of its raw size — even a mm-sized raw dim keeps a saved 1×.
     const mmDefaults = defaultBakeConfig("obj-mm", 42000, 123);
     expect(coalesceBakeConfig({ scale: 1 }, mmDefaults).scale).toBe(1);
     expect(coalesceBakeConfig({ scale: 2 }, mmDefaults).scale).toBe(2);

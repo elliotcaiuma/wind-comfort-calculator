@@ -402,29 +402,43 @@ export interface BakeConfig {
   updatedAt: number;
 }
 
-/** The mm-scale smell threshold (metres): an object whose PLACED max dim is at
- *  or above this is almost certainly a millimetre PLY read as metres at Scale
- *  1.0 — 1000 m is 10× the largest sane pedestrian-scale object. The SETUP
- *  warning (`scaleSanityWarning` in data/meshEstimate.ts) fires on it and tells
- *  the user to try Scale 0.001. Fresh imports always default to Scale 1.0, so a
- *  mm PLY lands 1000× too big and shows this warning (the user sets 0.001 to
- *  fix it) rather than being auto-scaled. */
+/** The mm-scale smell threshold (metres): an object whose RAW (un-scaled) max
+ *  dim is at or above this is almost certainly a millimetre PLY read as metres —
+ *  1000 m is 10× the largest sane pedestrian-scale object. Shared by the
+ *  import-time auto-scale ({@link defaultScaleForMaxDim}) and the SETUP warning
+ *  (`scaleSanityWarning` in data/meshEstimate.ts), so the two cutoffs can't
+ *  drift: a fresh mm import defaults to Scale 0.001 (lands at metre size), and
+ *  any object the user later scales up past the threshold re-surfaces the
+ *  warning. */
 export const MM_SNIFF_THRESHOLD_M = 1000;
 
-/** The default config for an object with no saved one yet: no flip, scale 1.0,
- *  grounded, a medium domain sized off the object, 10 m/s, wind toward +x at
- *  the horizon. Scale is ALWAYS 1.0 on a fresh import (a stored scale always
- *  wins — see `coalesceBakeConfig`); a millimetre PLY then lands 1000× too big
- *  and the SETUP `scaleSanityWarning` tells the user to set Scale 0.001. */
+/** The fresh-import default Scale for a PLY whose RAW max dim (in metres, read
+ *  straight from the file, before any user scale) is `rawMaxDimM`: 0.001 for a
+ *  millimetre PLY (raw ≥ {@link MM_SNIFF_THRESHOLD_M}, e.g. a 2 m sphere authored
+ *  as a 2000-unit SolidWorks solid), else 1.0. This fires ONLY where there is no
+ *  saved config to coalesce over — a stored scale always wins (see
+ *  `coalesceBakeConfig`), so an existing object or a deliberate 1× is never
+ *  second-guessed. A non-positive max dim yields 1.0 (the metre default). */
+export function defaultScaleForMaxDim(rawMaxDimM: number): number {
+  return rawMaxDimM >= MM_SNIFF_THRESHOLD_M ? 0.001 : 1;
+}
+
+/** The default config for an object with no saved one yet: no flip, grounded, a
+ *  medium domain sized off the object, 10 m/s, wind toward +x at the horizon.
+ *  Scale is auto-seeded for the object's units via {@link defaultScaleForMaxDim}
+ *  — a millimetre PLY (raw max dim ≥ {@link MM_SNIFF_THRESHOLD_M}) lands at
+ *  Scale 0.001 so it reads at metre size; a stored scale always wins (see
+ *  `coalesceBakeConfig`). */
 export function defaultBakeConfig(
   objectId: string,
   maxDimM: number,
   updatedAt: number
 ): BakeConfig {
+  const scale = defaultScaleForMaxDim(maxDimM);
   return {
     objectId,
     flip: { ...IDENTITY_FLIP },
-    scale: 1,
+    scale,
     ground: true,
     floatHeight: 0,
     // `domain` is DERIVED from `domainMult`; this is a best-effort UNIFORM seed
@@ -446,11 +460,12 @@ export function defaultBakeConfig(
     sweepTheta: { enabled: false, end: 135, steps: 1 },
     sweepPhi: { enabled: false, end: 315, steps: 7 },
     // the per-zone seeds (Phase 7 S7b — free-% model): the background cell
-    // seeds in METRES at the object's max dim ÷ 20 (a ~20-cell span across the
-    // object as displayed at the default Scale 1.0); wake + surface seed at the
-    // "medium" buildable step (50% of the base = one level finer).
+    // seeds in METRES at the object's PLACED max dim ÷ 20 (`maxDimM × scale` — a
+    // ~20-cell span across the object as displayed at the default Scale, so a mm
+    // PLY at 0.001 seeds 2.1 m, not 2100 m); wake + surface seed at the "medium"
+    // buildable step (50% of the base = one level finer).
     meshZones: {
-      baseCell: defaultElementSizeForMaxDim(maxDimM),
+      baseCell: defaultElementSizeForMaxDim(maxDimM * scale),
       wake: levelToPct(ZONE_REFINE_LEVEL.medium),
       surface: levelToPct(ZONE_REFINE_LEVEL.medium),
     },

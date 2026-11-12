@@ -149,9 +149,11 @@ export function estimateMeshCells(i: MeshEstimateInput): number {
  *  passed the cell cap — the mesh is size-agnostic, so the ONLY pre-solve
  *  signal is "this object is absurdly big". 1000 m is 10× the largest sane
  *  pedestrian-scale object; at or above it the PLY is almost certainly in mm.
- *  The cutoff is the shared `MM_SNIFF_THRESHOLD_M` (bakeConfig.ts) — fresh
- *  imports default to Scale 1.0, so a mm PLY lands here (≥ 1000 m) and this
- *  warning is the signal that tells the user to set Scale 0.001. */
+ *  The cutoff is the shared `MM_SNIFF_THRESHOLD_M` (bakeConfig.ts). A fresh mm
+ *  import is now auto-scaled to 0.001 at config creation, so it never lands
+ *  here — but any object the user later scales up past the threshold re-surfaces
+ *  this warning (and it still fires for a mm PLY that was saved at Scale 1.0
+ *  before the auto-scale). */
 export function scaleSanityWarning(placedMaxDim: number): string | null {
   if (!(placedMaxDim >= MM_SNIFF_THRESHOLD_M)) return null;
   return `the object is ${Math.round(placedMaxDim)} m across — likely a PLY in millimetres at Scale 1.0; try Scale 0.001`;
