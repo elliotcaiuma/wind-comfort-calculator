@@ -22,6 +22,14 @@ import {
 } from "./bakeConfig";
 import { type BBox } from "../viewer/geometry";
 
+/** The mesh-format version (mirrors server `MESH_FORMAT_VERSION`). Bump BOTH
+ *  together whenever the mesh-building code changes (blockMeshDict /
+ *  snappyHexMeshDict / transform_geometry.py / make_case.py mesh args) so a
+ *  stale mesh — server `meshcache` and the client's stored `builtFor` — is
+ *  superseded rather than reused. v2 = the free-air blockMesh floor
+ *  (blockMeshDict bottom vertices @ZMIN@, 2026-11-12). */
+export const MESH_FORMAT_VERSION = "v2";
+
 /** The config fields that change the snapped mesh (mirrors server
  *  `meshConfigSubset`). Everything else is inert for meshing. */
 export interface MeshConfigSubset {
@@ -33,6 +41,10 @@ export interface MeshConfigSubset {
   domainInc: DomainMultipliers;
   meshZones: MeshZones;
   boundaryLayer: boolean;
+  /** NOT a config field — the mesh-format version (see {@link
+   *  MESH_FORMAT_VERSION}), carried so a stored `builtFor` built by an older
+   *  mesh-builder revision reads "superseded" and rebuilds. */
+  formatVersion: string;
 }
 
 /** Extract the mesh-relevant subset from a full config (deep-copied, so a later
@@ -52,6 +64,7 @@ export function meshConfigOf(cfg: BakeConfig): MeshConfigSubset {
     domainInc: { ...cfg.domainInc },
     meshZones: copyZones(cfg.meshZones),
     boundaryLayer: cfg.boundaryLayer,
+    formatVersion: MESH_FORMAT_VERSION,
   };
 }
 
@@ -100,7 +113,10 @@ export function meshConfigEqual(a: MeshConfigSubset, b: MeshConfigSubset): boole
     a.boundaryLayer === b.boundaryLayer &&
     flipEqual(a.flip, b.flip) &&
     multEqual(a.domainMult, b.domainMult) &&
-    multEqual(a.domainInc, b.domainInc)
+    multEqual(a.domainInc, b.domainInc) &&
+    // a stored builtFor from an older mesh-builder revision (no/older
+    // formatVersion) reads as superseded — its mesh must be rebuilt, not reused.
+    a.formatVersion === b.formatVersion
   );
 }
 

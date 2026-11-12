@@ -14,6 +14,7 @@ import {
   scaleBox,
 } from "../src/data/bakeConfig";
 import {
+  MESH_FORMAT_VERSION,
   meshBuildConfig,
   meshConfigEqual,
   meshConfigOf,
@@ -38,6 +39,7 @@ describe("meshConfigOf", () => {
       domainInc: { ...cfg.domainInc },
       meshZones: { ...cfg.meshZones },
       boundaryLayer: cfg.boundaryLayer,
+      formatVersion: MESH_FORMAT_VERSION,
     });
     // mutating the source's composites must NOT leak into the stored subset
     cfg.flip.x = 1;
@@ -161,6 +163,18 @@ describe("meshConfigEqual", () => {
       meshZones: { background: { size: 2.1, refine: "coarse" }, wake: { size: 2.1, refine: "medium" }, surface: { size: 2.1, refine: "medium" } },
     } as unknown as MeshConfigSubset;
     expect(meshConfigEqual(meshConfigOf(base), nested)).toBe(false);
+  });
+
+  it("treats a stored builtFor from an older mesh-builder revision as superseded", () => {
+    // A mesh built before MESH_FORMAT_VERSION existed (no formatVersion), or
+    // under an older revision, must read as superseded — its mesh reflects the
+    // OLD mesh-building code (e.g. the pre-@ZMIN@ free-air blockMesh that cut the
+    // object in half), so it must be rebuilt, not reused.
+    const missing = { ...meshConfigOf(base), formatVersion: undefined } as unknown as MeshConfigSubset;
+    expect(meshConfigEqual(meshConfigOf(base), missing)).toBe(false);
+    expect(meshConfigEqual(missing, meshConfigOf(base))).toBe(false);
+    const older = { ...meshConfigOf(base), formatVersion: "v1" } as unknown as MeshConfigSubset;
+    expect(meshConfigEqual(meshConfigOf(base), older)).toBe(false);
   });
 });
 

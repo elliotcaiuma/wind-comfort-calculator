@@ -15,6 +15,17 @@ import { stageFiles } from "./result.js";
 const MAX_REFINE_LEVEL = 4;
 const REFINE_LEVEL = { coarse: 0, medium: 1, fine: 2 };
 
+// The mesh-format version, hashed into every mesh key. The key covers only the
+// config + PLY bytes, so a change to the MESH-BUILDING CODE (blockMeshDict /
+// snappyHexMeshDict / transform_geometry.py / make_case.py mesh args) that
+// alters the snapped mesh WITHOUT altering the config would otherwise re-serve a
+// stale cached mesh (and the client's stored `builtFor` would still read
+// "current"). Bump this whenever that code changes so old meshes are rebuilt.
+// v2 = the free-air blockMesh floor (blockMeshDict bottom vertices @ZMIN@,
+// 2026-11-12) — a free-air mesh built before this was cut at z=0 (half the
+// object), so any such cache must be superseded.
+export const MESH_FORMAT_VERSION = "v2";
+
 // Snap a per-zone refine value to its buildable LEVEL — the EXACT rule the
 // client's `pctToLevel(zoneValueToPct(x))` (meshConfig.ts `zonesEqual`) and
 // make_case.py's `_refine_level` use, so the mesh KEY, the client's builtFor
@@ -60,6 +71,10 @@ export function meshConfigSubset(config) {
     domainInc: config.domainInc,
     meshZones: canonicalMeshZones(config.meshZones),
     boundaryLayer: config.boundaryLayer,
+    // NOT a config field — the mesh-format version, injected so a mesh-building
+    // code change busts the cache (see MESH_FORMAT_VERSION). The client's
+    // `meshConfigOf` mirrors it in `builtFor` so both caches supersede together.
+    formatVersion: MESH_FORMAT_VERSION,
   };
 }
 

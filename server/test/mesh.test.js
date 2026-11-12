@@ -81,7 +81,7 @@ test("meshKeyOf ignores a free-% re-dial that snaps to the SAME level (mirrors c
   );
 });
 
-test("meshConfigSubset carries only the mesh-relevant fields", () => {
+test("meshConfigSubset carries only the mesh-relevant fields + the format version", () => {
   const s = meshConfigSubset(CONFIG);
   assert.deepEqual(Object.keys(s).sort(), [
     "boundaryLayer",
@@ -89,6 +89,7 @@ test("meshConfigSubset carries only the mesh-relevant fields", () => {
     "domainMult",
     "flip",
     "floatHeight",
+    "formatVersion",
     "ground",
     "meshZones",
     "scale",
