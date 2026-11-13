@@ -34,13 +34,32 @@ export interface StartEvent {
   /** Total iterations — the progress denominator and the graph's x-domain. */
   iters: number;
 }
+/** The solve's phase: "meshing" = snappyHexMesh is building the mesh;
+ *  "reusing" = the mesh is already cached for the job's mesh key and is being
+ *  COPIED in (no snappyHexMesh — the honest phase label for a cache hit,
+ *  Phase 7 S4); "solving" = decomposePar onward. */
+export type Stage = "meshing" | "reusing" | "solving";
 export interface StageEvent {
   jobId: string;
-  /** "meshing" = snappyHexMesh is building the mesh; "reusing" = the mesh is
-   *  already cached for this job's mesh key and is being COPIED in (no
-   *  snappyHexMesh — the honest phase label for a cache hit, Phase 7 S4);
-   *  "solving" = decomposePar onward. */
-  stage: "meshing" | "reusing" | "solving";
+  stage: Stage;
+}
+/** The job holding the server's single slot (the 409 `active` field, Phase 7
+ *  S4 busy-report) — the identity of WHAT is running when a POST is refused,
+ *  so the client can name it (if it's the client's own job) and offer to
+ *  terminate it instead of a bare "a job is already running" dead end. */
+export interface BusyJob {
+  jobId: string;
+  stage: Stage;
+  mode: "solve" | "mesh";
+  /** Server clock, ms epoch — when the busy job started. */
+  created: number;
+}
+/** The 409 (slot-busy) response body — `active` names the holder when the
+ *  server could still see it (null in the microsecond race where it finished
+ *  between the refusal and the lookup); `error` is the bare message. */
+export interface JobErrorBody {
+  error?: string;
+  active?: BusyJob | null;
 }
 export interface IterEvent {
   jobId: string;

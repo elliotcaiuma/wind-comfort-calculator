@@ -115,6 +115,7 @@ import {
   removeObject,
   renameWorkbench,
   sanitizeProject,
+  busyJobText,
   type EmbeddedField,
   type EmbeddedObject,
 } from "../data/workbenchModel";
@@ -140,6 +141,8 @@ import { formatBytes, formatMetres } from "../data/format";
 import type * as THREE from "three";
 import {
   TERMINATED_ERROR,
+  type BusyJob,
+  type JobErrorBody,
   type MeshResult,
   type SolveEvent,
   type SolveEventName,
@@ -692,6 +695,12 @@ export function makeWorkbench(
   // the indeterminate bar while non-null. The server allows one job at a time,
   // so a concurrent solve would 409 honestly; this only gates the build button.
   let meshBuilding: string | null = null;
+  // The jobId of that in-flight build, once the POST has been accepted (null
+  // until then, and again at its terminal state). Mesh-only jobs never enter
+  // `queue.specs` (only solves do), so `busyJobInfo` can't name the build from
+  // the queue — this id is what lets a 409 recognize THIS workbench's own
+  // in-flight Build Mesh instead of misreporting it as a foreign job.
+  let meshJobId: string | null = null;
   // The Mesh section's build-status UI handles (Phase 7 S3) — assigned by the
   // per-object section build (which rebuilds on object switch) and read by the
   // build flow + refreshPreview, so the status/surface stay in sync across a
@@ -1134,23 +1143,46 @@ export function makeWorkbench(
    *  staged artifact can be cleared while the IndexedDB record persists) clears
    *  the surface and reports `false`, so the caller can gate the Surface toggle
    *  and show an honest "rebuild" hint instead of a silent no-op. Shared by
-   *  refreshPreview (on commit) and the build-done handler, so the two can't drift. */
+   *  refreshPreview (on commit) and the build-done handler, so the two can't drift.
+   *
+   *  The fetch RETRIES briefly (2026-11-13): the server stages the PLY
+   *  synchronously BEFORE emitting `done`, but it writes it to the NTFS bind
+   *  mount from the foam container while the browser fetches it from the viewer
+   *  container's Vite — the just-written file can still 404 there for a moment
+   *  (cross-container visibility lag). A genuine miss (the cache was cleared)
+   *  404s for the WHOLE budget, so the honest "rebuild" hint still shows — a
+   *  few seconds later. Without the retry the first build of a session could
+   *  land "surface preview missing" on a file that is right there. */
   async function showBuiltSurface(surfacePath: string): Promise<boolean> {
-    let loaded = false;
-    try {
-      const res = await fetch(surfacePath);
-      if (res.ok) {
-        const bytes = await res.arrayBuffer();
-        if (bytes.byteLength > 0) {
-          preview.setSurfaceMesh(bytes);
-          loaded = true;
+    const ATTEMPTS = 5,
+      DELAY_MS = 600;
+    let bytes: ArrayBuffer | null = null;
+    for (let i = 0; i < ATTEMPTS; i++) {
+      try {
+        const res = await fetch(surfacePath, { cache: "no-store" });
+        if (res.ok) {
+          const b = await res.arrayBuffer();
+          if (b.byteLength > 0) {
+            bytes = b;
+            break;
+          }
         }
+      } catch {
+        /* a network hiccup — the retry below covers it */
       }
-    } catch {
-      /* a network error or a malformed PLY — treated as "no surface" */
+      if (i < ATTEMPTS - 1) await new Promise((s) => setTimeout(s, DELAY_MS));
     }
-    if (!loaded) preview.setSurfaceMesh(null); // honest: nothing to show
-    return loaded;
+    if (!bytes) {
+      preview.setSurfaceMesh(null); // honest: nothing to show
+      return false;
+    }
+    try {
+      preview.setSurfaceMesh(bytes);
+      return true;
+    } catch {
+      preview.setSurfaceMesh(null); // a malformed PLY — honest: nothing to show
+      return false;
+    }
   }
 
   async function refreshPreview(): Promise<void> {
@@ -2060,19 +2092,69 @@ export function makeWorkbench(
           body: JSON.stringify({ ply: plyBytesToBase64(object.ply), config: buildCfg, mode: "mesh" }),
         });
         if (!res.ok) {
-          const j = (await res.json().catch(() => null)) as { error?: string } | null;
+          const j = (await res.json().catch(() => null)) as JobErrorBody | null;
           meshBuilding = null;
           renderMeshProgress();
-          if (meshStatusEl) meshStatusEl.textContent = j?.error ?? `server error ${res.status}`;
+          // 409 = the single slot is held (S4 busy-report): say WHO holds it
+          // and offer to terminate it right here — the row's Terminate only
+          // reaches jobs THIS workbench started, and the busy job may belong
+          // to another workbench/session entirely (invisible there).
+          if (res.status === 409 && j?.active) {
+            renderMeshBusy(j.active);
+          } else if (meshStatusEl) {
+            meshStatusEl.textContent = j?.error ?? `server error ${res.status}`;
+          }
           return;
         }
         const { jobId } = (await res.json()) as { jobId: string };
+        meshJobId = jobId; // the busy-report can now name THIS build (busyJobInfo)
         openMeshStream(jobId, buildCfg);
       } catch (e) {
         meshBuilding = null;
+        meshJobId = null;
         renderMeshProgress();
         if (meshStatusEl) meshStatusEl.textContent = (e as Error).message || "build failed";
       }
+    }
+
+    /** The solver slot is held (S4 busy-report) — describe WHO holds it
+     *  (`busyJobText` — the one seam the solve-row failure uses too) and offer
+     *  to TERMINATE it right here, then RE-RUN this build: the user's original
+     *  intent. The Terminate targets the busy job's OWN id (any job, not just
+     *  this workbench's — the row button can't reach a foreign job). */
+    function renderMeshBusy(b: BusyJob): void {
+      const el = meshStatusEl;
+      if (!el) return;
+      const { name, inWorkbench } = busyJobInfo(b.jobId);
+      const label = document.createElement("span");
+      label.textContent = `solver busy — ${busyJobText(b, name, inWorkbench)}`;
+      const term = actionBtn("Terminate it");
+      term.classList.add("wb-jobterm");
+      term.title = "stop the busy job (no data of it is saved) so this mesh can build";
+      term.addEventListener("click", async () => {
+        if (
+          !window.confirm(
+            "Terminate the busy job so this mesh can build?\n\nThe busy job's progress is discarded and NO data of it is saved."
+          )
+        )
+          return;
+        term.disabled = true;
+        const r = await fetch(`/api/jobs/${b.jobId}/terminate`, { method: "POST" }).catch(
+          () => null
+        );
+        // 200 = killed (its failed event frees the slot); 409 = it finished on
+        // its own in the meantime — either way the slot is (nearly) free, so
+        // give the kill a beat, then retry the build. Anything else: honest
+        // error + re-enable.
+        if (r && (r.status === 200 || r.status === 409)) {
+          await new Promise((s) => setTimeout(s, 1000));
+          void buildMeshNow();
+        } else {
+          term.disabled = false;
+          el.textContent = "could not terminate the busy job — try again";
+        }
+      });
+      el.replaceChildren(label, term);
     }
 
     /** Stream a mesh-only job to a terminal state (the SAME SSE contract a solve
@@ -2083,6 +2165,7 @@ export function makeWorkbench(
       let st = initialSolveState();
       const finish = (): void => {
         meshBuilding = null;
+        meshJobId = null;
         renderMeshProgress();
         if (st.phase === "done" && st.mesh && st.surface) {
           const record: MeshRecord = {
@@ -2120,6 +2203,7 @@ export function makeWorkbench(
         onTerminal: finish,
         onGiveUp: (error) => {
           meshBuilding = null;
+          meshJobId = null;
           renderMeshProgress();
           if (meshStatusEl) meshStatusEl.textContent = error;
         },
@@ -3333,6 +3417,25 @@ export function makeWorkbench(
    *  terminal state. Every failure path vacates the slot via `failLocal`, so
    *  a failed job never stops the batch (§4.14). */
   // ── SECTION: runOne — one job end-to-end: POST + SSE + terminal persistence + the job/solve streams ──
+  /** What a 409's busy job is, from THIS workbench's view (S4 busy-report):
+   *  its object's name + whether it's THIS workbench's (so the Terminate
+   *  affordance beside this text — or its SOLVING row, for solves — reaches
+   *  it). Two ways a job is "ours": a solve spec in the queue, or this
+   *  workbench's own in-flight SETUP Build Mesh (mesh-only jobs never enter
+   *  the queue — `meshJobId` is what lets a 409 recognize one). A job another
+   *  workbench/session started has no spec or build here — the client can't
+   *  name it, and the honest hint is the wait. */
+  function busyJobInfo(jobId: string): { name: string | null; inWorkbench: boolean } {
+    if (jobId === meshJobId && meshBuilding) {
+      const o = objects.find((x) => x.id === meshBuilding);
+      return { name: o?.name ?? null, inWorkbench: true };
+    }
+    const spec = queue.specs.get(jobId);
+    if (!spec) return { name: null, inWorkbench: false };
+    const o = objects.find((x) => x.id === spec.objectId);
+    return { name: o?.name ?? null, inWorkbench: true };
+  }
+
   async function runOne(spec: JobSpec): Promise<void> {
     // the dropdown follows the run — each object's jobs start on it (§2.6)
     solveSelId = spec.objectId;
@@ -3384,8 +3487,18 @@ export function makeWorkbench(
         body: JSON.stringify({ ply: plyB64, config: jobCfg }),
       });
       if (!res.ok) {
-        const j = (await res.json().catch(() => null)) as { error?: string } | null;
-        failLocal(spec, j?.error ?? `server error ${res.status}`);
+        const j = (await res.json().catch(() => null)) as JobErrorBody | null;
+        if (res.status === 409 && j?.active) {
+          // S4 busy-report: name the slot holder (the SAME seam the SETUP mesh
+          // status uses) + the unblock hint for THIS workbench.
+          const { name, inWorkbench } = busyJobInfo(j.active.jobId);
+          failLocal(
+            spec,
+            `a job is already running — ${busyJobText(j.active, name, inWorkbench)}`
+          );
+        } else {
+          failLocal(spec, j?.error ?? `server error ${res.status}`);
+        }
         return;
       }
       const { jobId } = (await res.json()) as { jobId: string };

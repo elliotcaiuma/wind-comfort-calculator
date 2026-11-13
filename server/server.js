@@ -327,7 +327,23 @@ const server = http.createServer((req, res) => {
         }
 
         const job = store.create();
-        if (!job) return sendJson(res, 409, { error: "a job is already running" });
+        if (!job) {
+          // The slot is held — say by WHOM (S4 busy-report): the client can
+          // then name the job (if it's the client's own) and offer to
+          // terminate it instead of showing a bare dead-end error.
+          const busy = store.active();
+          return sendJson(res, 409, {
+            error: "a job is already running",
+            active: busy
+              ? {
+                  jobId: busy.id,
+                  stage: busy.lastStage ?? "meshing",
+                  mode: busy.mode ?? "solve",
+                  created: busy.created,
+                }
+              : null,
+          });
+        }
 
         job.caseDir = path.join(CASES_ROOT, job.id, "case");
         job.iters = Math.max(1, Math.min(100000, Math.floor(Number(config.iterations) || 1)));

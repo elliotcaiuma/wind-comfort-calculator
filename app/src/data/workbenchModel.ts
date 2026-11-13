@@ -21,7 +21,7 @@
 // deterministic. (The `solve/contract` import is types + the EQ_KEYS const —
 // the stored `series` field keeps the plot's exact data unit.)
 
-import { EQ_KEYS, type SolvePoint } from "../solve/contract";
+import { EQ_KEYS, type BusyJob, type SolvePoint } from "../solve/contract";
 import {
   FLUID_PRESETS,
   parseEmbeddedBakeConfig,
@@ -492,4 +492,31 @@ function parseEmbeddedFields(v: unknown): Record<string, EmbeddedField> {
     if (isObj(val) && isStr(val.npz) && isStr(val.sidecar)) out[key] = { npz: val.npz, sidecar: val.sidecar };
   }
   return out;
+}
+
+/** The one-line identity of the job holding the solver's single slot (Phase 7
+ *  S4 busy-report) — the SETUP mesh status and the solve-row failure both
+ *  describe the busy job through THIS string, so the two places can't drift.
+ *  `objectName` is null when the busy job isn't this workbench's (the client
+ *  can't name a job it doesn't know); `inWorkbench` picks the unblock hint —
+ *  a job this workbench started (its Terminate affordance is a button beside
+ *  this text in SETUP, or the job's own SOLVING row for solves — deliberately
+ *  no location, since a SETUP mesh build has NO SOLVING row) vs the honest
+ *  "it isn't yours, wait" note. */
+export function busyJobText(b: BusyJob, objectName: string | null, inWorkbench: boolean): string {
+  const what =
+    b.mode === "mesh"
+      ? `a mesh build${objectName ? ` for ${objectName}` : ""}`
+      : `a solve${objectName ? ` for ${objectName}` : ""}`;
+  const stageWord =
+    b.stage === "meshing"
+      ? "building a mesh"
+      : b.stage === "reusing"
+        ? "reusing a cached mesh"
+        : "solving";
+  const since = new Date(b.created).toLocaleTimeString("en-GB", { hour12: false });
+  const hint = inWorkbench
+    ? " — terminate it, or wait for it to finish"
+    : " — it isn't in this workbench, so wait for it to finish";
+  return `${what} (${stageWord}, since ${since})${hint}`;
 }

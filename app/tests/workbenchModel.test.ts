@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   addObjects,
   addResults,
+  busyJobText,
   cardGates,
   comboKey,
   isDefaultProject,
@@ -561,5 +562,35 @@ describe("latestDoneKey (newest done result — the solved-mode object switcher)
       rec({ at: 9999, status: "failed", resultKey: null }), // failed, ignored
     ];
     expect(latestDoneKey(jobs)).toBe("newest");
+  });
+});
+
+// Phase 7 S4 busy-report: the one-line identity of the job holding the solver's
+// single slot (the 409 `active` field) — the SETUP mesh status and the
+// solve-row failure both describe the busy job through busyJobText, so the two
+// can't drift. The clock is host-local, so the tests pin the FORMAT by
+// composing the same time call into the expectation.
+describe("busyJobText (S4 busy-report)", () => {
+  const created = 1_763_000_000_000;
+  const since = new Date(created).toLocaleTimeString("en-GB", { hour12: false });
+
+  it("names a workbench solve with the terminate-or-wait hint", () => {
+    expect(
+      busyJobText({ jobId: "j1", stage: "solving", mode: "solve", created }, "wcc-fc-sphere", true)
+    ).toBe(
+      `a solve for wcc-fc-sphere (solving, since ${since}) — terminate it, or wait for it to finish`
+    );
+  });
+
+  it("describes a foreign mesh build (no name) with the honest wait hint", () => {
+    expect(busyJobText({ jobId: "j2", stage: "meshing", mode: "mesh", created }, null, false)).toBe(
+      `a mesh build (building a mesh, since ${since}) — it isn't in this workbench, so wait for it to finish`
+    );
+  });
+
+  it("spells the reusing stage as a cache copy, not a rebuild", () => {
+    expect(
+      busyJobText({ jobId: "j3", stage: "reusing", mode: "solve", created }, "tower", true)
+    ).toBe(`a solve for tower (reusing a cached mesh, since ${since}) — terminate it, or wait for it to finish`);
   });
 });

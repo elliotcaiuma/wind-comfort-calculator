@@ -28,6 +28,14 @@ export function createJobStore({ now = () => Date.now(), id = () => `job-${now()
     get(id) {
       return jobs.get(id) ?? null;
     },
+    /** The job holding the single slot right now (the first unfinished one),
+     *  or null when the slot is free. The 409 handler uses it to tell the
+     *  client WHAT is running — a bare "a job is already running" is a dead
+     *  end when the busy job belongs to another workbench/session. */
+    active() {
+      for (const j of jobs.values()) if (!j.finished) return j;
+      return null;
+    },
     /** Mark a job finished (optionally with an error string). Returns the job. */
     finish(id, error = null) {
       const j = jobs.get(id);
