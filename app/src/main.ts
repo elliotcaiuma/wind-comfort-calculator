@@ -99,6 +99,8 @@ import { flowEmphasis } from "./viewer/flowEmphasis";
 import { SCENE_BG, speedLut } from "./viewer/color";
 import { buildWindIndicator } from "./viewer/windIndicator";
 
+// ── SECTION: module scope — DOM handles, module state, small helpers (setStatus / disposeGroup) ──
+
 const app = document.getElementById("app");
 
 // Unit normals of the three axis-aligned planes, indexed by held axis
@@ -175,9 +177,12 @@ function disposeGroup(g: THREE.Group): void {
   });
 }
 
+// ── SECTION: main() — boot + the whole viewer (one big closure; TOC below) ──
+
 async function main(): Promise<void> {
   const handles = createScene(viewport);
 
+  // ── § boot — scene, legend, axis gizmo, coord readout, ROI + point inspector ──
   // colour legend (top-right); the streamline/vector LUT is |U| (speed)
   const legendEl = createLegend();
   legendEl.style.display = "none";
@@ -269,6 +274,7 @@ async function main(): Promise<void> {
   };
 
   // per-case scene objects
+  // ── § viewer state — scene refs, per-case field state, viewerMode, camera framing ──
   let building: BuildingMesh | null = null;
   let stream: THREE.LineSegments | null = null;
   let vectors: THREE.Group | null = null;
@@ -359,7 +365,7 @@ async function main(): Promise<void> {
     setStatus("no pre-baked cases yet — upload a PLY to get started");
   }
 
-  // ---- legend: the streamline/vector LUT is |U| (speed) ----
+  // ── SECTION: legend + display state — refreshLegend / applyFlowVisibility / applyDisplay / flowView ──
   function refreshLegend(): void {
     if (slVMax == null) return; // no case loaded yet
     renderLegend(legendEl, scaleForMode("speed", slVMax), "|U| (m/s)");
@@ -391,7 +397,7 @@ async function main(): Promise<void> {
     refreshLegend();
   }
 
-  // ---- flow rebuild (needs the per-case field + the flow sub-controls) ----
+  // ── SECTION: flow rebuild — streamlines / vectors / contour / particles + flowPlaneOf (one physical plane) ──
   // Shared flow-plane view, resolved ONCE per rebuild so the streamline seeder
   // and the vector quiver draw the SAME neighbourhood and the SAME held
   // coordinate (they must not drift apart). Reads `controls`/`currentEntry`/`sl*`
@@ -696,6 +702,7 @@ async function main(): Promise<void> {
   // folded back into the equation readouts (setCustomPlane) and re-rendered —
   // the pure state is the single source of truth; the handle + inputs are thin
   // adapters. During a drag it also parks OrbitControls so the two don't fight.
+  // ── § plane handle + domain sync — the custom-plane UI adapter + the plane-domain push into controls ──
   function syncPlaneHandle(): void {
     const v = flowView();
     if (!v || v.f.plane !== "custom" || !v.plane) {
@@ -771,7 +778,7 @@ async function main(): Promise<void> {
     controls.setPlaneDomain(d.min, d.max, d.step, d.centre);
   }
 
-  // ---- top-bar controls (DOM in ui/controls.ts) ----
+  // ── SECTION: top-bar controls — the flow sub-controls wiring (DOM in ui/controls.ts) ──
   // The hoisted functions above and `load` read `controls`; that is safe — a
   // function body only runs once `controls` is set.
   const controls: Controls = buildControls(controlBar, {
@@ -830,7 +837,7 @@ async function main(): Promise<void> {
   });
   controls.setCases(man.cases);
 
-  // ---- three-page routing (P3.8) ----
+  // ── SECTION: page routing — Gallery / Workbench / Viewer (P3.8) + syncTopbar + scene lifecycle ──
   // The nav (ui/nav.ts) drives which page is shown. `viewerMode` decides what
   // the Viewer page shows — a baked CFD case (full field) vs an uploaded mesh-
   // only object (no field until Phase 3B) — and, via syncTopbar, which top-bar
@@ -1033,6 +1040,7 @@ async function main(): Promise<void> {
   // "Re-solve" button that routes to the Workbench with this object pre-selected
   // (the batch solve runs there — the Solve panel, streamed over the SSE
   // contract, e.g. under different conditions).
+  // ── § object-mode block — the upload / preview / select UI + Re-solve routing (objectMode DOM) ──
   function setObjectModeBlock(name: string): void {
     objectMode.replaceChildren();
     const label = document.createElement("span");
@@ -1172,15 +1180,14 @@ async function main(): Promise<void> {
     },
   });
 
-  // ---- startup: land on the gallery and auto-load the first baked case so the
-  // Viewer is populated the moment it's opened (the old single-page default).
-  // The auto-load runs even while the gallery is shown — it populates the hidden
-  // Viewer page; a fresh clone with no cases skips it (viewerMode stays "empty").
+  // ── SECTION: startup — land on the gallery + auto-load the first baked case ──
+  // (the old single-page default; runs even while the gallery is shown — a
+  //  fresh clone with no cases skips it, viewerMode stays "empty")
   showPage(DEFAULT_PAGE);
   viewerMode = man.cases.length > 0 ? "case" : "empty";
   if (man.cases.length > 0) await load(man.cases[0]!.key);
 
-  // ---- load a case: build every scene object, then apply the display state ----
+  // ── SECTION: load + renderCase — build every scene object for a combo, then apply the display state ──
   async function load(key: string): Promise<void> {
     const myGen = ++gen;
     const current = () => myGen === gen; // false once a newer load starts
@@ -1420,6 +1427,7 @@ async function main(): Promise<void> {
   // object's PLY, apply its saved pre-bake transform so the mesh aligns to the
   // field, then render the full field via renderCase. Lands the Viewer in "solved"
   // mode (object block + metrics, no case picker).
+  // ── SECTION: solved mode — viewSolvedResult: the uploaded-mesh + solved-field hand-off ──
   async function viewSolvedResult(objectId: string, key: string): Promise<void> {
     const myGen = ++gen;
     const current = () => myGen === gen;
@@ -1471,4 +1479,5 @@ async function main(): Promise<void> {
   }
 }
 
+// ── SECTION: entry — kick off (the whole app is main()) ──
 void main();

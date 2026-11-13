@@ -185,6 +185,8 @@ import { type BBox } from "../viewer/geometry";
 import { renderObjectThumb } from "../viewer/thumb";
 import { makePreview, type MeshLayer, type PreviewConditions } from "./preview";
 
+// ── SECTION: module helpers — pure prelude (baseWind / meshSurfaceArea / refineSnapNote / configStampsOf) ──
+
 /** The object's OWN base wind, shaped for the preview's conditions input —
  *  the per-object Solving values (global to the object across workbenches).
  *  One owner for the shape so the preview's wind can't drift from the config. */
@@ -383,6 +385,8 @@ export interface WorkbenchHandle {
  *  rest are full-screen details reached by clicking a card (← Back returns). */
 type View = "overview" | "object" | "conditions" | "solve";
 
+// ── SECTION: makeWorkbench — the page: one big closure (header + 4 views + all handlers) ──
+
 export function makeWorkbench(
   container: HTMLElement,
   cbs: WorkbenchCallbacks = {}
@@ -390,7 +394,7 @@ export function makeWorkbench(
   const wb = document.createElement("div");
   wb.className = "wb";
 
-  // ---- header (persistent across views): ← Back | name + save state | ＋ New | ⤓ Save | ⊞ archive ----
+  // ── SECTION: header — ← Back | name + save state | New / Save / archive (persistent across views) ──
   // Left: the workbench name as display text (double-click → inline rename,
   // the gallery pattern) with the save state beside it — "saved" (green) when
   // the project matches the last file write, "not saved" (red) otherwise.
@@ -461,6 +465,7 @@ export function makeWorkbench(
    *  AND no embedded config has gone stale (`configStale` — a shared object
    *  committed in ANOTHER workbench since this file's Save). A fresh
    *  workbench, or any edit since the last Save, shows "not saved" (red). */
+  // ── SECTION: header sync — save state / run chip / rename / resetSolveRun + checkConfigStale ──
   function syncHeader(): void {
     const a = active;
     nameEl.textContent = a?.project.name || "(untitled)";
@@ -564,7 +569,7 @@ export function makeWorkbench(
     input.select();
   }
 
-  // ---- the four view bodies (persistent; only the active one is shown) ----
+  // ── SECTION: view bodies — the four persistent pages (overview / object / conditions / solve) ──
   const overviewBody = document.createElement("div");
   overviewBody.className = "wb-view";
   const objectBody = document.createElement("div");
@@ -582,7 +587,7 @@ export function makeWorkbench(
   wb.append(overviewBody, objectBody, condBody, solveBody);
   container.appendChild(wb);
 
-  // ---- state ----
+  // ── SECTION: state — page state, active workbench, mesh-status caches ──
   let objects: UploadedObject[] = [];
   let active: Active | null = null;
   let view: View = "overview";
@@ -630,7 +635,7 @@ export function makeWorkbench(
     syncHeader();
   }
 
-  // ---- SOLVING: the client-side batch queue + view state
+  // ── SECTION: solve queue state — batch queue, per-job UI state, S4 locks (setQueue / applySolveLock / display gating) ──
   //      (.claude/SOLVING-REQUIREMENTS.md). The queue + the event stream live
   //      HERE (page level, not in the DOM), so a run keeps going when you leave
   //      the SOLVING view or the Workbench page — the state is intact when you
@@ -723,9 +728,8 @@ export function makeWorkbench(
   let liveStatus: HTMLElement | null = null; // the row's status line
   let liveBadge: HTMLElement | null = null; // the row's status badge
 
-  // ---- Setup detail: the 3D preview + the per-object settings + the shared
-  //      batch conditions (the restored Setup page, .claude/WORKBENCH-
-  //      REQUIREMENTS.md §4–§5) ----
+  // ── SECTION: SETUP scaffolding — 3D preview host + the object <select> picker ──
+  // (the restored Setup page, .claude/WORKBENCH-REQUIREMENTS.md §4–§5)
   const previewWrap = document.createElement("div");
   previewWrap.className = "wb-previewwrap";
   const panel = document.createElement("div");
@@ -871,7 +875,7 @@ export function makeWorkbench(
     void refreshPreview();
   });
 
-  // ---- the Sync section (shared, under the per-object sections) ----
+  // ── SECTION: Sync section — copy selected settings from the active object to every other (shared, under the per-object sections) ──
   // Every setting is per-object (each object's own BakeConfig — global to the
   // object, shared across workbenches). Sync copies the SELECTED fields — one
   // toggle per group — from the currently selected object to every OTHER
@@ -1011,6 +1015,7 @@ export function makeWorkbench(
    *  predicted `base/wake/surface` + `~N cells` readouts above — the plan's
    *  "N cells · max skewness X · base/wake/surface a/b/c m · method" line).
    *  Honest: `max skewness` only when checkMesh reported it. */
+  // ── SECTION: mesh status + build flow — renderMeshStatus / rewind / preview / object + condition sync ──
   function fmtBuiltMesh(mesh: MeshResult): string {
     const parts = [`${mesh.cells.toLocaleString("en-US")} cells`];
     if (mesh.max_skewness !== undefined) parts.push(`max skewness ${mesh.max_skewness.toFixed(2)}`);
@@ -1226,7 +1231,7 @@ export function makeWorkbench(
     void refreshPreview();
   }
 
-  // ---- persistence (the §4.2 layer-3 rule: every edit rewrites the record) ----
+  // ── SECTION: persistence — the §4.2 layer-3 rule: every edit rewrites the record ──
   function ensureRecord(): NonNullable<Active["record"]> {
     if (!active) active = { project: newWorkbench(), record: null, dirty: false };
     if (!active.record)
@@ -1336,7 +1341,7 @@ export function makeWorkbench(
     render();
   }
 
-  // ---- object flows ----
+  // ── SECTION: object flows — new workbench / delete / rename / thumbnails ──
   async function deleteObjectFlow(o: UploadedObject): Promise<void> {
     if (!window.confirm(`Delete object "${o.name}"? It is removed from this workbench.`))
       return;
@@ -1424,7 +1429,7 @@ export function makeWorkbench(
     return url;
   }
 
-  // ---- the per-object settings (the restored Setup-page controls) ----
+  // ── SECTION: SETUP per-object sections — buildPerObjectSection: Object setting / Domain / Mesh / Fluid / Solving ──
   // The flip / scale / ground + elevation controls for the SELECTED object.
   // They edit the object's OWN BakeConfig — global to the object, shared across
   // workbenches — so a change here shows up wherever the object is used. Live
@@ -1534,6 +1539,7 @@ export function makeWorkbench(
     // size readout. (Was two sections — "Ground face (flip)" + "Scale" — merged
     // because they're one thing: how the object is placed in its domain, and
     // Reset restores both at once.)
+    // ── § Object setting — flip face + scale slider + live size readout ──
     const objectGroup = collapsible("Object setting", "perobj-object", priorOpen);
     perObjHost.appendChild(objectGroup.det);
     const flipRow = document.createElement("div");
@@ -1605,6 +1611,7 @@ export function makeWorkbench(
       r.box.input.addEventListener("change", commit);
     };
 
+    // ── § Domain — ground / elevation / grid / S-M-L presets / the six per-axis multipliers ──
     const domainGroup = collapsible("Domain", "perobj-domain", priorOpen);
     perObjHost.appendChild(domainGroup.det);
     // Ground & Elevation live at the top of the domain section (no separate
@@ -1757,7 +1764,7 @@ export function makeWorkbench(
       commit();
     });
 
-    // ---- Mesh (per object) — Levels model (Phase 7 S7) ----
+    // ── § Mesh zones — Background base cell (log slider + Coarse/Med/Fine presets) + Wake/Surface levels (S7) ──
     // Three independent zones, ONE control per zone: the Background is a base
     // cell SIZE (m — the blockMesh base lattice), and the Wake + Surface are
     // REFINEMENT levels relative to it (coarse/medium/fine = 1×/2×/4×,
@@ -1969,7 +1976,7 @@ export function makeWorkbench(
         + refineSnapNote(cfg.meshZones);
       meshPlanReadout.title = "";
     }
-    // ---- Build Mesh (Phase 7 S3) ----
+    // ── § Build Mesh — the button + SSE mesh stream + S4 replace-confirm ──
     // A first-class, user-controlled meshing step: a mesh-only server job
     // (mode:"mesh") with an indeterminate progress bar (meshing has no iter
     // total), then the ACTUAL snapped cell count + quality + method, and the
@@ -2127,7 +2134,7 @@ export function makeWorkbench(
       buildBtn
     );
 
-    // ---- Fluid phase (per object) ----
+    // ── § Fluid phase — Air/Water preset + custom ρ/μ (the solver still solves standard air — see CLAUDE.md) ──
     // The fluid the case represents — density ρ + dynamic viscosity μ, set by
     // preset (Air / Water / Custom) or by the two sliders. ν = μ/ρ is DERIVED
     // (display-only). Honest scope: the live solver still solves the case
@@ -2190,7 +2197,7 @@ export function makeWorkbench(
     }, false);
     syncFluid();
 
-    // ---- Solving (per object) ----
+    // ── § Solving — the three wind-quantity sweeps (speed / θ / φ) + turbulence model + iterations ──
     // The three wind quantities — speed / θ / φ — each with its OWN base slider
     // + its own independent sweep, plus the turbulence model + the iteration
     // count. All on the object's OWN BakeConfig (the base sliders are the
@@ -2285,7 +2292,7 @@ export function makeWorkbench(
     applySolveLock();
   }
 
-  // ---- add objects (multi-file drop; the flat batch, group-ply-name naming) ----
+  // ── SECTION: upload — multi-file .ply drop → group-ply-name naming → batch add ──
   async function submitUpload(baseField: HTMLInputElement, files: File[]): Promise<void> {
     if (files.length === 0) return;
     // The group name is optional: a blank field names the objects from the PLY
@@ -2327,7 +2334,7 @@ export function makeWorkbench(
     );
   }
 
-  // ---- select (the Viewer's object-mode Simulate, §12) ----
+  // ── SECTION: select — the Viewer's object-mode Simulate hand-off (§12) ──
   function applySelect(objectId: string): void {
     if (!requireActive().project.objectIds.includes(objectId)) return;
     selectedId = objectId;
@@ -2355,7 +2362,7 @@ export function makeWorkbench(
     setStatus(o ? `"${o.name}" is not in this workbench` : "object not found");
   }
 
-  // ---- view routing ----
+  // ── SECTION: view routing — navTo / setView / render (the internal router) ──
   /** User navigation between the three views (an overview card or the Back
    *  button): clears the transient status line ("added 1 object") first, so the
    *  previous action's feedback doesn't linger on the view you land on. The
@@ -2396,7 +2403,7 @@ export function makeWorkbench(
     void checkConfigStale(); // async stamp settle re-syncs the header if it moved
   }
 
-  // ---- overview: three big rectangles joined by arrows (OBJECTS → SETUP → SOLVING) ----
+  // ── SECTION: OVERVIEW page — the three-rectangle walkthrough (OBJECTS → SETUP → SOLVING) ──
   function renderOverview(): void {
     overviewBody.replaceChildren();
     const a = active;
@@ -2487,7 +2494,7 @@ export function makeWorkbench(
     return a;
   }
 
-  // ---- object detail ----
+  // ── SECTION: OBJECTS page — the full-screen grid of object cards ──
   function renderObjectDetail(): void {
     objectBody.replaceChildren();
     const addRow = document.createElement("div");
@@ -2567,7 +2574,7 @@ export function makeWorkbench(
     return card;
   }
 
-  // ---- SOLVING detail (.claude/SOLVING-REQUIREMENTS.md) ----
+  // ── SECTION: SOLVING page — row models, badges, status text, the big plot (SOLVING-REQUIREMENTS.md) ──
   // The run engine: the pure queue (ui/workbenchQueue) serializes the batch
   // over the one-active-job server. runOne POSTs the next job and opens its
   // SSE stream; the stream's events fold into the queue + the job's
@@ -2988,6 +2995,7 @@ export function makeWorkbench(
     return null;
   }
 
+  // ── § renderSolve — the run row (object select + Solve / Solve all / Skip) + the big plot + job rows ──
   function renderSolve(): void {
     solveBody.replaceChildren();
     plotCanvas = null;
@@ -3139,6 +3147,7 @@ export function makeWorkbench(
     }
   }
 
+  // ── SECTION: solve run — startRunFor → runSpecsList → drainQueue (batch orchestration) + per-job mesh estimate ──
   /** Expand `ids` into their job specs (each object's own sweeps) and run them. */
   async function startRunFor(ids: string[]): Promise<void> {
     const a = active;
@@ -3323,6 +3332,7 @@ export function makeWorkbench(
   /** Run one spec end-to-end: resolve the object, POST it, stream it to a
    *  terminal state. Every failure path vacates the slot via `failLocal`, so
    *  a failed job never stops the batch (§4.14). */
+  // ── SECTION: runOne — one job end-to-end: POST + SSE + terminal persistence + the job/solve streams ──
   async function runOne(spec: JobSpec): Promise<void> {
     // the dropdown follows the run — each object's jobs start on it (§2.6)
     solveSelId = spec.objectId;
@@ -3611,7 +3621,7 @@ export function makeWorkbench(
     });
   }
 
-  // ---- the archive slide-out (§4.3) ----
+  // ── SECTION: archive slide-out + open-by-id (§4.3) ──
   function renderArchive(): void {
     if (!archiveOpen) {
       archivePanelHost.hidden = true;
@@ -3725,7 +3735,7 @@ export function makeWorkbench(
     render();
   }
 
-  // ---- the .wcc file flows (§4.3) ----
+  // ── SECTION: .wcc file flows — save / open / import / adopt (the portable format, embedded fields) ──
   const WCC_TYPES = [{ description: "Workbench", accept: { "application/json": [".wcc"] } }];
 
   /** A .wcc picked from disk (File System Access picker, `<input>` fallback) —
@@ -4086,7 +4096,7 @@ export function makeWorkbench(
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
   }
 
-  // ---- small builders ----
+  // ── SECTION: small UI builders — hint / collapsible / buttons / sliderRow / cardBlock ──
   const setStatus = (msg: string): void => {
     status.textContent = msg;
   };
@@ -4237,7 +4247,7 @@ export function makeWorkbench(
     return el;
   }
 
-  // ---- handle ----
+  // ── SECTION: handle — the WorkbenchHandle return object ──
   return {
     refresh,
     select(objectId: string): void {
@@ -4287,6 +4297,8 @@ export function makeWorkbench(
     return out;
   }
 }
+
+// ── SECTION: module tail — disposeMesh / resolvedObjectConfig (post-page helpers) ──
 
 /** Dispose a parsed building mesh (geometry + material) after its thumbnail is
  *  rendered. Structural types so this module needn't import three.js just to
