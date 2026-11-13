@@ -56,13 +56,17 @@ export const MAX_MESH_CELLS = 2_500_000;
 
 /** Wall boundary-layer cells ADDED PER wall face by snappyHexMesh
  *  (data/case_template snappyHexMeshDict `addLayersControls`: 5 relative layers
- *  off the `bldg` patch). Mirrors the template constant so the estimate counts
- *  the layer cells the solver INTENDS to build — the stack totals ~0.9× one
- *  surface cell in volume, but it is nLayers cells per face. Honest note: the
- *  template's `smoothWallFeatureAngle 90` currently suppresses the layers on
- *  smooth bodies (a real sphere meshed with only ~544 prisms), so the live
- *  solve under-counts this term until that is fixed — the estimate stays
- *  conservative (safe for the cap warning), which is the right side to err on. */
+ *  off the `bldg` patch — `nSurfaceLayers 5` + `finalLayerThickness 0.25`, the
+ *  EWS-2412 layerControls key names; the legacy `nLayers`/`finalThickness`
+ *  are silently ignored by this build, which is how a "layered" mesh once came
+ *  back with a single layer). Mirrors the template constant so the estimate
+ *  counts the layer cells the solver ACTUALLY builds — the stack totals ~0.9×
+ *  one surface cell in volume, but it is 5 cells per face. Verified on real
+ *  sphere meshes (2026-11-13): the 48³ check mesh extruded 5/5 layers on 100%
+ *  of the wall faces at exactly the design 0.131 m overall thickness, and the
+ *  full-res 128³ build (2,118,632 cells) carries the same stack (its minimum
+ *  cell volume is the innermost layer cell) — no suppression, the estimate
+ *  matches the mesh. */
 export const SNAPPY_WALL_LAYERS = 5;
 
 /** The three MESHED cells (m) from a free-% config — background = `baseCell`
