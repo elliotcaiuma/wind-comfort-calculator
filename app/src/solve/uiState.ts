@@ -16,9 +16,10 @@ export interface SolveUiState {
   iters: number;
   /** Current iteration (last `iter` event) — the progress numerator. */
   iter: number;
-  /** Current stage, for the status line (`meshing` → `solving`, or the stage a
-   *  `failed` event names). Free text — the real runner's failed stage can be
-   *  any pipeline step, not just the two the mock emits. */
+  /** Current stage, for the status line (`meshing` → `solving`, a cache hit's
+   *  `reusing` instead of `meshing`, or the stage a `failed` event names).
+   *  Free text — the real runner's failed stage can be any pipeline step, not
+   *  just the ones the contract's stage events emit. */
   stage: string | null;
   /** Convergence points so far, in order (the graph's data). */
   points: SolvePoint[];
@@ -41,11 +42,14 @@ export function initialSolveState(): SolveUiState {
 
 /** The chart's centred label when a job has NO drawable points (the stroker's
  *  empty state). Distinguishes the honest cases so a user isn't left guessing:
- *  a RUNNING job with no points is still meshing; a DONE job with no points was
- *  finished before the client recorded a `series` (or the stream was missed) —
- *  the data genuinely isn't there, not a broken plot; FAILED likewise. */
+ *  a RUNNING job with no points is still meshing — or REUSING a cached mesh
+ *  (the S4 cache hit: the copy-in phase, no snappyHexMesh); a DONE job with no
+ *  points was finished before the client recorded a `series` (or the stream
+ *  was missed) — the data genuinely isn't there, not a broken plot; FAILED
+ *  likewise. */
 export function plotEmptyLabel(state: SolveUiState): string {
-  if (state.phase === "running") return "meshing…";
+  if (state.phase === "running")
+    return state.stage === "reusing" ? "reusing mesh…" : "meshing…";
   if (state.phase === "done") return "no convergence data recorded for this result";
   if (state.phase === "failed") return "no convergence data (job failed)";
   return "no data yet";

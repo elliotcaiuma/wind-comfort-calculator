@@ -25,6 +25,12 @@ export function probeAt(
 }
 
 export interface ProbeHandles {
+  /** Reposition the velocity tooltip onto the marker's CURRENT screen
+   *  position — called every frame from the render loop so the readout stays
+   *  paired with the white dot while the camera orbits/zooms (a one-shot
+   *  placement at click time would be stranded on the old screen spot).
+   *  No-op while the marker is hidden. */
+  frame(): void;
   dispose(): void;
 }
 
@@ -45,12 +51,16 @@ export function attachProbe(opts: {
   /** called with the clicked point in FOAM coords (even out of domain) so an
    *  external readout (the point-inspection panel) can fill from the click */
   onProbe?: (foam: Vec3) => void;
+  /** the object-relative display scale (geometry.ts `displayScale`, 1 = the
+   *  42 m tower the marker size was tuned for): the marker sphere's 0.7 m
+   *  radius multiplies by it, so a small object gets a small marker. */
+  scale?: number;
 }): ProbeHandles {
   const { canvas, camera, scene, field, target, readout, onProbe } = opts;
   const raycaster = new THREE.Raycaster();
   const plane = new THREE.Plane();
   const marker = new THREE.Mesh(
-    new THREE.SphereGeometry(0.7, 16, 16),
+    new THREE.SphereGeometry(0.7 * (opts.scale ?? 1), 16, 16),
     new THREE.MeshBasicMaterial({ color: 0xffffff })
   );
   marker.visible = false;
@@ -60,8 +70,31 @@ export function attachProbe(opts: {
   const hit = new THREE.Vector3();
   const viewDir = new THREE.Vector3();
   const planeCenter = new THREE.Vector3();
+  const toPoint = new THREE.Vector3();
+  const projected = new THREE.Vector3();
   let downX = 0;
   let downY = 0;
+
+  /** Screen position of a 3-D point, with the tooltip's +12 px offset and
+   *  edge clamping applied — null when the point is behind the camera
+   *  (projection would flip it). The click handler AND the per-frame pairing
+   *  both route through here, so the tooltip and the dot can't drift. */
+  const screenPos = (p3: THREE.Vector3): { x: number; y: number } | null => {
+    toPoint.copy(p3).sub(camera.position);
+    camera.getWorldDirection(viewDir);
+    if (toPoint.dot(viewDir) <= 0) return null;
+    const rect = canvas.getBoundingClientRect();
+    projected.copy(p3).project(camera);
+    return {
+      x: Math.min(((projected.x + 1) / 2) * rect.width + 12, Math.max(0, rect.width - 250)),
+      y: Math.min(((1 - projected.y) / 2) * rect.height + 12, Math.max(0, rect.height - 30)),
+    };
+  };
+
+  const placeReadout = (x: number, y: number): void => {
+    readout.style.left = `${x}px`;
+    readout.style.top = `${y}px`;
+  };
 
   const onDown = (e: MouseEvent) => {
     downX = e.clientX;
@@ -99,15 +132,29 @@ export function attachProbe(opts: {
     const [ux, uy, uz] = res.vel;
     readout.textContent = `U = (${fmt(ux)}, ${fmt(uy)}, ${fmt(uz)}) m/s   |U| = ${fmt(res.speed)} m/s`;
     readout.style.display = "";
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    readout.style.left = `${Math.min(px + 12, Math.max(0, rect.width - 250))}px`;
-    readout.style.top = `${Math.min(py + 12, Math.max(0, rect.height - 30))}px`;
+    // `hit` is on the camera ray through the click, so its screen position IS
+    // the click — frame() keeps it paired with the dot from here on
+    const sp = screenPos(hit);
+    if (sp != null) placeReadout(sp.x, sp.y);
+  };
+
+  // the per-frame pairing: the dot is 3-D (it moves on screen as the camera
+  // orbits/zooms), so the tooltip re-projects the marker every frame
+  const frame = (): void => {
+    if (!marker.visible) return;
+    const sp = screenPos(marker.position);
+    if (sp == null) {
+      readout.style.display = "none"; // behind the camera — nothing to pair to
+      return;
+    }
+    readout.style.display = "";
+    placeReadout(sp.x, sp.y);
   };
 
   canvas.addEventListener("mousedown", onDown);
   canvas.addEventListener("click", onClick);
   return {
+    frame,
     dispose() {
       canvas.removeEventListener("mousedown", onDown);
       canvas.removeEventListener("click", onClick);

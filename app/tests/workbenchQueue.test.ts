@@ -12,6 +12,7 @@ import {
   enqueue,
   initialQueue,
   isActiveTerminal,
+  lockedObjectIds,
   advance,
   type QueueState,
 } from "../src/ui/workbenchQueue";
@@ -171,6 +172,53 @@ describe("isActiveTerminal", () => {
     f = applyEvent(f, "job-1", start("job-1", 10));
     f = applyEvent(f, "job-1", failed("job-1"));
     expect(isActiveTerminal(f)).toBe(true);
+  });
+});
+
+describe("lockedObjectIds (the S4 per-object SETUP lock)", () => {
+  const sorted = (q: QueueState): string[] => [...lockedObjectIds(q)].sort();
+
+  it("is empty when nothing is queued or running", () => {
+    expect(sorted(initialQueue())).toEqual([]);
+  });
+
+  it("includes every object with a pending (queued) job", () => {
+    const q = enqueue(initialQueue(), [S1, S2, S3]);
+    expect(sorted(q)).toEqual(["a", "b", "c"]);
+  });
+
+  it("includes the active object while its job is still in flight", () => {
+    let q = bindJob(advance(enqueue(initialQueue(), [S1, S2])), "job-1");
+    q = applyEvent(q, "job-1", start("job-1", 10));
+    expect(sorted(q)).toEqual(["a", "b"]);
+  });
+
+  it("releases the active object the moment its job is terminal — 'back to normal'", () => {
+    let q = bindJob(advance(enqueue(initialQueue(), [S1, S2])), "job-1");
+    q = applyEvent(q, "job-1", start("job-1", 10));
+    q = applyEvent(q, "job-1", done("job-1"));
+    // a is done → free; b is still pending → locked
+    expect(sorted(q)).toEqual(["b"]);
+
+    let f = bindJob(advance(enqueue(initialQueue(), [S1])), "job-1");
+    f = applyEvent(f, "job-1", start("job-1", 10));
+    f = applyEvent(f, "job-1", failed("job-1"));
+    // a FAILED job is terminal too — the object is free to edit (and Re-run)
+    expect(sorted(f)).toEqual([]);
+  });
+
+  it("keeps a terminal active job out even when more jobs are still pending behind it", () => {
+    let q = bindJob(advance(enqueue(initialQueue(), [S1, S2, S3])), "job-1");
+    q = applyEvent(q, "job-1", start("job-1", 10));
+    q = applyEvent(q, "job-1", done("job-1")); // a: terminal → not locked
+    expect(sorted(q)).toEqual(["b", "c"]);
+  });
+
+  it("dedupes an object that has both pending jobs and a running one", () => {
+    let q = enqueue(initialQueue(), [S1, S1, S2]);
+    q = bindJob(advance(q), "job-1"); // S1 active, S1 + S2 pending
+    q = applyEvent(q, "job-1", start("job-1", 10));
+    expect(sorted(q)).toEqual(["a", "b"]);
   });
 });
 

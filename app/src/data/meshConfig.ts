@@ -31,8 +31,13 @@ import { type BBox } from "../viewer/geometry";
  *  (make_case.py now keys it off the placed z-extents at the per-axis upwind
  *  midpoint — a free-air mesh cached under v2 classified the body's INSIDE as
  *  the fluid region and the solve died, so it must be rebuilt, not reused;
- *  grounded meshes are unchanged). */
-export const MESH_FORMAT_VERSION = "v3";
+ *  grounded meshes are unchanged); v4 = boundary layers ON in the snappy
+ *  template (addLayers true, 5 relative layers off the bldg wall) — a no-layer
+ *  mesh under-resolves the near-wall flow of small smooth bodies (the 2 m
+ *  sphere at Re 1.7e6 solved to Cd 0.047 vs ~0.18 physical + a spurious
+ *  3.6x-U-inf surface jet), so every cached mesh is layered now and must be
+ *  rebuilt, not reused. */
+export const MESH_FORMAT_VERSION = "v4";
 
 /** The config fields that change the snapped mesh (mirrors server
  *  `meshConfigSubset`). Everything else is inert for meshing. */

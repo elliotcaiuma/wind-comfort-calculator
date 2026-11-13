@@ -103,6 +103,21 @@ export function isActiveTerminal(state: QueueState): boolean {
   return r !== undefined && isTerminalPhase(r.phase);
 }
 
+/** The objects that have work not yet finished — their ids appear in the
+ *  pending queue, or they own the active job while it is still in flight.
+ *  The active spec is EXCLUDED once terminal: the last job keeps its slot for
+ *  the rows + end status, but it is done (or failed), so its object is free to
+ *  edit again ("back to normal" — Phase 7 S4). The SETUP per-object lock is
+ *  derived from exactly this set: a job resolves its object's config at START,
+ *  so an edit to a pending object's setup would change what the queued job
+ *  solves. Pure. */
+export function lockedObjectIds(state: QueueState): Set<string> {
+  const out = new Set<string>();
+  for (const s of state.pending) out.add(s.objectId);
+  if (state.activeSpec !== null && !isActiveTerminal(state)) out.add(state.activeSpec.objectId);
+  return out;
+}
+
 /** The honest end counts across every bound job — the batch-end status line
  *  ("11 done, 1 failed"). A job bound but not yet terminal counts as running. */
 export function batchSummary(

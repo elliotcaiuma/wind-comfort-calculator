@@ -27,7 +27,12 @@ const REFINE_LEVEL = { coarse: 0, medium: 1, fine: 2 };
 // at the per-axis upwind midpoint) — a free-air mesh cached under v2 classified
 // the body's INSIDE as the fluid region (the solve died on "Unable to set
 // reference cell"), so it must be superseded; grounded meshes are unchanged.
-export const MESH_FORMAT_VERSION = "v3";
+// v4 = boundary layers ON in the snappy template (addLayers true, 5 relative
+// layers off the bldg wall) — a no-layer mesh under-resolves the near-wall flow
+// of small smooth bodies (the 2 m sphere at Re 1.7e6 solved to Cd 0.047 vs
+// ~0.18 physical + a spurious 3.6x-U-inf surface jet), so every cached mesh is
+// layered now and must be rebuilt, not reused.
+export const MESH_FORMAT_VERSION = "v4";
 
 // Snap a per-zone refine value to its buildable LEVEL — the EXACT rule the
 // client's `pctToLevel(zoneValueToPct(x))` (meshConfig.ts `zonesEqual`) and

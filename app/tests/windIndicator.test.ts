@@ -4,6 +4,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
+  COMPASS_M,
   arrowSpec,
   azimuthMarker,
   buildWindIndicator,
@@ -101,6 +102,21 @@ describe("foamToThree(d): the S6 visual fact-check anchor", () => {
 });
 
 describe("buildWindIndicator (headless: constructs the Group without throwing)", () => {
+  const ringRadius = (g: THREE.Group): number => {
+    const ring = g.children.find((c) => c instanceof THREE.LineLoop)!;
+    const pos = (ring.geometry as THREE.BufferGeometry).getAttribute("position")!;
+    let max = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const r = Math.hypot(pos.getX(i), pos.getY(i));
+      if (r > max) max = r;
+    }
+    return max;
+  };
+  const dotRadius = (g: THREE.Group): number => {
+    const dot = g.children.find((c) => c instanceof THREE.Mesh)!;
+    return (dot.geometry as THREE.SphereGeometry).parameters.radius;
+  };
+
   it("builds arrow + ring + 8 ticks + θ marker", () => {
     const g = buildWindIndicator(270, 0, [0, 0, 25]);
     // arrow, ring LineLoop, tick LineSegments, θ Line, θ dot
@@ -112,5 +128,20 @@ describe("buildWindIndicator (headless: constructs the Group without throwing)",
       const m = o as { geometry?: { dispose?: () => void } };
       m.geometry?.dispose?.();
     });
+  });
+
+  it("default scale = the tower-tuned compass (COMPASS_M) sizes", () => {
+    const g = buildWindIndicator(270, 0, [0, 0, 25]);
+    expect(ringRadius(g)).toBeCloseTo(COMPASS_M.ring, 9);
+    expect(dotRadius(g)).toBeCloseTo(COMPASS_M.dot, 12);
+    g.traverse((o) => (o as { geometry?: { dispose?: () => void } }).geometry?.dispose?.());
+  });
+
+  it("scales the compass with the object (the displayScale factor)", () => {
+    const k = 0.5;
+    const g = buildWindIndicator(270, 0, [0, 0, 25], { scale: k });
+    expect(ringRadius(g)).toBeCloseTo(COMPASS_M.ring * k, 9);
+    expect(dotRadius(g)).toBeCloseTo(COMPASS_M.dot * k, 12);
+    g.traverse((o) => (o as { geometry?: { dispose?: () => void } }).geometry?.dispose?.());
   });
 });

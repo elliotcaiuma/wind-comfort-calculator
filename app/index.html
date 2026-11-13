@@ -1174,6 +1174,13 @@
         background: #3a1414;
         color: #f07d7d;
       }
+      /* a user-terminated job (Phase 7 S4) — warning amber, not the failure
+         red: an intentional stop, not an alarm (the .wb-jobhint amber is the
+         same "actionable, not an alarm" token). */
+      .wb-jobbadge.terminated {
+        background: #3a2e14;
+        color: #e8b45a;
+      }
       .wb-jobstatus {
         font-size: 0.78rem;
         opacity: 0.85;
@@ -1184,9 +1191,10 @@
         opacity: 1;
       }
       /* a .reset-view button shrunk to its label (the done row's View; the
-         failed row's Re-run / Fix in SETUP) instead of the 100% width the
-         class defaults to. */
+         failed row's Re-run / Fix in SETUP; the active row's Terminate)
+         instead of the 100% width the class defaults to. */
       .wb-jobview,
+      .wb-jobterm,
       .wb-jobacts .reset-view {
         align-self: flex-start;
         width: auto;

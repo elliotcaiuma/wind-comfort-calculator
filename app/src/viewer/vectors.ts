@@ -190,23 +190,41 @@ export function planeQuiverSamples(
   return out;
 }
 
+/** One quiver arrow's length (m): min(|U|·lenScale, 1.5·U∞·lenScale) — the
+ *  speed-proportional length capped at 1.5× the freestream — all multiplied by
+ *  `scale` (the object-relative display scale from geometry.ts
+ *  `displayScale`, 1.0 at the 42 m tower) so the arrows track the OBJECT, not
+ *  a fixed metres-per-m/s (a 10 m/s freestream was a 10 m arrow next to a 2 m
+ *  sphere; at scale k it is 10·k m — 0.48 m for the sphere, 10 m for the
+ *  tower, unchanged). The ONE place the length is derived, so the builder and
+ *  any future readout can't disagree. */
+export function quiverArrowLength(
+  speed: number,
+  uInf: number,
+  lenScale: number,
+  scale = 1
+): number {
+  return Math.min(speed * lenScale * scale, 1.5 * uInf * lenScale * scale);
+}
+
 /** Build a quiver Group (shaft LineSegments + head InstancedMesh) from samples.
- *  Arrow length = min(|U|·lenScale, 1.5·U∞·lenScale); color = the speed LUT
- *  baked against the scene background by the flowEmphasis weight, so — like the
- *  streamlines — the freestream washes out and the building-disturbed flow reads
- *  at full strength. `dInf` (unit freestream direction, FOAM coords) drives the
- *  weight; pass null to disable the fade (pure LUT colour). */
+ *  Arrow length = {@link quiverArrowLength}(|U|, U∞, lenScale, scale); color =
+ *  the speed LUT baked against the scene background by the flowEmphasis weight,
+ *  so — like the streamlines — the freestream washes out and the
+ *  building-disturbed flow reads at full strength. `dInf` (unit freestream
+ *  direction, FOAM coords) drives the weight; pass null to disable the fade
+ *  (pure LUT colour). `scale` (default 1) is the object-relative display scale. */
 export function buildVectorQuiver(
   samples: QuiverSample[],
   uInf: number,
   lenScale = 1.0,
   dInf: Vec3 | null = null,
-  bg: [number, number, number] = SCENE_BG
+  bg: [number, number, number] = SCENE_BG,
+  scale = 1
 ): THREE.Group {
   const group = new THREE.Group();
   const n = samples.length;
   if (n === 0) return group;
-  const maxLen = Math.max(1, 1.5 * uInf * lenScale);
 
   // unit cone, base at the origin, apex at +y (scaled/oriented per instance)
   const coneGeo = new THREE.ConeGeometry(1, 1, 8);
@@ -234,7 +252,7 @@ export function buildVectorQuiver(
 
   for (let idx = 0; idx < n; idx++) {
     const { pos: sp, vel, speed } = samples[idx]!;
-    const L = Math.min(speed * lenScale, maxLen);
+    const L = quiverArrowLength(speed, uInf, lenScale, scale);
     const t0 = foamToThree(sp);
     const d = foamToThree(vel);
     const dLen = Math.hypot(d[0]!, d[1]!, d[2]!) || 1;
@@ -252,8 +270,9 @@ export function buildVectorQuiver(
     positions.push(t0[0]!, t0[1]!, t0[2]!, tip[0]!, tip[1]!, tip[2]!);
     colors.push(r, g, b, r, g, b);
 
-    // slim needle-like head: ≤ 40% of the shaft, up to 1.5 m, thin radius.
-    const headLen = Math.min(1.5, 0.4 * L);
+    // slim needle-like head: ≤ 40% of the shaft, up to 1.5·scale m (the
+    // tower-tuned cap, object-relative), thin radius.
+    const headLen = Math.min(1.5 * scale, 0.4 * L);
     const headRad = 0.26 * headLen;
     q.setFromUnitVectors(up, dir);
     scl.set(headRad, headLen, headRad);

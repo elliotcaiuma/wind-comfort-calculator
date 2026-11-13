@@ -99,6 +99,12 @@ export function buildRoiControls(
   let focusBox: BBox | null = null;
   let focusWind: Vec3 | null = null;
 
+  /** Whether the loaded case was solved WITHOUT a ground plane, from the
+   *  placed building bbox alone: the solver seats a grounded object's BASE at
+   *  z ≥ 0 (floatHeight) but CENTRES a free-air object's z-midpoint at the
+   *  origin, so a base below z = 0 is exactly the free-air placement. */
+  const freeAir = (box: BBox): boolean => box.min[2]! < 0;
+
   const reset = (): void => {
     for (const { slider, box } of rows) {
       slider.value = slider.max; // back to the full extent on that side
@@ -111,7 +117,9 @@ export function buildRoiControls(
   // side / base — see roiFocusOffsets), clamped to the side's slider domain.
   const focus = (): void => {
     if (!focusBox || !focusWind) return;
-    const off = roiFocusOffsets(focusBox, focusWind);
+    // a free-air case (base below z=0) gets the z-symmetric box (same margin
+    // below the base as above the top); grounded keeps the bottom at the base
+    const off = roiFocusOffsets(focusBox, focusWind, !freeAir(focusBox));
     for (const { r, slider, box } of rows) {
       const v = Math.min(off[r.key], Number(slider.max));
       slider.value = String(v);
@@ -131,7 +139,7 @@ export function buildRoiControls(
   focusBtn.className = "roi-focus";
   focusBtn.textContent = "Shrink to object";
   focusBtn.title =
-    "hug the building: ~2× its size of clearance on the front/sides/top, the wake side open to the whole domain, down to the base — re-orients to the wind";
+    "hug the building: ~2× its size of clearance on the front/sides/top, the wake side open to the whole domain, down to the base (grounded) or z-symmetric top-to-bottom (free-air) — re-orients to the wind";
   focusBtn.addEventListener("click", focus);
   focusBtn.disabled = true; // enabled by setDomain once a case loads
 

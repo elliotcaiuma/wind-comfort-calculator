@@ -11,6 +11,13 @@
 /** The five event names a solve job emits, in lifecycle order. */
 export type SolveEventName = "start" | "stage" | "iter" | "done" | "failed";
 
+/** The exact `failed` error a USER-TERMINATED job carries (Phase 7 S4) — the
+ *  mirror of TERMINATED_ERROR in server/server.js, which the client matches
+ *  byte-for-byte to (a) show a clean "terminated" row instead of a misleading
+ *  log tail, and (b) skip persisting any .wcc record — a terminated solve
+ *  saves no data. */
+export const TERMINATED_ERROR = "terminated by user";
+
 /** The plotted equations — the single source of the equation set. `EqKey` and
  *  `Residuals` derive from this, so a fifth equation (e.g. k-ε's ε) is a
  *  one-line edit here, not coordinated edits across the mock, the plot, and the
@@ -29,7 +36,11 @@ export interface StartEvent {
 }
 export interface StageEvent {
   jobId: string;
-  stage: "meshing" | "solving";
+  /** "meshing" = snappyHexMesh is building the mesh; "reusing" = the mesh is
+   *  already cached for this job's mesh key and is being COPIED in (no
+   *  snappyHexMesh — the honest phase label for a cache hit, Phase 7 S4);
+   *  "solving" = decomposePar onward. */
+  stage: "meshing" | "reusing" | "solving";
 }
 export interface IterEvent {
   jobId: string;

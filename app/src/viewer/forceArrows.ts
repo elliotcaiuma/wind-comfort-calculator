@@ -25,9 +25,22 @@ export interface ForceArrowSpec {
   forceN: number; // signed force along `dir`
 }
 
+/** The tower-tuned (42 m object) metre sizes — every one is multiplied by the
+ *  object-relative display scale in {@link buildForceArrows}, so a small
+ *  object gets small arrows (the 24 m / 4 m window was ~0.57× / 0.095× the
+ *  tower's max dim; the ratios, not the metres, are the design). */
+export const FORCE_ARROW_LEN_M = {
+  max: 24, // dominant arrow length
+  min: 4, // floor so tiny components stay visible
+  head: 4, // per-arrow head-length cap
+  labelGap: 3, // label offset past the arrow tip
+  labelW: 11, // label sprite width (three units)
+  labelH: 3.5, // label sprite height (three units)
+} as const;
+
 export interface LengthOpts {
-  maxLen?: number; // dominant arrow length in m (default 24)
-  minLen?: number; // floor so tiny components stay visible (default 4)
+  maxLen?: number; // dominant arrow length in m (default FORCE_ARROW_LEN_M.max)
+  minLen?: number; // floor so tiny components stay visible (default FORCE_ARROW_LEN_M.min)
 }
 
 /** Log-scaled arrow lengths in metres. k = max(|Ftotal|, 1) normalises so the
@@ -40,8 +53,8 @@ export function forceArrowLengths(
   Ftotal: number,
   opts: LengthOpts = {}
 ): { drag: number; lift: number; side: number } {
-  const maxLen = opts.maxLen ?? 24;
-  const minLen = opts.minLen ?? 4;
+  const maxLen = opts.maxLen ?? FORCE_ARROW_LEN_M.max;
+  const minLen = opts.minLen ?? FORCE_ARROW_LEN_M.min;
   const k = Math.max(Math.abs(Ftotal), 1);
   const len = (F: number): number => {
     if (Ftotal <= 0) return minLen;
@@ -54,9 +67,11 @@ export function forceArrowLengths(
 
 /** One spec per force component: at the CofR, along the sidecar basis vector,
  *  log-scaled. `dir` is the raw basis (already unit); the sign of the force
- *  lives in `forceN` (shown in the label), so the arrow marks the frame axis. */
-export function forceArrowSpecs(f: ForcesInfo): ForceArrowSpec[] {
-  const L = forceArrowLengths(f.Fd_N, f.Fl_N, f.Fside_N, f.Ftotal_N);
+ *  lives in `forceN` (shown in the label), so the arrow marks the frame axis.
+ *  `opts` overrides the length window (the caller passes
+ *  {@link FORCE_ARROW_LEN_M}·displayScale for an object-relative window). */
+export function forceArrowSpecs(f: ForcesInfo, opts: LengthOpts = {}): ForceArrowSpec[] {
+  const L = forceArrowLengths(f.Fd_N, f.Fl_N, f.Fside_N, f.Ftotal_N, opts);
   return [
     { origin: f.CofR, dir: f.dragDir, lengthM: L.drag, color: FORCE_COLORS.drag, label: "drag", forceN: f.Fd_N },
     { origin: f.CofR, dir: f.liftDir, lengthM: L.lift, color: FORCE_COLORS.lift, label: "lift", forceN: f.Fl_N },
@@ -110,26 +125,39 @@ function makeLabelSprite(text: string, color: number): THREE.Sprite | null {
 export interface BuildOpts {
   /** draw the canvas labels (default true; auto-skipped without a DOM) */
   showLabels?: boolean;
+  /** the object-relative display scale (geometry.ts `displayScale`, 1 = the
+   *  42 m tower the lengths were tuned for): every metre-sized part — the
+   *  length window, the head cap, the label sprite + gap — multiplies by it,
+   *  so the arrows track the object instead of dwarfing a small one. */
+  scale?: number;
 }
 
 /** Build the three force arrows as a THREE.Group. Every vector is mapped
  *  FOAM -> three via foamToThree; `dir` is normalised here (the specs keep the
- *  raw basis for the pure tests). */
+ *  raw basis for the pure tests). `opts.scale` (default 1) rescales every
+ *  tower-tuned metre size (see FORCE_ARROW_LEN_M). */
 export function buildForceArrows(f: ForcesInfo, opts: BuildOpts = {}): THREE.Group {
   const group = new THREE.Group();
-  for (const s of forceArrowSpecs(f)) {
+  const k = opts.scale ?? 1;
+  for (const s of forceArrowSpecs(f, {
+    maxLen: FORCE_ARROW_LEN_M.max * k,
+    minLen: FORCE_ARROW_LEN_M.min * k,
+  })) {
     const origin = new THREE.Vector3(...foamToThree(s.origin));
     const dir = new THREE.Vector3(...foamToThree(s.dir));
     if (dir.lengthSq() < 1e-12) continue;
     dir.normalize();
-    const head = Math.min(4, s.lengthM * 0.35);
+    const head = Math.min(FORCE_ARROW_LEN_M.head * k, s.lengthM * 0.35);
     group.add(
       new THREE.ArrowHelper(dir, origin, s.lengthM, s.color, head, head * 0.7)
     );
     if (opts.showLabels !== false) {
       const spr = makeLabelSprite(`${s.label} ${(s.forceN / 1000).toFixed(1)} kN`, s.color);
       if (spr) {
-        spr.position.copy(origin.clone().add(dir.clone().multiplyScalar(s.lengthM + 3)));
+        spr.scale.set(FORCE_ARROW_LEN_M.labelW * k, FORCE_ARROW_LEN_M.labelH * k, 1);
+        spr.position.copy(
+          origin.clone().add(dir.clone().multiplyScalar(s.lengthM + FORCE_ARROW_LEN_M.labelGap * k))
+        );
         group.add(spr);
       }
     }

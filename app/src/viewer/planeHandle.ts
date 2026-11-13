@@ -17,8 +17,13 @@ import { planeAt, planeBasis, planeOffset, type Plane } from "./plane";
 import { rayPlaneSlide, trackballNormal, type Ray } from "./planeDrag";
 
 const ACCENT = 0x2a9df4;
-const ARROW_MIN = 8;
-const ARROW_MAX = 30;
+/** Tower-tuned (42 m object) handle sizes — multiplied by the handle's
+ *  object-relative display scale in `update()`. */
+const TIP_RADIUS = 1.2; // normal-arrow tip sphere
+const ARROW_MIN = 8; // normal-arrow length floor
+const ARROW_MAX = 30; // normal-arrow length cap
+const ARROW_HEAD = 3; // normal-arrow head cap
+const ARROW_HEAD_W = 2; // normal-arrow head-width cap
 
 const v3 = (v: Vec3): THREE.Vector3 => new THREE.Vector3(v[0]!, v[1]!, v[2]!);
 const toVec3 = (v: THREE.Vector3): Vec3 => [v.x, v.y, v.z];
@@ -26,8 +31,10 @@ const toFoam = (v: THREE.Vector3): Vec3 => threeToFoam(toVec3(v));
 
 export interface PlaneHandle {
   /** reposition the handle for a new plane / centre / ROI (called when the
-   *  equation inputs change, the ROI changes, or a case reloads). */
-  update(plane: Plane, center: Vec3, region: BBox): void;
+   *  equation inputs change, the ROI changes, or a case reloads). `scale` is
+   *  the object-relative display scale (geometry.ts `displayScale`) the tip +
+   *  normal arrow size off. */
+  update(plane: Plane, center: Vec3, region: BBox, scale?: number): void;
   dispose(): void;
 }
 
@@ -42,6 +49,10 @@ export function buildPlaneHandle(opts: {
   /** disable the orbit controls during a handle drag (main wires this to
    *  controls.enabled so the two drags don't fight). */
   setInteracting?: (busy: boolean) => void;
+  /** the object-relative display scale (geometry.ts `displayScale`, 1 = the
+   *  42 m tower the handle sizes were tuned for) — the tip sphere + normal
+   *  arrow multiply by it (see update). */
+  scale?: number;
 }): PlaneHandle {
   const { scene, camera, canvas, onPlaneChange, setInteracting } = opts;
 
@@ -62,8 +73,11 @@ export function buildPlaneHandle(opts: {
   const ringGeo = new THREE.BufferGeometry();
   const ring = new THREE.LineLoop(ringGeo, new THREE.LineBasicMaterial({ color: ACCENT }));
   const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 1, ACCENT);
+  // UNIT sphere — `update()` sets the (scale-dependent) radius via
+  // tip.scale.setScalar, so a case reload with a different object scale
+  // resizes the tip without rebuilding geometry.
   const tip = new THREE.Mesh(
-    new THREE.SphereGeometry(1.2, 16, 16),
+    new THREE.SphereGeometry(1, 16, 16),
     new THREE.MeshBasicMaterial({ color: 0xffffff })
   );
   group.add(quad, ring, arrow, tip);
@@ -76,10 +90,12 @@ export function buildPlaneHandle(opts: {
   let center3 = new THREE.Vector3();
   let lastCenter: Vec3 = opts.center;
   let lastRegion: BBox = opts.region;
+  let lastScale = opts.scale ?? 1;
 
-  function update(plane: Plane, center: Vec3, region: BBox): void {
+  function update(plane: Plane, center: Vec3, region: BBox, scale = 1): void {
     lastCenter = center;
     lastRegion = region;
+    lastScale = scale;
     const n3 = v3(foamToThree(plane.normal));
     const p3 = v3(foamToThree(plane.point));
     normal3 = n3;
@@ -119,14 +135,22 @@ export function buildPlaneHandle(opts: {
     );
     quadGeo.computeVertexNormals();
     ringGeo.setFromPoints([c00, c10, c11, c01, c00]);
+    // the arrow's BASE length is already object-relative (0.35× the ROI
+    // diagonal, and the ROI scales with the object); the floor/cap/head
+    // clamps are the tower-tuned metres, scaled like everything else.
     const diag = Math.hypot(uHi - uLo, vHi - vLo);
-    const len = Math.max(ARROW_MIN, Math.min(ARROW_MAX, 0.35 * diag));
+    const len = Math.max(ARROW_MIN * scale, Math.min(ARROW_MAX * scale, 0.35 * diag));
     arrow.setDirection(n3.clone().normalize());
-    arrow.setLength(len, Math.min(3, len * 0.25), Math.min(2, len * 0.18));
+    arrow.setLength(
+      len,
+      Math.min(ARROW_HEAD * scale, len * 0.25),
+      Math.min(ARROW_HEAD_W * scale, len * 0.18)
+    );
     arrow.position.copy(p3);
+    tip.scale.setScalar(TIP_RADIUS * scale);
     tip.position.copy(p3.clone().addScaledVector(n3, len));
   }
-  update(opts.plane, opts.center, opts.region);
+  update(opts.plane, opts.center, opts.region, opts.scale ?? 1);
 
   // ---- drag interaction (snapshot the grab-time state so main.ts updating the
   // handle mid-drag can't feed back into the math) ----
@@ -207,7 +231,7 @@ export function buildPlaneHandle(opts: {
     if (!dragMode) return;
     const ray = rayFromEvent(e);
     const next = dragMode === "slide" ? slidePlane(ray) : rotatePlane(ray);
-    update(next, lastCenter, lastRegion); // follow the cursor live
+    update(next, lastCenter, lastRegion, lastScale); // follow the cursor live
     onPlaneChange(next);
   };
 

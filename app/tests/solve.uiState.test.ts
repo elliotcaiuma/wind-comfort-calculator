@@ -137,6 +137,10 @@ describe("plotEmptyLabel (the chart's no-data message, per phase)", () => {
     expect(plotEmptyLabel(st({ phase: "running" }))).toBe("meshing…");
   });
 
+  it("running with no points in the reusing stage says so (S4 cache hit)", () => {
+    expect(plotEmptyLabel(st({ phase: "running", stage: "reusing" }))).toBe("reusing mesh…");
+  });
+
   it("done with no points names the honest reason (a pre-series record)", () => {
     expect(plotEmptyLabel(st({ phase: "done" }))).toBe("no convergence data recorded for this result");
   });

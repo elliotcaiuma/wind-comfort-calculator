@@ -234,3 +234,25 @@ describe("roiFocusOffsets: the 'shrink to object' preset (~2× front/sides, 1× 
     expect(o.zPos).toBe(75); // top still 1× the building's height above centre
   });
 });
+
+describe("roiFocusOffsets: a free-air case (ground off) is z-symmetric", () => {
+  // a free-air object is CENTRED at the origin: the same tower with base at
+  // z=−25, top at +25 (h = 50) — the solver's z-midpoint-at-zero placement
+  const freeBbox: BBox = { min: [-15, -10, -25], max: [15, 10, 25] };
+
+  it("mirrors the top margin below the base (the shrunken box is z-symmetric)", () => {
+    const off = roiFocusOffsets(freeBbox, [1, 0, 0], false);
+    expect(off.zPos).toBe(75); // top: 1× the height beyond the top face
+    expect(off.zNeg).toBe(75); // bottom: the SAME margin below the base
+    // the horizontal faces are untouched by the ground flag
+    expect(off.xNeg).toBe(75);
+    expect(off.xPos).toBe(Infinity);
+    expect(off.yNeg).toBe(50);
+  });
+
+  it("grounded (the default) is unchanged: bottom at the base, not mirrored", () => {
+    const off = roiFocusOffsets(freeBbox, [1, 0, 0]);
+    expect(off.zNeg).toBe(25); // to the base (−25), NOT the mirrored 75
+    expect(off.zPos).toBe(75);
+  });
+});

@@ -75,15 +75,30 @@ export function ringPoints(center: Vec3, r: number, n: number): Vec3[] {
   return pts;
 }
 
+/** The tower-tuned (42 m object) compass radii + marker size — each is
+ *  multiplied by {@link WindIndicatorOpts.scale} in {@link buildWindIndicator}.
+ */
+export const COMPASS_M = {
+  ring: 22, // outer radius
+  tickInner: 19, // tick inner radius
+  dot: 1.2, // azimuth-marker sphere radius
+} as const;
+
 export interface WindIndicatorOpts {
   /** arrow base offset against the flow, in m (default 30) */
   upstreamM?: number;
-  /** arrow shaft+head length, in m (default 15) */
+  /** arrow shaft+head length, in m (default 15) — the caller sizes both from
+   *  the OBJECT via geometry.ts `windArrowSpec` (already object-relative). */
   arrowLengthM?: number;
-  /** compass outer radius, in m (default 22) */
+  /** compass outer radius, in m (default COMPASS_M.ring, before scaling) */
   ringRadiusM?: number;
-  /** compass tick inner radius, in m (default 19) */
+  /** compass tick inner radius, in m (default COMPASS_M.tickInner, before scaling) */
   tickInnerM?: number;
+  /** the object-relative display scale (geometry.ts `displayScale`, 1 = the
+   *  42 m tower the compass radii were tuned for): the ring, ticks and the
+   *  azimuth dot multiply by it, so a small object gets a small compass
+   *  instead of a ring 10× its size. */
+  scale?: number;
 }
 
 /** Build the indicator as a THREE.Group. `center` is the building's bbox
@@ -98,8 +113,9 @@ export function buildWindIndicator(
 ): THREE.Group {
   const upstreamM = opts.upstreamM ?? 30;
   const arrowLen = opts.arrowLengthM ?? 15;
-  const rOut = opts.ringRadiusM ?? 22;
-  const rIn = opts.tickInnerM ?? 19;
+  const k = opts.scale ?? 1;
+  const rOut = (opts.ringRadiusM ?? COMPASS_M.ring) * k;
+  const rIn = (opts.tickInnerM ?? COMPASS_M.tickInner) * k;
   const d = flowDirection(azDeg, elDeg);
   const group = new THREE.Group();
   const t3 = (p: Vec3) => new THREE.Vector3(...foamToThree(p));
@@ -141,7 +157,7 @@ export function buildWindIndicator(
   group.add(
     new THREE.Line(mkTick, new THREE.LineBasicMaterial({ color: ACCENT, linewidth: 2 }))
   );
-  const dotGeo = new THREE.SphereGeometry(1.2, 12, 12);
+  const dotGeo = new THREE.SphereGeometry(COMPASS_M.dot * k, 12, 12);
   const dot = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: ACCENT }));
   dot.position.copy(t3(mk));
   group.add(dot);

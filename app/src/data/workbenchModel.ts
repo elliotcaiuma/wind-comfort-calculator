@@ -57,9 +57,10 @@ export interface SolvedJob {
   error: string | null;
   at: number;
   series?: SolvePoint[];
-  /** The stage a FAILED job died in ("meshing" / "solving" / "client") —
-   *  persisted so a reloaded failed row classifies the same as the live one
-   *  (failure.ts's stage-wide mesh bucket needs it). Absent for done jobs. */
+  /** The stage a FAILED job died in ("meshing" / "reusing" / "solving" /
+   *  "client") — persisted so a reloaded failed row classifies the same as the
+   *  live one (failure.ts's stage-wide mesh bucket needs it). Absent for done
+   *  jobs; user-terminated jobs are never persisted at all (no data saved). */
   stage?: string;
   /** The job's fluid phase (ρ/μ) — PART OF THE COMBO IDENTITY (a water solve
    *  is a different job than the same wind in air, so it supersedes nothing

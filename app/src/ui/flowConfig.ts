@@ -92,13 +92,17 @@ export function customPlane(): { normal: Vec3; offset: number } {
 }
 
 /** Streamline seed **spacing** (metres between neighbouring seeds) from the
- *  normalized density: 16 m at 0 (sparse) → 4 m at 1 (dense). A *physical*
- *  spacing — not a fixed count — so narrowing the ROI keeps the same
- *  seeds-per-metre and simply drops seeds from the smaller region (Phase 1.11
- *  S1: density must be invariant under an ROI change). The seed *count* is
- *  derived per-axis from the region's in-plane extent / spacing in geometry.ts. */
-export function seedSpacing(density: number): number {
-  return 16 - 12 * density;
+ *  normalized density: 16 m at 0 (sparse) → 4 m at 1 (dense) — the tower-tuned
+ *  values — multiplied by `scale` (the object-relative display scale from
+ *  geometry.ts `displayScale`, 1.0 at the 42 m tower) so a small object gets
+ *  small spacing (seeds-per-object-width stay constant) and a big one gets
+ *  large. A *physical* spacing — not a fixed count — so narrowing the ROI keeps
+ *  the same seeds-per-metre and simply drops seeds from the smaller region
+ *  (Phase 1.11 S1: density must be invariant under an ROI change). The seed
+ *  *count* is derived per-axis from the region's in-plane extent / spacing in
+ *  geometry.ts. */
+export function seedSpacing(density: number, scale = 1): number {
+  return (16 - 12 * density) * scale;
 }
 
 /** Quiver subsample step from the normalized density: 10 at 0 → 2 at 1 (more

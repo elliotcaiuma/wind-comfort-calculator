@@ -1,6 +1,31 @@
 import { describe, expect, it } from "vitest";
 import type { BBox, UniformField } from "../src/viewer/geometry";
-import { planeQuiverSamples, quiverSamples } from "../src/viewer/vectors";
+import {
+  planeQuiverSamples,
+  quiverArrowLength,
+  quiverSamples,
+} from "../src/viewer/vectors";
+
+describe("quiverArrowLength: speed-proportional, capped at 1.5×U∞, object-scaled", () => {
+  it("is min(|U|·lenScale, 1.5·U∞·lenScale) at the tower scale", () => {
+    expect(quiverArrowLength(10, 10, 1)).toBeCloseTo(10, 12);
+    expect(quiverArrowLength(5, 10, 1)).toBeCloseTo(5, 12);
+    // over-speed caps at 1.5× the freestream
+    expect(quiverArrowLength(20, 10, 1)).toBeCloseTo(15, 12);
+    // the Vector slider (lenScale) multiplies both the length and the cap
+    expect(quiverArrowLength(10, 10, 2)).toBeCloseTo(20, 12);
+    expect(quiverArrowLength(20, 10, 2)).toBeCloseTo(30, 12);
+  });
+  it("scales with the object (displayScale): a 2 m sphere gets 1/21-sized arrows", () => {
+    const k = 2 / 42;
+    expect(quiverArrowLength(10, 10, 1, k)).toBeCloseTo(10 * k, 12);
+    expect(quiverArrowLength(20, 10, 1, k)).toBeCloseTo(15 * k, 12);
+    expect(quiverArrowLength(10, 10, 1, 2)).toBeCloseTo(20, 12);
+  });
+  it("never returns a negative length for a non-negative speed", () => {
+    expect(quiverArrowLength(0, 10, 1, 0.5)).toBeCloseTo(0, 12);
+  });
+});
 
 /** Build a UniformField whose voxel (i,j,k) has velocity fill(i,j,k). */
 function field(

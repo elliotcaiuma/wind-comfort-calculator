@@ -13,6 +13,8 @@
 // Pure (no DOM, no SSE) — node-tested; the golden strings are pinned in
 // app/tests/failure.test.ts.
 
+import { TERMINATED_ERROR } from "./contract";
+
 export type SolveFailureKind =
   /** the config can't be solved yet (client-side failLocal reason) */
   | "case"
@@ -40,16 +42,29 @@ function firstLine(e: string): string {
 }
 
 /** Map a failed job's (stage, log tail) onto its classified failure.
- *  `stage` is the contract's "meshing" | "solving" (the failed event's
- *  `job.lastStage`); `error` is the tail text (or null). Order is
+ *  `stage` is the contract's "meshing" | "reusing" | "solving" (the failed
+ *  event's `job.lastStage`); `error` is the tail text (or null). Order is
  *  significant: the exact client reasons first (they are the only text a
  *  blocked job has), then the specific solver/mesh signatures, then the
- *  stage-wide meshing bucket, then the honest `other` fallback. */
+ *  stage-wide mesh-side bucket, then the honest `other` fallback. */
 export function classifySolveFailure(
   stage: string | null,
   error: string | null
 ): SolveFailure {
   const e = error ?? "";
+
+  // User-terminated (Phase 7 S4): the golden string the server's terminate
+  // path emits. Checked FIRST — a terminate can land in any stage, and the
+  // stage-wide buckets below would misread it (a kill during "meshing" →
+  // "the mesh could not be built"). No raw log to show: the error IS the
+  // summary, so the row's collapsible log stays hidden (err === summary).
+  if (e === TERMINATED_ERROR) {
+    return {
+      kind: "other",
+      summary: TERMINATED_ERROR,
+      hint: "no data was saved — Re-run to start this job again.",
+    };
+  }
 
   // Client-blocked: the exact unsupportedSolveReason golden string, with its
   // SETUP fix. (free-air and boundary-layer-off were blocked too, but both are
@@ -107,6 +122,17 @@ export function classifySolveFailure(
       kind: "mesh",
       summary: "the mesh could not be built",
       hint: "adjust the object's Scale / Domain in SETUP (or the Mesh refinement), then Re-run — the raw log below has the detail.",
+    };
+  }
+
+  // Died while REUSING a cached mesh (Phase 7 S4): the copy or the check of
+  // the already-built mesh failed — the mesh exists, so the honest fix is a
+  // fresh build, not another adjustment-and-reuse.
+  if (stage === "reusing") {
+    return {
+      kind: "mesh",
+      summary: "the reused mesh could not be used",
+      hint: "rebuild the mesh (SETUP → Mesh → Build Mesh) to refresh the cached copy, then Re-run — the raw log below has the detail.",
     };
   }
 

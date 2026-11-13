@@ -25,6 +25,13 @@ describe("seedSpacing: density 0..1 -> metres between seeds", () => {
     expect(seedSpacing(0)).toBeGreaterThan(0);
     expect(seedSpacing(1)).toBeGreaterThan(0);
   });
+  it("scales with the object (the displayScale factor): a 2 m object gets 1/21 the tower spacing", () => {
+    // tower-tuned 16..4 m × scale — the default (scale 1) is the old value
+    expect(seedSpacing(0.4)).toBeCloseTo(seedSpacing(0.4, 1), 12);
+    expect(seedSpacing(0.4, 2 / 42)).toBeCloseTo(11.2 * (2 / 42), 12);
+    expect(seedSpacing(0, 0.5)).toBeCloseTo(8, 12);
+    expect(seedSpacing(1, 0.5)).toBeCloseTo(2, 12);
+  });
 });
 
 describe("quiverStep: density 0..1 -> subsample step", () => {

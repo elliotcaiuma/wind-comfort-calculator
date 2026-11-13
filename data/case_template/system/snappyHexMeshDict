@@ -16,9 +16,14 @@ FoamFile
 
 castellatedMesh true;
 snap            true;
-// Wall functions (no boundary layers) — the solver runs log-law wall
-// functions on the snapped surface.
-addLayers       false;
+// Boundary layers ON — five relative-size layers off the bldg wall (see
+// addLayersControls below). The no-layer mesh (addLayers false) left the first
+// cell centimetres off small smooth walls (y+ ~ 1000 at Re ~ 1.7e6 for the
+// 2 m sphere): the log-law wall function then under-predicts wall friction,
+// the wake stays abnormally thin (Cd 0.047 vs ~0.18 physical) and a spurious
+// ~3.6x-U-inf acceleration jet forms around the body. With the layers the
+// first cell lands at y+ ~ 100-300, inside the log-law.
+addLayers       true;
 
 geometry
 {
@@ -102,7 +107,53 @@ snapControls
 
 addLayersControls
 {
-    relativeSizes true;
+    // Five layers off the building wall, RELATIVE to the adjacent (surface-
+    // refined) cell: outermost layer = 25% of the surface cell, each inner
+    // layer 1/1.2 thinner, so the first cell is ~12% of the surface cell
+    // (y+ ~ 100-300 at pedestrian wind speeds — inside the log-law the
+    // SST wall function is valid for). The stack totals ~0.9 x one surface
+    // cell and adds ~5 cells per wall face (~1-10% of the mesh — negligible
+    // against the cell cap). Direction-independent like everything else here,
+    // so ONE layered mesh still serves every azimuth.
+    //
+    // KEY NAMES — the EWS-2412 build (openfoam2412-default, dl.openfoam.com)
+    // speaks the CURRENT layerControls format (see
+    // etc/caseDicts/annotated/snappyHexMeshDict in the container): the
+    // per-patch count is `nSurfaceLayers` and the outer thickness is
+    // `finalLayerThickness`. The LEGACY names (`nLayers`, `finalThickness`)
+    // are NOT read by this build — they are silently ignored and the patch
+    // falls back to its defaults (1 layer), which is how a "layered" mesh
+    // once came back with a single layer. `nGrow` and `minThickness` are
+    // REQUIRED entries (FOAM FATAL IO ERROR when absent) even with
+    // relativeSizes true.
+    // The entries below are the UNCOMMENTED (required) set of the annotated
+    // template — this build reads most of them unconditionally and FATALs on
+    // any missing one (observed: minThickness, nGrow, maxFaceThicknessRatio).
+    relativeSizes       true;
+    nGrow               0;    // required; 0 = default growth behaviour
+    minThickness        0.05;   // relative: skip a layer thinner than 5% of the cell
+    expansionRatio      1.2;
+    finalLayerThickness 0.25;
+    layers
+    {
+        "bldg"
+        {
+            nSurfaceLayers    5;
+        }
+    }
+    // Advanced settings
+    featureAngle            90;   // do not extrude past a 90 deg dihedral (smooth walls)
+    maxFaceThicknessRatio   0.5;
+    nSmoothSurfaceNormals   1;
+    nSmoothThickness        10;
+    minMedialAxisAngle      90;
+    maxThicknessToMedialRatio 0.3;
+    nSmoothNormals          3;
+    slipFeatureAngle        30;
+    nRelaxIter              5;
+    nBufferCellsNoExtrude   0;
+    nLayerIter              50;   // overall max layer-addition iterations
+    nRelaxedIter            20;   // then use meshQualityControls::relaxed
 }
 
 // Required by v2412 meshRefinement. Same values as the RTWT cube case.

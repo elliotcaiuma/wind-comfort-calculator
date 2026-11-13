@@ -4,6 +4,8 @@
 // changes across the swap.
 //
 //   POST /api/jobs              { ply, config } -> { jobId, iters }   (409 if busy)
+//   POST /api/jobs/:id/terminate kill the job's process tree; it fails with
+//                                 "terminated by user" (Phase 7 S4)
 //   GET  /api/jobs/:id/events   SSE: start/stage/iter/done/failed
 //
 // POST writes the upload, runs make_case.py --geometry (synchronously — it only
@@ -26,6 +28,7 @@ import { configToArgs, unsupportedReason } from "./lib/makeArgs.js";
 import { createJobStore } from "./lib/jobs.js";
 import { parseDoneLine, stageResult } from "./lib/result.js";
 import { cachedPolyMeshDir, meshKeyOf, meshRunArgs, stageMeshSurface } from "./lib/mesh.js";
+import { killTree } from "./lib/kill.js";
 import { tailFile } from "./lib/tail.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +42,11 @@ const PORT = Number(process.env.PORT || 3000);
 // A POST that never opens /events would otherwise hold the single job slot
 // forever; abandon it after this grace period so later POSTs stop 409-ing.
 const ABANDON_MS = 30_000;
+// The exact `failed` error a user-terminated job carries (Phase 7 S4). The
+// client matches this string byte-for-byte (TERMINATED_ERROR in app/src/solve/
+// contract.ts) to show a clean "terminated" row and skip persisting any
+// record — a terminated solve saves no data.
+const TERMINATED_ERROR = "terminated by user";
 
 const store = createJobStore();
 
@@ -116,6 +124,10 @@ function startSolve(job) {
   // land in log.simpleFoam; forceCoeffs appends coefficient.dat.
   const meshCached =
     job.mode !== "mesh" && fs.existsSync(cachedPolyMeshDir(CASES_ROOT, job.meshKey));
+  // A cache hit: the mesh for this key already exists and is copied in, not
+  // built — the pre-solve markers of this job read "reusing", not "meshing"
+  // (the honest phase label, Phase 7 S4). Mesh-only builds are never a hit.
+  job.meshReused = meshCached;
   const args = [
     "scripts/run_case.sh",
     caseDir,
@@ -130,7 +142,7 @@ function startSolve(job) {
   job.child = child;
   job.lastCdTime = 0;
   job.emit({ name: "start", payload: { jobId, iters: job.iters } });
-  job.emit({ name: "stage", payload: { jobId, stage: "meshing" } });
+  job.emit({ name: "stage", payload: { jobId, stage: meshCached ? "reusing" : "meshing" } });
 
   let stderrTail = "";
 
@@ -138,7 +150,7 @@ function startSolve(job) {
     for (const line of chunk.toString("utf8").split("\n")) {
       const m = /^=== (.+) ===\s*$/.exec(line.trim());
       if (m) {
-        const stage = stageForMarker(m[1]);
+        const stage = stageForMarker(m[1], job.meshReused);
         if (stage !== job.lastStage) {
           job.lastStage = stage;
           job.emit({ name: "stage", payload: { jobId, stage } });
@@ -168,7 +180,7 @@ function startSolve(job) {
     // flush any final iteration that simpleFoam closed before exiting
     const last = parser.end();
     if (last) job.emit(withCd(job, last));
-    if (code === 0) {
+    if (code === 0 && !job.terminated) {
       // Copy the solved cache files into the served dir so the viewer can fetch
       // them, then hand the key back (absent only if conversion never ran).
       if (job.key) stageResult(job.key, job.resultDir, PUBLIC_CACHE);
@@ -200,6 +212,16 @@ function startSolve(job) {
         payload.surface = `cache/mesh_${job.meshKey}.ply`;
       }
       job.emit({ name: "done", payload });
+    } else if (job.terminated) {
+      // The user stopped this job (POST .../terminate). A kill exits non-zero,
+      // so this branch — never the code-0 one — is also what guarantees a
+      // terminated solve stages nothing: no result .npz, no mesh-cache write.
+      // Report it as such (the golden string the client matches) instead of a
+      // misleading log tail.
+      job.emit({
+        name: "failed",
+        payload: { jobId, stage: job.lastStage ?? "meshing", error: TERMINATED_ERROR },
+      });
     } else {
       // The honest failure text is usually in log.simpleFoam: run_case.sh
       // redirects mpirun/simpleFoam's output there, so a solver crash (FPE
@@ -236,6 +258,37 @@ function startSolve(job) {
     }
     job.listeners.clear();
   });
+}
+
+/** Terminate a job the user cancelled (Phase 7 S4). Idempotent — a double
+ *  click must not double-fire. Marking the job FIRST (before the kill) is what
+ *  the exit handler reads to report "terminated by user"; the kill is the
+ *  whole tree (bash → mpirun → ranks — see lib/kill.js), and a killed run
+ *  exits non-zero, so the exit handler stages nothing: no result .npz, no
+ *  mesh-cache write. A terminated solve saves no data. */
+function terminateJob(job) {
+  if (job.terminated || job.finished) return;
+  job.terminated = true;
+  if (job.abandonTimer) {
+    clearTimeout(job.abandonTimer);
+    job.abandonTimer = null;
+  }
+  if (!job.child) {
+    // Created but never started (the client POSTed and hasn't opened the
+    // stream, so there is no child to kill) — fail it at once; the event is
+    // buffered for the stream's replay.
+    job.emit({
+      name: "failed",
+      payload: { jobId: job.id, stage: "meshing", error: TERMINATED_ERROR },
+    });
+    store.finish(job.id, TERMINATED_ERROR);
+    for (const r of job.listeners) {
+      if (r.writable && !r.writableEnded) r.end();
+    }
+    job.listeners.clear();
+    return;
+  }
+  killTree(job.child.pid);
 }
 
 // ---- HTTP -----------------------------------------------------------------
@@ -321,6 +374,15 @@ const server = http.createServer((req, res) => {
       })
       .catch((err) => sendJson(res, 400, { error: String(err.message ?? err) }));
     return;
+  }
+
+  const t = url.pathname.match(/^\/api\/jobs\/([^/]+)\/terminate$/);
+  if (t && req.method === "POST") {
+    const job = store.get(t[1]);
+    if (!job) return sendJson(res, 404, { error: "no such job" });
+    if (job.finished) return sendJson(res, 409, { error: "the job already finished" });
+    terminateJob(job);
+    return sendJson(res, 200, { ok: true });
   }
 
   const m = url.pathname.match(/^\/api\/jobs\/([^/]+)\/events$/);

@@ -207,9 +207,13 @@ const PARALLEL_EPS = 1e-6;
  *  sides keep ~2× the building's own length of clearance, the top keeps 1× (a
  *  fraction of its size along that axis, measured beyond the face); the leeward
  *  (wake) face is unbounded so it opens to the whole domain (clamped by the
- *  caller + roiBox); and the bottom reaches the building's base — its base
- *  wherever it sits (ground, or a float case up in the air), since every
- *  offset is size-relative. The front/back
+ *  caller + roiBox). The bottom depends on `ground`: a **grounded** case keeps
+ *  the bottom at the building's base (no flow exists below the ground plane,
+ *  so a bottom margin would cut nothing of interest); a **free-air** case
+ *  (`ground = false` — the object was solved as a body in a uniform freestream,
+ *  z-midpoint at the origin) is Z-SYMMETRIC instead: the bottom keeps the SAME
+ *  1× top margin beyond the base, so the box mirrors the object top-to-bottom
+ *  and the flow below the object is shown like the flow above it. The front/back
  *  split follows the wind direction `d` — on each horizontal axis the side the
  *  wind blows TOWARD (downstream, +d) is the wake and the side it comes from
  *  (upstream, −d) is the front; an axis the wind runs parallel to
@@ -219,7 +223,7 @@ const PARALLEL_EPS = 1e-6;
  *  fraction `f` is `size·(0.5+f)` from centre. Returns the six per-side extents
  *  in metres from centre, unclamped — the caller clamps to the slider domain
  *  and `roiBox` clamps to the sampleable box. */
-export function roiFocusOffsets(bbox: BBox, d: Vec3): RoiOffsets {
+export function roiFocusOffsets(bbox: BBox, d: Vec3, ground = true): RoiOffsets {
   const size = [
     bbox.max[0]! - bbox.min[0]!,
     bbox.max[1]! - bbox.min[1]!,
@@ -240,7 +244,9 @@ export function roiFocusOffsets(bbox: BBox, d: Vec3): RoiOffsets {
     xPos: to(0, xpos),
     yNeg: to(1, yneg),
     yPos: to(1, ypos),
-    zNeg: to(2, 0), // down to the building's base — ground, or a float case's air
+    // grounded → down to the base (ground plane below); free-air → mirror the
+    // top margin, so the shrunken domain is z-symmetric about the object
+    zNeg: ground ? to(2, 0) : to(2, FOCUS_TOP),
     zPos: to(2, FOCUS_TOP),
   };
 }

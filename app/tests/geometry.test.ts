@@ -3,6 +3,8 @@ import {
   axisSeedPlane,
   bboxCenter,
   bboxMaxDim,
+  REF_OBJECT_M,
+  displayScale,
   entryFace,
   entryFaceSeeds,
   foamToThree,
@@ -438,5 +440,26 @@ describe("planeSeedGrid: seeds on an arbitrary plane spanning the ROI projection
     // every seed keeps z = 10 (the plane) and lands on the x/y grid
     for (const s of seeds) expect(s[2]!).toBeCloseTo(10, 9);
     expect(seeds.length).toBeGreaterThan(0);
+  });
+});
+
+describe("displayScale: the object-relative scale for every metre-sized element", () => {
+  const box = (min: Vec3, max: Vec3): BBox => ({ min, max });
+  it("is 1 at the reference object (the 42 m demo tower)", () => {
+    expect(REF_OBJECT_M).toBe(42);
+    // the real tower placement: 42.0 × 21.0 × 22.0 m
+    expect(displayScale(box([0, 0, 0], [42, 21, 22]))).toBeCloseTo(1, 12);
+  });
+  it("scales linearly with the max dim (2 m sphere → 1/21)", () => {
+    expect(displayScale(box([0, 0, 0], [2, 2, 2]))).toBeCloseTo(2 / 42, 12);
+    expect(displayScale(box([0, 0, 0], [84, 21, 22]))).toBeCloseTo(2, 12);
+  });
+  it("keys off the MAX dim (a long, thin object scales by its length)", () => {
+    expect(displayScale(box([0, 0, 0], [5, 100, 5]))).toBeCloseTo(100 / 42, 12);
+  });
+  it("degenerate / non-finite bbox → 1 (the tuned default)", () => {
+    expect(displayScale(box([3, 3, 3], [3, 3, 3]))).toBe(1); // zero extent
+    expect(displayScale(box([5, 5, 5], [1, 1, 1]))).toBe(1); // inverted (negative max dim)
+    expect(displayScale(box([NaN, 0, 0], [1, 1, 1]))).toBe(1); // non-finite
   });
 });

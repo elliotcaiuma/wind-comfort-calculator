@@ -66,6 +66,8 @@ import {
   FLUID_PRESETS,
   ZONE_REFINE_LEVEL,
   MAX_REFINE_LEVEL,
+  backgroundPresetSizes,
+  backgroundPresetOf,
   fluidLabel,
   fluidPresetOf,
   fmtExp,
@@ -136,7 +138,12 @@ import {
 import { plyBytesToBase64, base64ToBytes } from "../data/plyBase64";
 import { formatBytes, formatMetres } from "../data/format";
 import type * as THREE from "three";
-import type { MeshResult, SolveEvent, SolveEventName } from "../solve/contract";
+import {
+  TERMINATED_ERROR,
+  type MeshResult,
+  type SolveEvent,
+  type SolveEventName,
+} from "../solve/contract";
 import {
   clearEmbeddedFields,
   forgetWorkbenchFields,
@@ -161,6 +168,7 @@ import {
   enqueue,
   initialQueue,
   isActiveTerminal,
+  lockedObjectIds,
   type QueueState,
 } from "./workbenchQueue";
 import { renderConvergence } from "./solveProgress";
@@ -509,7 +517,7 @@ export function makeWorkbench(
     // across a long session of switches would leak (a shared key's bytes are
     // simply re-fetched if the other workbench needs them on its save).
     FIELD_EMBED_CACHE.clear();
-    queue = initialQueue();
+    setQueue(initialQueue());
     solveSelId = null;
     plotJobId = null;
     plotCombo = null;
@@ -628,6 +636,47 @@ export function makeWorkbench(
   //      the SOLVING view or the Workbench page — the state is intact when you
   //      come back (§4.16). Finished jobs persist into the workbench (§6). ----
   let queue: QueueState = initialQueue();
+  // Every queue mutation goes through setQueue so the S4 per-object lock and
+  // the Sync gate re-apply on the SAME tick the queue changes (a lock computed
+  // from the queue must never lag the queue by a render).
+  function setQueue(next: QueueState): void {
+    queue = next;
+    applySolveLock();
+    updateSyncEnabled();
+  }
+  /** The S4 per-object solve lock: while the SELECTED object has a job active
+   *  or queued, its whole SETUP per-object section is disabled — a queued job
+   *  re-resolves the object's config at job START, so an edit mid-run would
+   *  change what the job solves. The lock releases the moment all the
+   *  object's jobs are terminal ("back to normal"). It is the ONE owner of
+   *  the per-object section's run-disabled state (UI-GUIDE §4): locking
+   *  disables every control; unlocking does the syncConditions-style blanket
+   *  re-enable and hands back to the section's own per-control owners
+   *  (syncPerObject — ground off → height / −z) so the two can't fight. */
+  function applySolveLock(): void {
+    const a = active;
+    const id = a ? previewSelectedId() : null;
+    const locked = id !== null && lockedObjectIds(queue).has(id);
+    const controls = perObjHost.querySelectorAll<
+      HTMLInputElement | HTMLButtonElement | HTMLSelectElement
+    >("input, button, select");
+    if (locked) {
+      controls.forEach((el) => {
+        el.disabled = true;
+      });
+    } else {
+      controls.forEach((el) => {
+        el.disabled = false;
+      });
+      // The blanket re-enable just cleared the section's OWN per-control
+      // disabled states — hand each back to its owner (syncConditions'
+      // pattern): ground off → height / −z; a build in flight → the Build
+      // Mesh button; no matching mesh → the three display toggles (B4).
+      syncPerObject?.();
+      renderMeshProgress();
+      setMeshDisplayGating(lastMeshGating.meshOk, lastMeshGating.surfaceOk);
+    }
+  }
   let solveSelId: string | null = null; // the SOLVING dropdown's object
   // the "Skip solved" toggle — a SESSION setting (the Grid-toggle precedent:
   // resets on reload, not persisted, not in the .wcc). When on, a run silently
@@ -661,6 +710,12 @@ export function makeWorkbench(
   // stored-only row to its record's series — SOLVING-REQUIREMENTS §3.9a)
   let plotRecord: SolvedJob | null = null; // the stored record a plot shows
   const terminalWaiters = new Map<string, () => void>(); // jobId → resolve
+  // The EXACT config each job was POSTed with (runOne's `jobCfg`) — the
+  // solve's `done` mesh must be stored under `builtFor = meshConfigOf(jobCfg)`
+  // (the config the mesh was actually built for), not the object's CURRENT
+  // config (S4c: a finished solve's mesh shows in SETUP + the next solve
+  // reuses it). Keyed by jobId, cleared on terminal.
+  const jobConfigs = new Map<string, BakeConfig>();
   // live-update handles, set by renderSolve for the active row
   let plotCanvas: HTMLCanvasElement | null = null; // the big plot's canvas
   let pngBtn: HTMLButtonElement | null = null; // the "⤓ Save convergence plot" export (re-enabled
@@ -733,7 +788,13 @@ export function makeWorkbench(
   // record persists), and gating Surface on the mesh-match alone would leave an
   // enabled toggle that silently no-ops. Wake + Background are client-side
   // lattices (no fetch), so only the mesh-match is required.
+  // The last gating applied — remembered so applySolveLock's unlock blanket
+  // re-enable can restore it (its state is async: meshStore.get + the surface
+  // fetch settle after the section build). Starts false — a section that has
+  // never rendered its status keeps its built-in disabled:true.
+  let lastMeshGating = { meshOk: false, surfaceOk: false };
   function setMeshDisplayGating(meshOk: boolean, surfaceOk: boolean): void {
+    lastMeshGating = { meshOk, surfaceOk };
     for (const e of meshDisplayEntries) {
       e.tgl.disabled = e.layer === "surface" ? !(meshOk && surfaceOk) : !meshOk;
     }
@@ -846,26 +907,34 @@ export function makeWorkbench(
     syncHost.appendChild(row);
     syncChecks.set(item.key, tgl);
   }
+  const SYNC_BTN_TITLE =
+    "copy the selected settings from the selected object to every other object in this workbench";
   const syncBtnRow = document.createElement("div");
   syncBtnRow.className = "wb-syncbtn";
   const syncBtn = actionBtn("Sync");
-  syncBtn.title =
-    "copy the selected settings from the selected object to every other object in this workbench";
+  syncBtn.title = SYNC_BTN_TITLE;
   syncBtnRow.appendChild(syncBtn);
   syncHost.appendChild(syncBtnRow);
   syncGroup.body.appendChild(syncHost);
   panel.appendChild(syncGroup.det);
 
   /** Enable the Sync controls only when there's a selected object AND at least
-   *  one other object to copy to; re-applied by syncConditions after its
-   *  blanket re-enable (one owner per control's disabled state — UI-GUIDE §4). */
+   *  one other object to copy to AND no TARGET object is under the S4 solve
+   *  lock (sync rewrites every object other than the source — while any of
+   *  those is solving/queued a sync would edit a locked object); re-applied
+   *  by syncConditions after its blanket re-enable + by setQueue on every
+   *  queue change (one owner per control's disabled state — UI-GUIDE §4). */
   function updateSyncEnabled(): void {
     const a = active;
     const sel = a ? previewSelectedId() : null;
     const others = a ? a.project.objectIds.filter((id) => id !== sel) : [];
-    const disabled = !sel || others.length === 0;
+    const lockedTarget = [...lockedObjectIds(queue)].some((id) => id !== sel);
+    const disabled = !sel || others.length === 0 || lockedTarget;
     for (const tgl of syncChecks.values()) tgl.disabled = disabled;
     syncBtn.disabled = disabled;
+    syncBtn.title = lockedTarget
+      ? "an object is solving or queued — sync is disabled until its run finishes"
+      : SYNC_BTN_TITLE;
   }
 
   syncBtn.addEventListener("click", () => {
@@ -1150,6 +1219,7 @@ export function makeWorkbench(
     });
     updateSyncEnabled();
     syncPerObject?.(); // the per-object section's own disabled state (ground off → height, −z)
+    applySolveLock(); // re-apply the S4 run lock the blanket re-enable just cleared
 
     syncObjectSelect();
     ensurePerObjectSection();
@@ -1704,7 +1774,9 @@ export function makeWorkbench(
       ["fine", "Fine"],
     ];
     // Background — the base cell (m), the one absolute size. No refine (it IS
-    // the coarsest cell everything else refines relative to).
+    // the coarsest cell everything else refines relative to). 8A adds a
+    // Coarse/Medium/Fine quick-set (maxDim/10, /20, /40 — the coarsest lever on
+    // the cell count) synced to the log slider via backgroundPresetOf.
     const bgHeader = document.createElement("div");
     bgHeader.className = "wb-meshzone";
     bgHeader.textContent = "Background";
@@ -1714,7 +1786,35 @@ export function makeWorkbench(
       cfg.meshZones.baseCell = v;
       syncMeshEstimate(); // re-derives the per-zone cells + total off the new base
     }, false);
+
+    // The Coarse/Medium/Fine preset seg (8A) — sets the ABSOLUTE base cell to
+    // maxDim/divisor (placed max dim × scale). `syncBgPreset` highlights the
+    // preset whose size == the dialed baseCell (none = custom); dragging the
+    // log slider off a preset clears it, and picking one snaps the slider.
+    const { row: bgPresetRow, slot: bgPresetSlot } = makeLabelledRow("preset");
+    const { seg: bgPresetSeg, btns: bgPresetBtns } = makeSegGroup<MeshRefinement>(refineOpts, (v) => {
+      const baseCell = backgroundPresetSizes(maxDim * cfg.scale)[v];
+      cfg.meshZones.baseCell = baseCell;
+      bgSizeRow.slider.value = String(bgSizeRow.toRaw(baseCell));
+      bgSizeRow.box.set(baseCell);
+      syncBgPreset();
+      syncMeshEstimate();
+      commit();
+    });
+    bgPresetSeg.classList.add("refine-seg");
+    bgPresetSlot.appendChild(bgPresetSeg);
+    // Appended BEFORE the slider row (which is declared above): the preset row
+    // sits ABOVE the cell-size slider, matching the Wake/Surface zones whose
+    // preset seg is above the % slider. The appends — not the declarations —
+    // set the DOM order.
+    meshGroup.body.appendChild(bgPresetRow);
     meshGroup.body.appendChild(bgSizeRow.row);
+    function syncBgPreset(): void {
+      const p = backgroundPresetOf(cfg.meshZones.baseCell, maxDim * cfg.scale);
+      bgPresetBtns.forEach((b, k) => b.classList.toggle("active", k === p));
+    }
+    bgSizeRow.slider.addEventListener("input", syncBgPreset);
+    syncBgPreset();
 
     // The per-zone refine slider (S7b) — a FREE % of the Background cell. The
     // user dials ANY value: the slider's RAW position IS the % (6.25–100, step
@@ -1894,6 +1994,12 @@ export function makeWorkbench(
     meshBuildBtn = buildBtn;
     meshProgressBar = meshProgress;
     renderMeshProgress();
+    // The display toggles are re-appended (created once at mount) with their
+    // previous object's state — reset the remembered gating to the built-in
+    // gated state so a queue-driven applySolveLock in the gap before this
+    // object's async renderMeshStatus settles re-applies GATED, not the
+    // previous object's enablement.
+    lastMeshGating = { meshOk: false, surfaceOk: false };
     void renderMeshStatus(id, cfg);
 
     /** Run a mesh-only build: gate it on the cell cap, POST {ply, config,
@@ -2173,6 +2279,10 @@ export function makeWorkbench(
     syncFlip();
     syncGround();
     syncPerObject = syncGround; // syncConditions re-applies this after its blanket re-enable
+    // A section built while its object already has a live/queued job must
+    // start locked (the queue changed before the section existed, so no
+    // setQueue fired for it).
+    applySolveLock();
   }
 
   // ---- add objects (multi-file drop; the flat batch, group-ply-name naming) ----
@@ -2479,11 +2589,13 @@ export function makeWorkbench(
     return queue.pending.length > 0 || (queue.activeSpec !== null && !isActiveTerminal(queue));
   }
 
-  /** The meshing stage — the solver hasn't started iterating, so there's no
+  /** The mesh-side stage — the solver hasn't started iterating, so there's no
    *  iteration total yet: the progress fills slide instead of sitting at 0%
-   *  (row + header chip). One test, used by all three progress surfaces. */
+   *  (row + header chip). "reusing" (a cached-mesh copy, Phase 7 S4) is
+   *  mesh-side too — also no iteration total. One test, used by all three
+   *  progress surfaces. */
   function isMeshing(st: SolveUiState): boolean {
-    return st.phase === "running" && st.stage === "meshing";
+    return st.phase === "running" && (st.stage === "meshing" || st.stage === "reusing");
   }
 
   /** The jobId bound to a combo (a live run's row), or null. */
@@ -2563,7 +2675,11 @@ export function makeWorkbench(
       case "done":
         return { text: "done ✓", cls: "done" };
       case "failed":
-        return { text: "failed", cls: "failed" };
+        // a user-terminated job reads "terminated", not "failed" (the status
+        // line carries the classifier's "terminated by user" + its hint)
+        return st.error === TERMINATED_ERROR
+          ? { text: "terminated", cls: "terminated" }
+          : { text: "failed", cls: "failed" };
       default:
         return { text: active ? "starting" : "queued", cls: "idle" };
     }
@@ -2625,7 +2741,10 @@ export function makeWorkbench(
 
     const st = document.createElement("div");
     const failed = m.live ? m.live.phase === "failed" : m.record?.status === "failed";
-    st.className = "wb-jobstatus" + (failed ? " fail" : "");
+    // a user-terminated row keeps the failed ACTIONABLE block (hint + Re-run)
+    // but not the alarm red — an intentional stop, like its amber badge
+    const terminated = m.live?.error === TERMINATED_ERROR;
+    st.className = "wb-jobstatus" + (failed && !terminated ? " fail" : "");
     st.textContent = rowStatusText(m);
     row.appendChild(st);
 
@@ -2707,6 +2826,32 @@ export function makeWorkbench(
         bar.appendChild(fill);
         row.appendChild(bar);
         liveFill = fill;
+      }
+      // The user's Terminate (S4c) — per job, on the row that owns the
+      // server's one active slot (queue.activeJobId; an unbound active slot
+      // hasn't POSTed yet, so it has nothing to kill). The server kills the
+      // whole process tree and fails the job with the golden string — the row
+      // then updates through the NORMAL `failed` event path (the "terminated"
+      // badge, the hint, and no .wcc record: persistSolvedJob skips it).
+      if (queue.activeJobId) {
+        const term = actionBtn("Terminate");
+        term.classList.add("wb-jobterm");
+        term.title = "stop this job — all progress is discarded, no data is saved";
+        term.addEventListener("click", (e) => {
+          e.stopPropagation(); // not a plot selection
+          if (
+            !window.confirm(
+              "Terminate this solve?\n\nAll progress is discarded and NO data is saved — no result, no cached mesh. Re-run starts the job over from scratch."
+            )
+          )
+            return;
+          term.disabled = true; // the failed event re-renders the row
+          void fetch(`/api/jobs/${queue.activeJobId}/terminate`, { method: "POST" }).catch(
+            () => {} // a dead server just never sends the failed event; the
+            // stream's give-up path fails the row honestly
+          );
+        });
+        row.appendChild(term);
       }
     }
     // the done row's View (open that job's actual solved field) — the key
@@ -3075,8 +3220,7 @@ export function makeWorkbench(
     // this session (those already persist in project.results and still show as
     // stored rows). runInProgress() above guarantees no run is in flight, so
     // nothing live is lost — every prior job is terminal + persisted.
-    queue = initialQueue();
-    queue = enqueue(queue, runSpecs);
+    setQueue(enqueue(initialQueue(), runSpecs));
     renderSolve();
     syncRunChip(); // the header chip appears the moment the run starts
     await drainQueue();
@@ -3096,7 +3240,7 @@ export function makeWorkbench(
     for (;;) {
       if (queue.activeSpec !== null && !isActiveTerminal(queue)) return; // in flight
       if (queue.pending.length === 0) return; // drained (the terminal job keeps its slot)
-      queue = advance(queue);
+      setQueue(advance(queue));
       await runOne(queue.activeSpec!);
     }
   }
@@ -3235,7 +3379,8 @@ export function makeWorkbench(
         return;
       }
       const { jobId } = (await res.json()) as { jobId: string };
-      queue = bindJob(queue, jobId);
+      jobConfigs.set(jobId, jobCfg); // the mesh record's builtFor keys off this
+      setQueue(bindJob(queue, jobId));
       renderSolve();
       openSolveStream(jobId); // the server starts the solve on first connection
       await waitTerminal(jobId);
@@ -3250,11 +3395,12 @@ export function makeWorkbench(
    *  it — a local jobId). Binds the spec so the row keeps its label. */
   function failLocal(spec: JobSpec, error: string): void {
     const id = `local-${Math.random().toString(36).slice(2, 10)}`;
-    queue = bindJob(queue, id);
-    queue = applyEvent(queue, id, {
-      name: "failed",
-      payload: { jobId: id, stage: "client", error },
-    });
+    setQueue(
+      applyEvent(bindJob(queue, id), id, {
+        name: "failed",
+        payload: { jobId: id, stage: "client", error },
+      })
+    );
     onJobTerminal(id);
   }
 
@@ -3270,7 +3416,9 @@ export function makeWorkbench(
       terminalWaiters.delete(jobId);
       w();
     }
+    void persistSolvedMesh(jobId); // S4c: a finished solve's mesh → meshStore
     persistSolvedJob(jobId);
+    jobConfigs.delete(jobId); // the mesh record's builtFor is stored — drop the copy
     renderSolve();
     syncHeader(); // + the run chip
   }
@@ -3291,6 +3439,10 @@ export function makeWorkbench(
     const st = queue.results.get(jobId);
     if (!spec || !st) return; // unbound local ids without a spec — nothing to store
     if (st.phase !== "done" && st.phase !== "failed") return; // not terminal
+    // A user-terminated solve saves NOTHING (S4c): no .wcc record — the row
+    // shows "terminated" for the rest of the session and is gone after a
+    // reload (it never persisted; the server staged no field either).
+    if (st.phase === "failed" && st.error === TERMINATED_ERROR) return;
     const rec: SolvedJob = {
       objectId: spec.objectId,
       speed: spec.speed,
@@ -3314,6 +3466,52 @@ export function makeWorkbench(
     };
     active.project = addResults(active.project, [rec]);
     void persist();
+  }
+
+  /** S4c: a finished SOLVE built a real mesh — its `done` event carries the
+   *  stats + staged surface PLY, the same payload the Build Mesh flow saves.
+   *  Upsert it into meshStore so a mesh born from a solve (not a Build Mesh
+   *  click) shows in SETUP's Mesh section — the status line, the
+   *  Surface/Wake/Background toggles, the wireframe in the 3D preview — and
+   *  the NEXT solve of the same config REUSES it (skipping meshing — the
+   *  "reusing" stage). `builtFor` is the job's OWN config (jobConfigs), not
+   *  the object's current one, so SETUP's meshConfigEqual test is exact: a
+   *  wind/sweep/fluid edit stays invisible ("built"), a mesh-knob edit reads
+   *  "not built". No replace-confirm on this path — the solve just finished
+   *  WITH this mesh, so it is authoritative for its config. */
+  async function persistSolvedMesh(jobId: string): Promise<void> {
+    const spec = queue.specs.get(jobId);
+    const st = queue.results.get(jobId);
+    const jobCfg = jobConfigs.get(jobId);
+    if (!spec || !st || !jobCfg) return;
+    if (st.phase !== "done" || !st.mesh || !st.surface) return;
+    const record: MeshRecord = {
+      objectId: spec.objectId,
+      meshKey: st.mesh.key,
+      builtFor: meshConfigOf(jobCfg),
+      mesh: st.mesh,
+      surface: st.surface,
+      builtAt: Date.now(),
+    };
+    try {
+      await meshStore.save(record);
+    } catch {
+      return; // IDB unavailable — the mesh still shows in the Viewer; SETUP
+      // honestly reads "not built" until the next build or solve
+    }
+    warnedMeshKey.delete(spec.objectId); // fresh mesh matches — re-arm the S7c warning
+    // If this object's SETUP section is live on screen, show the surface +
+    // refresh the status line now. The common case (the user watching from
+    // the SOLVING tab) needs nothing — the next SETUP visit re-reads meshStore
+    // in the section build + refreshPreview.
+    if (
+      meshStatusEl &&
+      view === "conditions" &&
+      previewSelectedId() === spec.objectId
+    ) {
+      await showBuiltSurface(record.surface);
+      await renderMeshStatus(spec.objectId, jobCfg);
+    }
   }
 
   /** Open a job's SSE stream (the ONE seam to a solver — the contract in
@@ -3387,7 +3585,7 @@ export function makeWorkbench(
   function openSolveStream(jobId: string): void {
     openJobStream(jobId, {
       onEvent: (name, payload) => {
-        queue = applyEvent(queue, jobId, { name, payload } as SolveEvent);
+        setQueue(applyEvent(queue, jobId, { name, payload } as SolveEvent));
         const st = queue.results.get(jobId);
         if (st && isTerminalPhase(st.phase)) return true;
         updateSolveLive();
@@ -3396,15 +3594,17 @@ export function makeWorkbench(
       onTerminal: () => onJobTerminal(jobId),
       onGiveUp: (error) => {
         if (queue.activeJobId === jobId && !isActiveTerminal(queue)) {
-          queue = applyEvent(queue, jobId, {
-            name: "failed",
-            // stage "client" (as in failLocal): the CLIENT decided this job
-            // failed — the stream closed or the retry budget ran out. A
-            // reloaded row re-classifies to the honest `other` fallback off
-            // the error text; "stream" would be a fourth stage value outside
-            // the record's meshing/solving/client list.
-            payload: { jobId, stage: "client", error },
-          });
+          setQueue(
+            applyEvent(queue, jobId, {
+              name: "failed",
+              // stage "client" (as in failLocal): the CLIENT decided this job
+              // failed — the stream closed or the retry budget ran out. A
+              // reloaded row re-classifies to the honest `other` fallback off
+              // the error text; "stream" would be a fourth stage value
+              // outside the record's meshing/reusing/solving/client list.
+              payload: { jobId, stage: "client", error },
+            })
+          );
           onJobTerminal(jobId);
         }
       },

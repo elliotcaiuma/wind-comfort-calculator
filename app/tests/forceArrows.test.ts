@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
+  FORCE_ARROW_LEN_M,
   FORCE_COLORS,
   buildForceArrows,
   forceArrowLengths,
@@ -108,13 +109,42 @@ describe("foamToThree anchors (the az=270 visual fact-check)", () => {
 });
 
 describe("buildForceArrows (headless: constructs without a DOM)", () => {
+  const arrowsOf = (g: THREE.Group) =>
+    g.children.filter((c) => c instanceof THREE.ArrowHelper);
+  // the ArrowHelper keeps no public length field; setLength parks the cone
+  // head at local y = the total arrow length
+  const lengthsOf = (g: THREE.Group) => arrowsOf(g).map((a) => a.cone.position.y);
+  const disposeGroup = (g: THREE.Group) =>
+    g.traverse((o) => (o as { geometry?: { dispose?: () => void } }).geometry?.dispose?.());
+
   it("builds one ArrowHelper per component", () => {
     const g = buildForceArrows(tower);
-    const arrows = g.children.filter((c) => c instanceof THREE.ArrowHelper);
-    expect(arrows.length).toBe(3);
-    g.traverse((o) => {
-      const m = o as { geometry?: { dispose?: () => void } };
-      m.geometry?.dispose?.();
+    expect(arrowsOf(g).length).toBe(3);
+    disposeGroup(g);
+  });
+
+  it("default scale = the tower-tuned lengths (backward-compatible)", () => {
+    const g = buildForceArrows(tower);
+    const { drag, lift, side } = forceArrowLengths(
+      tower.Fd_N,
+      tower.Fl_N,
+      tower.Fside_N,
+      tower.Ftotal_N
+    );
+    expect(lengthsOf(g)).toEqual([drag, lift, side]); // drag/lift/side order
+    disposeGroup(g);
+  });
+
+  it("scales every metre with the object (the displayScale factor)", () => {
+    // a half-size object → half the tower arrows: the length window is
+    // FORCE_ARROW_LEN_M × 0.5 = [2, 12]
+    const k = 0.5;
+    const expected = forceArrowLengths(tower.Fd_N, tower.Fl_N, tower.Fside_N, tower.Ftotal_N, {
+      maxLen: FORCE_ARROW_LEN_M.max * k,
+      minLen: FORCE_ARROW_LEN_M.min * k,
     });
+    const g = buildForceArrows(tower, { scale: k });
+    expect(lengthsOf(g)).toEqual([expected.drag, expected.lift, expected.side]);
+    disposeGroup(g);
   });
 });

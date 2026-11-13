@@ -63,6 +63,7 @@ import {
   axisSeedPlane,
   bboxCenter,
   bboxMaxDim,
+  displayScale,
   entryFaceSeeds,
   foamToThree,
   flowDirection,
@@ -264,6 +265,7 @@ async function main(): Promise<void> {
     const pos = handles.camera.position.toArray() as Vec3;
     gizmoReadout.textContent = formatReadout(coordMode, pos);
     stepParticlesFrame(); // C4: advance the particle field + rewrite its buffers
+    probe?.frame(); // keep the probe tooltip paired with its (moving) dot
   };
 
   // per-case scene objects
@@ -432,7 +434,13 @@ async function main(): Promise<void> {
   function rebuildStreamlines(): void {
     const v = flowView();
     if (!v) return;
-    const spacing = seedSpacing(v.f.density);
+    // object-relative display scale (1 = the 42 m tower the sizes were tuned
+    // for): the seed spacing AND the integration step both multiply by it, so
+    // a small object gets closely-spaced, finely-stepped lines (seeds-per-
+    // object-width + smoothness-per-object stay constant) and a big one the
+    // tower-tuned spacing.
+    const k = displayScale(v.bbox);
+    const spacing = seedSpacing(v.f.density, k);
     const dInf = flowDirection(v.entry.az, v.entry.el);
     let baseSeeds: Vec3[];
     let planeNormal: Vec3 | undefined;
@@ -474,6 +482,10 @@ async function main(): Promise<void> {
     // Colour/emphasis stay on the true |U| (see integrateStreamline).
     const lines = seeds.map((s) =>
       integrateStreamline(v.vel, s, {
+        // arc-length step scaled with the object (the 0.5 m tower-tuned value):
+        // a 2 m object integrates at 0.024 m/step so the paths read smooth at
+        // its size; maxSteps 2000 keeps the same relative max path length.
+        step: 0.5 * k,
         solid: v.bbox,
         region: v.region,
         ...(planeNormal ? { planeNormal } : {}),
@@ -515,7 +527,9 @@ async function main(): Promise<void> {
       vsamples,
       v.entry.speed,
       v.f.vectorScale,
-      flowDirection(v.entry.az, v.entry.el)
+      flowDirection(v.entry.az, v.entry.el),
+      SCENE_BG,
+      displayScale(v.bbox)
     );
     handles.scene.add(vectors);
   }
@@ -690,8 +704,11 @@ async function main(): Promise<void> {
       return;
     }
     const plane: Plane = v.plane;
+    // the handle's tip + normal arrow are tower-tuned metres — scale them with
+    // the (possibly different) object of the loaded case.
+    const k = displayScale(v.bbox);
     if (planeHandle) {
-      planeHandle.update(plane, v.centre, v.region);
+      planeHandle.update(plane, v.centre, v.region, k);
       return;
     }
     planeHandle = buildPlaneHandle({
@@ -701,6 +718,7 @@ async function main(): Promise<void> {
       plane,
       center: v.centre,
       region: v.region,
+      scale: k,
       onPlaneChange: (p) => {
         // Read the CURRENT centre (not the handle-creation `v.centre`): a case
         // reload while still on Custom reuses this handle via `update()` and never
@@ -918,6 +936,10 @@ async function main(): Promise<void> {
     windInd = buildWindIndicator(az, el, centre, {
       upstreamM: spec.upstream,
       arrowLengthM: spec.length,
+      // the compass ring/ticks/azimuth dot are tower-tuned metres — scale them
+      // with the object (the arrow itself is already object-scaled via the
+      // windArrowSpec placement).
+      scale: displayScale(bbox),
     });
     handles.scene.add(windInd);
   }
@@ -1225,6 +1247,11 @@ async function main(): Promise<void> {
       dims: entry.grid.dims,
     };
     slBBox = b.bbox;
+    // the object-relative display scale for every metre-sized scene element in
+    // this case (force arrows, probe marker, plane handle — the flow rebuilds
+    // below compute the same value from slBBox): 1 = the 42 m tower the sizes
+    // were tuned for.
+    const caseScale = displayScale(b.bbox);
     // the self-defined plane's offset + equation `d` measure from this centre;
     // hand it over (with the d slider's reach + step) so the equation readouts
     // are correct before the first draw.
@@ -1296,7 +1323,7 @@ async function main(): Promise<void> {
         handles.scene.remove(forces);
         disposeGroup(forces);
       }
-      forces = buildForceArrows(f);
+      forces = buildForceArrows(f, { scale: caseScale });
       handles.scene.add(forces);
       controls.setForcesAvailable(true);
     } else {
@@ -1318,6 +1345,7 @@ async function main(): Promise<void> {
       target: foamToThree(bc),
       readout: probeEl,
       onProbe: (f) => pointInspector?.setFromFoam(f[0]!, f[1]!, f[2]!),
+      scale: caseScale,
     });
 
     // apply the current display state (visibility + legend)

@@ -24,6 +24,23 @@ mpirun has exited due to process rank 2 with PID 0 on node foam
   exited on signal 8 (Floating point exception).
 `;
 
+describe("user-terminated jobs (Phase 7 S4, the golden string)", () => {
+  it("reads 'terminated by user' whatever stage the kill landed in", () => {
+    for (const stage of ["meshing", "reusing", "solving"]) {
+      const f = classifySolveFailure(stage, "terminated by user");
+      expect(f.kind).toBe("other");
+      expect(f.summary).toBe("terminated by user");
+      expect(f.hint).toMatch(/no data was saved/i);
+      expect(f.hint).toMatch(/Re-run/);
+    }
+  });
+
+  it("beats the stage-wide buckets (a kill mid-meshing is not a mesh failure)", () => {
+    const f = classifySolveFailure("meshing", "terminated by user");
+    expect(f.summary).not.toMatch(/mesh/i);
+  });
+});
+
 describe("client-blocked configs (exact unsupportedSolveReason strings)", () => {
   it("k-ε → switch model to k-ω SST", () => {
     const f = classifySolveFailure(null, "k-ε not solved yet (k-ω SST only)");
@@ -89,6 +106,26 @@ describe("mesh failures", () => {
 
   it("a blockMesh failure is mesh even if the stage marker was missed", () => {
     expect(classifySolveFailure(null, "blockMesh: fatal: bad block definition").kind).toBe("mesh");
+  });
+});
+
+describe("a reused cached mesh (Phase 7 S4, stage 'reusing')", () => {
+  it("dies with an unrecognised tail → mesh kind + the rebuild-the-cache hint", () => {
+    // the hit path copies the cached polyMesh in (run_case.sh) — a stale /
+    // emptied cache dir fails the cp, the stage is still 'reusing'
+    const f = classifySolveFailure(
+      "reusing",
+      "cp: cannot stat '/work/data/cases/meshcache/abc123/constant/polyMesh': No such file or directory"
+    );
+    expect(f.kind).toBe("mesh");
+    expect(f.summary).toMatch(/reused mesh/i);
+    expect(f.hint).toMatch(/rebuild/i);
+    expect(f.hint).toMatch(/Build Mesh/i);
+  });
+
+  it("a known signature still wins over the stage (checkMesh while reusing)", () => {
+    const f = classifySolveFailure("reusing", "checkMesh: fatal error — the mesh is empty");
+    expect(f.summary).toMatch(/could not be built/i);
   });
 });
 

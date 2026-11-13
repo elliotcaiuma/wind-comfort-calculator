@@ -205,6 +205,25 @@ export function bboxMaxDim(bbox: BBox): number {
   );
 }
 
+/** The object size the Viewer's metre-sized display elements were tuned for:
+ *  the 42 m demo tower. `displayScale` normalises every element's tuned size
+ *  against this, so the tower renders EXACTLY as before and every other object
+ *  size scales the annotations proportionally (a 2 m sphere gets 1/21-sized
+ *  force arrows / quiver heads / compass ring — nothing hardcoded to one
+ *  object). */
+export const REF_OBJECT_M = 42;
+
+/** The object-relative display scale: the placed building's max dim /
+ *  {@link REF_OBJECT_M} (1.0 at the tower). Every scene element that carries a
+ *  metre-sized part (force arrows, quiver arrow length, the wind compass ring,
+ *  the plane-handle tip, the probe marker, the streamline seed spacing +
+ *  integration step) multiplies its tuned size by this. Degenerate / empty
+ *  bbox (max dim ≤ 0 or non-finite) → 1 (the tuned default). */
+export function displayScale(bbox: BBox): number {
+  const m = bboxMaxDim(bbox);
+  return m > 0 && Number.isFinite(m) ? m / REF_OBJECT_M : 1;
+}
+
 /** The distance from `center` to the `domain` face the wind enters through: the
  *  ray from `center` along −`dir` exits the axis-aligned box at the nearest
  *  face — min over axes with `dir[a] ≠ 0` of (center[a] − face[a]) / |dir[a]|,
