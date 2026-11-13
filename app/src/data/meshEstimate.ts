@@ -18,11 +18,12 @@
 //   wake      = base / 2^pctToLevel(zones.wake)         (zones.wake a free %, 0..100)
 //   surface   = base / 2^pctToLevel(zones.surface)      (zones.surface a free %)
 //
-// Cell COUNT per zone (what the readout shows; ~N = their sum):
-//   background = Π round(domain-axis / base)
-//   wake       = (wake-box x × wake-box y × wake-box z) / wake^3
-//   surface    = the building-face area over the refinement ladder from base
-//                down to surface, + a 2-cell-thick shell at the surface cell
+// Cell COUNT (what the readout shows; ~N = their sum — the DELTAS model, so the
+// refined regions add only their EXTRA cells, never a double-count):
+//   background = Π round(domain-axis / base)                    (the whole domain at base)
+//   wake       = wake-box vol × (1/wake³ − 1/base³)             (EXTRA cells refining base→wake; 0 at base level)
+//   surface    = face-area × (1/surface² − 1/base²)             (EXTRA cells refining the wall band base→surface)
+//                + SNAPPY_WALL_LAYERS × area/surface²           (the boundary-layer stack)
 //
 // The WAKE BOX geometry mirrors make_case.py `wake_box`: the placed building
 // bbox padded by WAKE_MARGIN_FACTOR × the building dim on every axis (so the
@@ -47,10 +48,22 @@ import {
  *  WAKE_MARGIN_FACTOR. */
 export const WAKE_MARGIN_FACTOR = 0.5;
 
-/** The browser-side solver cap (client-side warning). The server enforces
- *  MAX_CELLS = 5,000,000 as the hard backstop — this lower bound warns early.
- *  (SOLVING-REQ §8.) */
+/** The browser-side solver cap (client-side warning). Mirrors the server's
+ *  `run_case.sh` MAX_CELLS = 2,500,000 (the hard backstop — the server aborts a
+ *  solve whose final mesh exceeds it), so the client warns at the SAME number
+ *  the server refuses. (SOLVING-REQ §8.) */
 export const MAX_MESH_CELLS = 2_500_000;
+
+/** Wall boundary-layer cells ADDED PER wall face by snappyHexMesh
+ *  (data/case_template snappyHexMeshDict `addLayersControls`: 5 relative layers
+ *  off the `bldg` patch). Mirrors the template constant so the estimate counts
+ *  the layer cells the solver INTENDS to build — the stack totals ~0.9× one
+ *  surface cell in volume, but it is nLayers cells per face. Honest note: the
+ *  template's `smoothWallFeatureAngle 90` currently suppresses the layers on
+ *  smooth bodies (a real sphere meshed with only ~544 prisms), so the live
+ *  solve under-counts this term until that is fixed — the estimate stays
+ *  conservative (safe for the cap warning), which is the right side to err on. */
+export const SNAPPY_WALL_LAYERS = 5;
 
 /** The three MESHED cells (m) from a free-% config — background = `baseCell`
  *  (the blockMesh base); wake/surface = `baseCell / 2^level` where the zone's
@@ -89,9 +102,11 @@ export interface MeshCellBreakdown {
   surfaceCell: number;
   /** background cells (blockMesh lattice: Π round(dom-axis / base)) */
   background: number;
-  /** wake-box cells (clamped to the domain) */
+  /** wake-box EXTRA cells (refining base → wake level; 0 when the wake snaps to
+   *  the base level) */
   wake: number;
-  /** building-face cells (refinement ladder + 2-cell surface shell) */
+  /** building-face EXTRA cells (the wall band refined base → surface level) +
+   *  the boundary-layer stack (SNAPPY_WALL_LAYERS cells per wall face) */
   shell: number;
   /** total estimate */
   total: number;
@@ -108,33 +123,36 @@ export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
   // the three MESHED cells come from the one `meshCells` seam (the SAME recipe
   // the preview lattices + the per-zone readout use — no inlined base/2^level here).
   const { base, wake: wakeCell, surface: surfaceCell } = meshCells(i.zones);
-  const surfaceLevel = pctToLevel(i.zones.surface); // the shell ladder iterates it (a whole level)
   if (!(maxDim > 0) || !(base > 0)) {
     return { baseCell: base, wakeCell, surfaceCell, background: 0, wake: 0, shell: 0, total: 0 };
   }
 
-  // (1) background — the blockMesh base lattice.
+  // (1) background — the blockMesh base lattice (the WHOLE domain at base).
   let background = 1;
   for (const L of i.domain) background *= Math.max(1, Math.round(L / base));
 
-  // (2) wake-box cells — the near-building region (placed bbox padded by
-  //     WAKE_MARGIN_FACTOR × the object dim per axis, clamped to the domain) at
-  //     the MESHED wake cell.
+  // (2) wake-box refinement — the near-building region (placed bbox padded by
+  //     WAKE_MARGIN_FACTOR × the object dim per axis, clamped to the domain),
+  //     counted as the EXTRA cells from refining base → wake level (a DELTA: the
+  //     box's base cells are already in `background`). 0 when the wake snaps to
+  //     the base level (no refinement) — the old code re-counted the box's full
+  //     cells, a pure double-count.
   const wl = [0, 0, 0];
   for (let ax = 0; ax < 3; ax++) {
     wl[ax]! = Math.min(i.domain[ax]!, i.dims[ax]! * (1 + 2 * WAKE_MARGIN_FACTOR));
   }
-  const wake = (wl[0]! * wl[1]! * wl[2]!) / Math.pow(wakeCell, 3);
+  const wake = (wl[0]! * wl[1]! * wl[2]!) * (1 / wakeCell ** 3 - 1 / base ** 3);
 
-  // (3) building-face cells — the refinement ladder from the background base
-  //     down to the meshed surface cell, + a 2-cell-thick shell at the surface
-  //     cell. (make_case.py derives the surface level from the base, so the
-  //     intermediate shells exist — the loop mirrors that ladder exactly.)
-  let shell = 0;
-  for (let l = 1; l < surfaceLevel; l++) {
-    shell += i.surfaceArea / Math.pow(base / 2 ** l, 2);
-  }
-  shell += (2 * i.surfaceArea) / Math.pow(surfaceCell, 2);
+  // (3) surface refinement — the building-face band refined base → surface
+  //     level (a DELTA: the band's cells at the surface cell minus its cells at
+  //     base, which are already in `background`), + the boundary-layer stack
+  //     (SNAPPY_WALL_LAYERS cells per wall face at the surface cell — the
+  //     template's intended addLayers growth off the wall). The old code summed
+  //     the absolute per-level ladder + a "2-cell shell", which double-counted
+  //     the nested refinement.
+  const shell =
+    i.surfaceArea * (1 / surfaceCell ** 2 - 1 / base ** 2) +
+    (SNAPPY_WALL_LAYERS * i.surfaceArea) / surfaceCell ** 2;
 
   return { baseCell: base, wakeCell, surfaceCell, background, wake, shell, total: Math.round(background + wake + shell) };
 }

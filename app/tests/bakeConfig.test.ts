@@ -13,6 +13,9 @@ import {
   applyFlip,
   bakeTransform,
   FLUID_PRESETS,
+  backgroundPresetOf,
+  backgroundPresetSizes,
+  BG_PRESET_DIVISORS,
   coalesceBakeConfig,
   defaultBakeConfig,
   defaultElementSizeForMaxDim,
@@ -200,6 +203,38 @@ describe("defaultBakeConfig", () => {
     expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
     expect(c.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
     expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
+  });
+});
+
+describe("background presets (8A — Coarse/Medium/Fine quick-sets of the base cell)", () => {
+  it("maps to maxDim/10, /20, /40 (absolute metres — the coarsest lever)", () => {
+    expect(BG_PRESET_DIVISORS).toEqual({ coarse: 10, medium: 20, fine: 40 });
+    expect(backgroundPresetSizes(42)).toEqual({ coarse: 4.2, medium: 2.1, fine: 1.05 });
+  });
+
+  it("medium is exactly the defaultElementSizeForMaxDim seed (maxDim/20)", () => {
+    expect(backgroundPresetSizes(42).medium).toBeCloseTo(defaultElementSizeForMaxDim(42), 12);
+    expect(backgroundPresetSizes(42).medium).toBeCloseTo(2.1, 12);
+  });
+
+  it("backgroundPresetOf highlights the matching preset, null for a custom value", () => {
+    expect(backgroundPresetOf(4.2, 42)).toBe("coarse");
+    expect(backgroundPresetOf(2.1, 42)).toBe("medium");
+    expect(backgroundPresetOf(1.05, 42)).toBe("fine");
+    // a custom (off-preset) dialed cell → null (no highlight).
+    expect(backgroundPresetOf(3.0, 42)).toBeNull();
+  });
+
+  it("backgroundPresetOf is null for a non-positive dim or cell", () => {
+    expect(backgroundPresetOf(2.1, 0)).toBeNull();
+    expect(backgroundPresetOf(0, 42)).toBeNull();
+    expect(backgroundPresetOf(-1, 42)).toBeNull();
+  });
+
+  it("backgroundPresetSizes falls back for a non-positive max dim", () => {
+    // an unknown dim yields the fixed DEFAULT_ELEMENT_SIZE_M (2.0) for every
+    // preset (the same fallback defaultElementSizeForMaxDim uses).
+    expect(backgroundPresetSizes(0).medium).toBeCloseTo(DEFAULT_ELEMENT_SIZE_M, 12);
   });
 });
 

@@ -166,6 +166,53 @@ export const ZONE_REFINE_LEVEL: Record<MeshRefinement, number> = {
  *  floor on how fine a level is usable. */
 export const MAX_REFINE_LEVEL = 4;
 
+/** The Background Coarse/Medium/Fine quick-sets (Phase 8A): each maps to an
+ *  ABSOLUTE background cell = maxDim / divisor. Unlike the Wake/Surface presets
+ *  (which set a FREE % of the background base), the Background IS the base cell,
+ *  so its presets are DIVISORS of the object's placed max dim: coarse =
+ *  maxDim/10 (10% — a ~10-cell span), medium = maxDim/20 (the default seed,
+ *  5%), fine = maxDim/40 (2.5% — a ~40-cell span). These are the three coarsest
+ *  lever on the cell count: the cubic background lattice dominates the estimate,
+ *  so a coarser Background is the single biggest knob for getting under the
+ *  2.5M-cell cap. */
+export const BG_PRESET_DIVISORS: Record<MeshRefinement, number> = {
+  coarse: 10,
+  medium: 20,
+  fine: 40,
+};
+
+/** The three Background preset cell sizes (m) for an object whose placed max dim
+ *  is `maxDimM`: `maxDimM / {@link BG_PRESET_DIVISORS}[p]`. Absolute metres (the
+ *  Background is a base cell SIZE, not a %) — medium is exactly the
+ *  {@link defaultElementSizeForMaxDim} seed (maxDim/20). A non-positive max dim
+ *  falls back to {@link DEFAULT_ELEMENT_SIZE_M} for every preset. */
+export function backgroundPresetSizes(maxDimM: number): Record<MeshRefinement, number> {
+  const d = maxDimM > 0 ? maxDimM : DEFAULT_ELEMENT_SIZE_M * DEFAULT_ELEMENT_SIZE_DIVISOR;
+  return {
+    coarse: d / BG_PRESET_DIVISORS.coarse,
+    medium: d / BG_PRESET_DIVISORS.medium,
+    fine: d / BG_PRESET_DIVISORS.fine,
+  };
+}
+
+/** Which Background preset (if any) the current baseCell matches — the
+ *  preset-sync highlight. `null` = custom (off-preset). The Background is a
+ *  CONTINUOUS metre value (a log slider), so unlike the Wake/Surface % presets
+ *  there is no snap to reconcile: a preset only highlights when the dialed
+ *  baseCell equals the preset size to within a relative 1e-6 tolerance (the log
+ *  slider's raw-position quantization is the only source of drift). */
+export function backgroundPresetOf(
+  baseCell: number,
+  maxDimM: number
+): MeshRefinement | null {
+  if (!(maxDimM > 0) || !(baseCell > 0)) return null;
+  for (const p of ["coarse", "medium", "fine"] as const) {
+    const target = maxDimM / BG_PRESET_DIVISORS[p];
+    if (Math.abs(baseCell - target) <= 1e-6 * target) return p;
+  }
+  return null;
+}
+
 /** The three per-zone mesh controls (Phase 7 S7b): the background is a base
  *  cell SIZE (m); wake + surface are a FREE % of the background cell (0..100) —
  *  the user dials ANY value on the slider, and the estimate + solver + readout

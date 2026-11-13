@@ -25,6 +25,7 @@ import {
   meshCellBreakdown,
   meshCells,
   scaleSanityWarning,
+  SNAPPY_WALL_LAYERS,
   triangleSurfaceArea,
   WAKE_MARGIN_FACTOR,
 } from "../src/data/meshEstimate";
@@ -101,11 +102,33 @@ describe("meshCellBreakdown", () => {
     expect(bk.surfaceCell).toBeCloseTo(1.05, 6); // 2.1 / 2^1 (surface medium)
     // background = Π round(dom/base) = 140 × 70 × 42 (the blockMesh lattice).
     expect(bk.background).toBe(411_600);
-    // wake box = min(domain, dims×(1+2f)) = [84, 42, 44]; vol / wakeCell³.
-    expect(bk.wake).toBeCloseTo((84 * 42 * 44) / 1.05 ** 3, 0);
-    // shell = 2·area/surfaceCell² (surface level 1 → no lower ladder).
-    expect(bk.shell).toBeCloseTo((2 * 2800) / 1.05 ** 2, 0);
+    // wake = the box's EXTRA cells refining base→wake (a DELTA, not the full
+    // count): vol × (1/wakeCell³ − 1/base³).
+    expect(bk.wake).toBeCloseTo((84 * 42 * 44) * (1 / 1.05 ** 3 - 1 / 2.1 ** 3), 0);
+    // shell = the wall band's delta + the boundary-layer stack (5 cells per
+    // wall face at the surface cell).
+    expect(bk.shell).toBeCloseTo(
+      2800 * (1 / 1.05 ** 2 - 1 / 2.1 ** 2) + (SNAPPY_WALL_LAYERS * 2800) / 1.05 ** 2,
+      0
+    );
     expect(bk.total).toBe(Math.round(bk.background + bk.wake + bk.shell));
+  });
+
+  it("counts the boundary-layer stack (5 cells per wall face at the surface cell)", () => {
+    // shell = the wall band's delta + the layer stack. Pin the stack directly:
+    // shell − band == SNAPPY_WALL_LAYERS cells per wall face.
+    const bk = meshCellBreakdown({ ...GOOD, zones: DEFAULT_ZONES });
+    const face = 2800 / 1.05 ** 2; // one wall face at the surface cell
+    const band = 2800 * (1 / 1.05 ** 2 - 1 / 2.1 ** 2);
+    expect(bk.shell - band).toBeCloseTo(SNAPPY_WALL_LAYERS * face, 0);
+  });
+
+  it("adds ZERO wake cells when the wake is at the base level (no double-count)", () => {
+    // wake 100% = base level (no refinement) → the wake term must be 0, not the
+    // box's full cells re-counted (the pre-delta bug inflated the estimate).
+    const bk = meshCellBreakdown({ ...GOOD, zones: { ...DEFAULT_ZONES, wake: 100 } });
+    expect(bk.wakeCell).toBeCloseTo(2.1, 6); // base level
+    expect(bk.wake).toBeCloseTo(0, 9);
   });
 
   it("maps each buildable surface % to its exact level (no drift on the preset steps)", () => {
@@ -138,7 +161,7 @@ describe("meshCellBreakdown", () => {
 describe("estimateMeshCells", () => {
   it("lands in the same order as the real medium solve (608,048 actual)", () => {
     // The real solve used surface L3 (the pre-S6 medium); the Levels model's
-    // surface "fine" = L2 is slightly coarser, so the estimate is ~6% under the
+    // surface "fine" = L2 is slightly coarser, so the estimate is ~3% under the
     // real cell count — same order, never off by a factor.
     const est = estimateMeshCells({ ...GOOD, zones: MEDIUM_ZONES });
     expect(est).toBeGreaterThan(500_000);
@@ -189,8 +212,9 @@ describe("estimateMeshCells", () => {
     const clamped = meshCellBreakdown({ dims: [42, 21, 22], domain: [44, 23, 24], surfaceArea: 2800, zones: DEFAULT_ZONES });
     const unclamped = meshCellBreakdown({ dims: [42, 21, 22], domain: [72, 51, 52], surfaceArea: 2800, zones: DEFAULT_ZONES });
     expect(clamped.wake).toBeLessThan(unclamped.wake);
-    // the clamped wake box is exactly the domain volume, at the wake cell.
-    expect(clamped.wake).toBeCloseTo((44 * 23 * 24) / 1.05 ** 3, 0);
+    // the clamped wake box is exactly the domain volume, at the wake cell
+    // (a DELTA: vol × (1/wakeCell³ − 1/base³)).
+    expect(clamped.wake).toBeCloseTo((44 * 23 * 24) * (1 / 1.05 ** 3 - 1 / 2.1 ** 3), 0);
   });
 
   it("is zero for a degenerate (zero-size) object", () => {
