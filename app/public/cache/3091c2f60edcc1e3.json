@@ -3,7 +3,9 @@
   "requested_outputs": [
     "nvdb_pressure",
     "nvdb_velocity",
-    "nvdb_velocity_magnitude"
+    "nvdb_velocity_magnitude",
+    "nvdb_k",
+    "nvdb_omega"
   ],
   "app_state": {
     "omni:rtwt:app_state:mirrors": "On",
@@ -15,7 +17,7 @@
     "omni:rtwt:app_state:terrainType": "Open",
     "omni:rtwt:app_state:buildingConfig": "uploaded_cd1d5d5b-fab6-4783-8a90-724b96231cd2"
   },
-  "created": "2026-11-07T23:22:57+00:00",
+  "created": "2026-11-14T17:55:58+00:00",
   "grid": {
     "origin": [
       -62.643229,
