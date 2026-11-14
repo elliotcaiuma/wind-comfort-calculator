@@ -580,7 +580,10 @@ export function buildControls(
     contour: flowContour,
     particles: flowParticles,
     particleSize: Number(pSizeSlider.value),
-    particleSpeed: Number(pSpeedSlider.value),
+    // the box's AUTHORITATIVE value: identical to the slider's for a drag,
+    // but a typed entry past the track (a freeEntry box — 100× on a 0–10
+    // track) stays exact instead of being re-read as the parked thumb (10).
+    particleSpeed: pSpeedBox.current() ?? Number(pSpeedSlider.value),
     particleDensity: Number(pDensitySlider.value),
     normal: customNormal,
     offset: customOffset,
@@ -707,12 +710,24 @@ export function buildControls(
   liveSliderRow("Size", pSizeSlider, { decimals: 1, unit: " px" }, pBlock);
   const pSpeedSlider = mkRange(
     "0",
-    "3",
+    "10",
     "0.1",
     String(dfl.particleSpeed),
     "particle speed (× real time; 0 = frozen, 1 = physical wind speed)"
   );
-  liveSliderRow("Speed", pSpeedSlider, { decimals: 1, unit: "×" }, pBlock);
+  // freeEntry (inclusive ≥ 0, the Viewer's "any value" box): a typed entry is
+  // valid for ANY value ≥ 0 — a typed 100× stores 100 (the thumb parks at the
+  // 10 end), a typed 0 is VALID (frozen is a documented state, unlike the
+  // Setup Speed where 0 m/s would divide the Cp normalisation), and a
+  // negative / blank entry reverts to the current value. valueStep 0: a typed
+  // 2.35 stays 2.35 — no snap to the track's 0.1 grid; `format` shows the
+  // exact value (a fixed 1-decimal box would display 2.35 as "2.4").
+  const pSpeedBox = liveSliderRow(
+    "Speed",
+    pSpeedSlider,
+    { unit: "×", valueStep: 0, format: (v) => String(v), freeEntry: { min: 0 } },
+    pBlock
+  );
   const pDensitySlider = mkRange(
     "0",
     "1",

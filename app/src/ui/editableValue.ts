@@ -11,20 +11,55 @@
 // even though the box itself is `step="any"`. The DOM wiring is thin
 // (fact-checked on :5174 — node has no DOM).
 
+/**
+ * A free-typed number box's validity rule. A box with a `freeEntry` validates
+ * an entry against its FLOOR only — no ceiling, no snap: the track's min/max
+ * are where the thumb parks, not value limits, and a conforming typed value is
+ * kept verbatim (the "any value" contract — typed 300 m/s on a 0.1–100 track
+ * stores 300, not 100).
+ */
+export interface FreeEntry {
+  /** The validity floor. */
+  min: number;
+  /**
+   * STRICT floor: an entry is valid iff `x > min` (a Setup Speed — 0 m/s
+   * divides the Cp normalisation, so a typed 0 must revert). Default
+   * INCLUSIVE: valid iff `x >= min` (a Viewer particle speed — 0× = frozen is
+   * a documented state, not an error). A non-conforming entry is rejected
+   * (null → the box reverts to its current value), never clamped.
+   */
+  exclusive?: boolean;
+}
+
 /** Parse a typed value into the slider's value: trim, parse to a finite number,
  *  clamp to [min, max], snap to the step grid (relative to min, mirroring
  *  `<input type=range>`), and round off float noise. Returns null for a blank /
- *  non-numeric input (the caller keeps the current value). */
+ *  non-numeric input (the caller keeps the current value).
+ *
+ *  `freeEntry` = the "any value" mode: a TYPED entry is validated by the
+ *  floor rule only (see {@link FreeEntry}) and kept verbatim when it passes —
+ *  above the slider's max the thumb parks at the far end, below the min at
+ *  the near end, and the box keeps showing the exact typed number. A
+ *  non-conforming / blank entry is INVALID (null → the caller reverts to the
+ *  current value) rather than clamped. */
 export function commitReadout(
   raw: string,
   min: number,
   max: number,
-  step: number
+  step: number,
+  opts: { freeEntry?: FreeEntry } = {}
 ): number | null {
   const t = raw.trim();
   if (t === "") return null;
   const x = Number(t);
   if (!Number.isFinite(x)) return null;
+  const f = opts.freeEntry;
+  if (f) {
+    // The typed value IS the value — the track never limits it. The sole test
+    // is the floor (strict or inclusive); a miss is null (revert), never a clamp.
+    if (f.exclusive ? x <= f.min : x < f.min) return null;
+    return Number(x.toFixed(6));
+  }
   const lo = Math.min(min, max);
   const hi = Math.max(min, max);
   const v = Math.min(hi, Math.max(lo, x));
@@ -110,6 +145,14 @@ export interface NumberBoxOpts {
   /** the step grid a typed entry snaps to; `0` = clamp only, no snap (a log
    *  value spans orders of magnitude, so a linear step grid is meaningless). */
   valueStep?: number;
+  /** "any value" free-typing: the entry is validated by the floor rule only
+   *  (see {@link FreeEntry}) and kept verbatim — it may sit above `valueMax`
+   *  or below `valueMin` (the track keeps its limits; the thumb just parks at
+   *  the nearest end); a non-conforming entry reverts to the current value
+   *  (see `commitReadout`). The Workbench Speed box: any m/s > 0, track
+   *  0.1–100 (`{ min: 0, exclusive: true }`); the Viewer particle Speed box:
+   *  any × ≥ 0, track 0–10 (`{ min: 0 }` — 0 = frozen is valid). */
+  freeEntry?: FreeEntry;
 }
 
 /** The handle `makeNumberBox` returns: the raw input plus the two writers that
@@ -121,6 +164,11 @@ export interface NumberBox {
   set: (v: number) => void;
   /** clear the box and hide its unit (the "no domain yet" state) */
   blank: () => void;
+  /** the box's AUTHORITATIVE current value: what was last displayed — a typed
+   *  entry that exceeds the slider's range (a `freeEntry` box) stays exact here
+   *  even though the thumb is parked at the track's end. null only before the
+   *  box's initial `set`. */
+  current: () => number | null;
 }
 
 /** Build an always-on number box for `slider`, appended to `slot` (before any
@@ -163,19 +211,35 @@ export function makeNumberBox(
       })()
     : null;
 
+  // The box's authoritative value: what was last displayed. A typed entry that
+  // exceeds the slider's range (a `freeEntry` box) lands here exact, even though
+  // the thumb parks at the track's end — listeners read it back via `current`
+  // instead of re-deriving a clamped value from the thumb position.
+  let current: number | null = null;
+
   // the two writers: format through this box's own decimals + reveal/hide the unit.
   // The slider's `input` (a drag) and every programmatic refresh go through `set`.
   const set = (v: number): void => {
+    current = v;
     if (suffix) suffix.style.display = "";
     input.value = display(String(v));
   };
   const blank = (): void => {
+    current = null;
     input.value = "";
     if (suffix) suffix.style.display = "none";
   };
 
+  // True while the change handler re-dispatches the slider's `input` for a
+  // committed entry — suppresses the box's own mirror (which would read the
+  // CLAMPED thumb and clobber a typed value that sits past the track's end).
+  let committing = false;
+
   // the box tracks the slider as it's dragged (kept in lockstep, never stale)
-  slider.addEventListener("input", () => set(rawToValue(Number(slider.value))));
+  slider.addEventListener("input", () => {
+    if (committing) return;
+    set(rawToValue(Number(slider.value)));
+  });
 
   // Enter commits (a number input alone only commits on blur); blur then fires `change`.
   input.addEventListener("keydown", (e) => {
@@ -188,23 +252,31 @@ export function makeNumberBox(
   input.addEventListener("change", () => {
     // clamp to the value range + snap to the step grid at commit time — the
     // slider's CURRENT domain for linear sliders (so a later rescale still
-    // clamps), the explicit value range for a log slider.
+    // clamps), the explicit value range for a log slider. `freeEntry`: an
+    // entry past valueMax is kept verbatim; below the floor it's invalid
+    // (revert) — see `commitReadout`.
     const val = commitReadout(
       input.value,
       opts.valueMin ?? Number(slider.min),
       opts.valueMax ?? Number(slider.max),
-      opts.valueStep ?? Number(slider.step)
+      opts.valueStep ?? Number(slider.step),
+      opts.freeEntry ? { freeEntry: opts.freeEntry } : undefined
     );
     if (val != null) {
-      slider.value = String(valueToRaw(val));
-      slider.dispatchEvent(new Event("input")); // mirror refreshes the box
+      set(val); // the box shows the EXACT typed value (may exceed the track)
+      committing = true;
+      slider.value = String(valueToRaw(val)); // the thumb clamps to its track
+      slider.dispatchEvent(new Event("input")); // listeners commit `current` + re-render
+      committing = false;
     } else {
-      set(rawToValue(Number(slider.value))); // blank / invalid → back to the slider's value
+      // blank / invalid → back to the box's last real value (NOT the clamped
+      // thumb — for a freeEntry box at 100 m/s the thumb says 30, the value is 100)
+      set(current ?? rawToValue(Number(slider.value)));
     }
   });
 
   slot.appendChild(input);
   if (suffix) slot.appendChild(suffix);
   set(rawToValue(Number(slider.value)));
-  return { input, set, blank };
+  return { input, set, blank, current: () => current };
 }

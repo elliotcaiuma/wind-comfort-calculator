@@ -52,6 +52,7 @@ import { makeLabelledRow, makeSegGroup, makeTglRow } from "./row";
 import {
   logScaleMap,
   makeNumberBox,
+  type FreeEntry,
   type NumberBoxOpts,
 } from "./editableValue";
 import {
@@ -180,8 +181,8 @@ import { renderConvergence } from "./solveProgress";
 import { parseBuildingPly, type BuildingMesh } from "../viewer/building";
 import {
   meshBuildConfig,
-  meshConfigEqual,
   meshConfigOf,
+  meshMatchesConfig,
   objectAndDomainEqual,
   type MeshConfigSubset,
 } from "../data/meshConfig";
@@ -849,7 +850,7 @@ export function makeWorkbench(
   interface SliderRow {
     row: HTMLElement;
     slider: HTMLInputElement;
-    box: { input: HTMLInputElement; set: (v: number) => void };
+    box: { input: HTMLInputElement; set: (v: number) => void; current: () => number | null };
     // slider raw position ↔ the config value. Identity for a linear slider;
     // the log Scale slider maps a 0..steps position across its value decades
     // so a raw thumb position isn't mistaken for the value (and vice versa).
@@ -869,7 +870,8 @@ export function makeWorkbench(
     unit: string,
     decimals: number,
     end: [number, number, number],
-    steps: [number, number, number]
+    steps: [number, number, number],
+    endOpts: { log?: boolean; steps?: number; freeEntry?: FreeEntry } = {}
   ): SweepGroup => {
     const label = key === "theta" ? "θ" : key === "phi" ? "φ" : "speed";
     // SELF-LABELLED (UI-GUIDE §3b): the button's own text names the quantity
@@ -877,7 +879,7 @@ export function makeWorkbench(
     // full-width `.tgl` button is the row's only child (the same full-width
     // skin the Viewer's Display-overlay toggles use).
     const { row: toggleRow, tgl: toggle } = makeTglRow(`Sweep ${label}`);
-    const e = sliderRow("End", end[0], end[1], end[2], unit, decimals);
+    const e = sliderRow("End", end[0], end[1], end[2], unit, decimals, endOpts);
     const stepsRow = sliderRow("Number of steps", steps[0], steps[1], steps[2], "", 0);
     stepsRow.row.title = "the range from the value above to End, divided into this many equal parts (parts + 1 values)";
     const sub = document.createElement("div");
@@ -1046,8 +1048,8 @@ export function makeWorkbench(
 
   /** Re-render the Mesh section's build-status line from the stored mesh +
    *  the in-flight build flag: "building…" while building, "N cells · …" when a
-   *  stored mesh still matches `cfg` (meshConfigEqual — a wind/sweep/fluid edit
-   *  is invisible here), else "not built". Appends an honest hint when the mesh
+   *  stored mesh still matches `cfg` (`meshMatchesConfig` — a wind/sweep/fluid
+   *  edit is invisible here), else "not built". Appends an honest hint when the mesh
    *  matches but its surface PLY is missing (the staged artifact 404s while the
    *  IndexedDB record persists). Idempotent per settled surface state (called
    *  from the section build AND refreshPreview — whichever runs last reflects
@@ -1060,7 +1062,9 @@ export function makeWorkbench(
     } else {
       const built = await meshStore.get(id);
       const cur = meshConfigOf(cfg);
-      ok = !!(built && meshConfigEqual(cur, built.builtFor));
+      // the ONE mesh-match seam (item 53) — SOLVING's gate + this status share
+      // it, so "built here" and "solvable there" can't drift
+      ok = meshMatchesConfig(built?.builtFor, cfg);
       const surfaceOk = preview.hasSurfaceMesh();
       meshStatusEl.textContent = ok
         ? `${fmtBuiltMesh(built!.mesh)}${
@@ -1141,10 +1145,15 @@ export function makeWorkbench(
   }
 
   /** Show the indeterminate bar + disable the button while any build is in
-   *  flight (meshBuilding !== null), regardless of which object owns it. */
+   *  flight (meshBuilding !== null), regardless of which object owns it — and
+   *  while ANY solve is in flight (runInProgress, any object): the server's
+   *  single slot would just 409 the build, so the button says so up front
+   *  instead of the user learning from a busy report. Re-applied on every
+   *  queue mutation (setQueue → applySolveLock's owner hand-back) and on every
+   *  section rebuild. */
   function renderMeshProgress(): void {
     if (meshProgressBar) meshProgressBar.hidden = meshBuilding === null;
-    if (meshBuildBtn) meshBuildBtn.disabled = meshBuilding !== null;
+    if (meshBuildBtn) meshBuildBtn.disabled = meshBuilding !== null || runInProgress();
   }
 
   /** Fetch a built surface PLY and set the refined-surface wireframe. Returns
@@ -1213,7 +1222,7 @@ export function makeWorkbench(
     // config still matches (preview.load cleared any surface; a mismatch leaves
     // it cleared — honest, the built mesh no longer matches the setup).
     const built = await meshStore.get(id);
-    if (built && meshConfigEqual(meshConfigOf(config), built.builtFor)) {
+    if (built && meshMatchesConfig(built.builtFor, config)) {
       await showBuiltSurface(built.surface);
     }
     // Keep the build-status line in step with the surface: a commit re-runs this
@@ -1241,7 +1250,12 @@ export function makeWorkbench(
   }
 
   const setSweepGroup = (g: SweepGroup, s: QuantitySweep): void => {
-    g.end.slider.value = String(s.end);
+    // through toRaw: the speed End is a LOG slider (0.1–100) — a raw value
+    // (e.g. 15) would be read as a raw POSITION (15/600 ≈ 0.11 m/s). toRaw is
+    // the identity for the linear θ/φ End sliders, so this is safe for all
+    // three. box.set keeps the value EXACT (a freeEntry end past the track,
+    // e.g. 300, shows 300 while the thumb parks at 100).
+    g.end.slider.value = String(g.end.toRaw(s.end));
     g.end.box.set(s.end);
     g.steps.slider.value = String(s.steps);
     g.steps.box.set(s.steps);
@@ -1643,7 +1657,13 @@ export function makeWorkbench(
       r.slider.value = String(r.toRaw(get()));
       r.box.set(get()); // a range input reports a stale value until touched — sync the box
       r.slider.addEventListener("input", () => {
-        set(r.toValue(Number(r.slider.value)));
+        // The box's AUTHORITATIVE value: identical to `toValue(slider.value)`
+        // for a drag, but a typed entry outside the track (a `freeEntry` box —
+        // e.g. Speed at 300 m/s on a 0.1–100 track) stays exact instead of
+        // being re-read as the parked thumb (100).
+        const v = r.box.current();
+        if (v == null) return;
+        set(v);
         r.box.set(get());
         // solver-only knobs (iterations) skip the live re-render — nothing on
         // the preview changes, and the mesh rebuild is the expensive part.
@@ -2085,7 +2105,7 @@ export function makeWorkbench(
       // mesh is the case SOLVING reuses via the server's --mesh-from — the user
       // can just solve without rebuilding.)
       const prior = await meshStore.get(objectId);
-      if (prior && !meshConfigEqual(meshConfigOf(buildCfg), prior.builtFor)) {
+      if (prior && !meshMatchesConfig(prior.builtFor, buildCfg)) {
         const keep = !window.confirm(
           `A mesh is already built for this object (${fmtBuiltMesh(prior.mesh)}).\nBuilding a new mesh replaces it.\n\nOK = build the new mesh (replaces the stored one)\nCancel = keep the current mesh`
         );
@@ -2189,6 +2209,10 @@ export function makeWorkbench(
           };
           void meshStore.save(record).then(async () => {
             warnedMeshKey.delete(objectId); // a fresh mesh re-arms that object's warning
+            // the SOLVING gate (item 53) sees the new mesh LIVE: a matching
+            // build just landed, so the object is solvable again — re-render
+            // the tab if the user is on it (no visit needed to unlock Solve).
+            if (view === "solve") void renderSolve();
             if (sectionFor !== objectId) return; // the user switched objects mid-build
             // Show the surface ONLY if the just-built mesh still matches the
             // current setup — a setup change mid-build must not leave a stale
@@ -2196,7 +2220,7 @@ export function makeWorkbench(
             // surface is settled (renderMeshStatus reads hasSurfaceMesh, so the
             // order matters). If the user changed the setup mid-build the config
             // no longer matches → "not built".
-            const stillMatches = meshConfigEqual(record.builtFor, meshConfigOf(cfg));
+            const stillMatches = meshMatchesConfig(record.builtFor, cfg);
             if (stillMatches) await showBuiltSurface(record.surface);
             else preview.setSurfaceMesh(null);
             await renderMeshStatus(objectId, cfg);
@@ -2302,10 +2326,28 @@ export function makeWorkbench(
     // batch conditions — now every object solves under its own.
     const solvingGroup = collapsible("Solving", "perobj-solving", priorOpen);
     perObjHost.appendChild(solvingGroup.det);
-    const speed = sliderRow("Speed", 1, 30, 0.5, " m/s", 1);
+    // Speed: any value > 0 — a LOG slider (the Scale precedent, 0.001–1000)
+    // with a 0.1–100 m/s track; the number box is freeEntry (strict > 0): a
+    // typed entry is valid for ANY value > 0 (a typed 300 m/s stores 300, the
+    // thumb parks at the 100 end; a typed 0.05 stores 0.05, the thumb parks at
+    // the 0.1 end), while a typed 0 is INVALID and reverts to the current
+    // value — 0 m/s would divide by zero in the Cp normalisation
+    // (p − p_ref) / (0.5·ρ·u_ref²).
+    const speed = sliderRow("Speed", 0.1, 100, 0.1, " m/s", 1, {
+      log: true,
+      steps: 600,
+      freeEntry: { min: 0, exclusive: true },
+    });
     const theta = sliderRow("θ", 0, 180, 1, "°", 0);
     const phi = sliderRow("φ", 0, 360, 1, "°", 0);
-    const oSpeedSweep = sweepGroup("speed", " m/s", 1, [1, 30, 0.5], [1, 100, 1]);
+    // End shares the base's log 0.1–100 track — a sweep can end anywhere the
+    // base can start, and like the base it's freeEntry (a typed 300 m/s end
+    // stores 300; the thumb parks at 100). The steps row stays linear 1–100.
+    const oSpeedSweep = sweepGroup("speed", " m/s", 1, [0.1, 100, 0.1], [1, 100, 1], {
+      log: true,
+      steps: 600,
+      freeEntry: { min: 0, exclusive: true },
+    });
     const oThetaSweep = sweepGroup("theta", "°", 0, [0, 180, 1], [1, 180, 1]);
     const oPhiSweep = sweepGroup("phi", "°", 0, [0, 360, 1], [1, 360, 1]);
     oPhiSweep.end.row.title = "360 wraps to 0° (full circle)";
@@ -2490,7 +2532,7 @@ export function makeWorkbench(
     } else {
       preview.pause();
       if (v === "object") renderObjectDetail();
-      else if (v === "solve") renderSolve();
+      else if (v === "solve") void renderSolve();
       else renderOverview();
     }
   }
@@ -2818,12 +2860,17 @@ export function makeWorkbench(
 
   const cdText = (cd: number | null): string => (cd !== null ? ` · Cd ${cd.toFixed(3)}` : "");
 
+  /** The stage word the status line shows — the raw value is the SSE contract
+   *  ("reusing"), the label says what is happening ("reusing mesh"). */
+  const stageLabel = (stage: string | null): string =>
+    stage === "reusing" ? "reusing mesh" : (stage ?? "starting");
+
   /** The status line for a LIVE job, from its SolveUiState alone — shared by
    *  the row render and the per-event `updateSolveLive`. */
   function liveStatusText(st: SolveUiState, active: boolean): string {
     switch (st.phase) {
       case "running":
-        return `${st.stage ?? "starting"} — iter ${st.iter}/${st.iters}${cdText(st.cd)}`;
+        return `${stageLabel(st.stage)} — iter ${st.iter}/${st.iters}${cdText(st.cd)}`;
       case "done":
         return `done${cdText(st.cd)}`;
       case "failed":
@@ -2861,6 +2908,17 @@ export function makeWorkbench(
     head.append(name, badge);
     row.appendChild(head);
 
+    // The row's action row (View + Delete) — ONE horizontal row at the
+    // BOTTOM of the job row (appended last, under the status line): View in
+    // the bottom-LEFT corner, Delete in the bottom-RIGHT corner (`.wb-jobdel`'s
+    // `margin-left: auto` pushes it to the far end — so a Delete-only row,
+    // a failed stored result with no View, still lands Delete right)
+    // (user, 2026-11-14). Appended to the job row only when it holds a
+    // button — an empty flex row would still earn the column's 0.35rem
+    // gap on each side.
+    const endActs = document.createElement("div");
+    endActs.className = "wb-jobacts";
+
     // The row's Delete (2026-11-14): drop this combo's stored result(s) from
     // the workbench. A `window.confirm` popup guards it first — deleting is
     // the user's call, never a misclick. Shown whenever a stored record
@@ -2868,11 +2926,6 @@ export function makeWorkbench(
     // live — `comboInFlight`): a running/queued job is Terminate's territory,
     // and its own completion upsert (`persistSolvedJob`) would resurrect a
     // deleted result, contradicting the "can't be undone" warning.
-    // Placement (user, 2026-11-14): the row's top-RIGHT corner — the
-    // right-aligned slot directly under the badge ("done ✓") — instead of the
-    // old bottom-left stack beside View. The result it deletes is the one the
-    // badge names, and the corner sits clear of the row's click path + the
-    // View button, so it is found when wanted and never hit by accident.
     if (m.record && !comboInFlight(m.key)) {
       const del = actionBtn("Delete");
       del.classList.add("wb-jobdel");
@@ -2896,7 +2949,7 @@ export function makeWorkbench(
         FIELD_EMBED_CACHE.delete(m.key);
         persistThenRender();
       });
-      row.appendChild(del);
+      endActs.appendChild(del);
     }
 
     const st = document.createElement("div");
@@ -2993,7 +3046,9 @@ export function makeWorkbench(
       // whole process tree and fails the job with the golden string — the row
       // then updates through the NORMAL `failed` event path (the "terminated"
       // badge, the hint, and no .wcc record: persistSolvedJob skips it).
-      if (queue.activeJobId) {
+      // only while the job is still live — a terminal active row (the last job
+      // keeps its slot for the rows + end status) has nothing left to kill
+      if (queue.activeJobId && m.live && !isTerminalPhase(m.live.phase)) {
         const term = actionBtn("Terminate");
         term.classList.add("wb-jobterm");
         term.title = "stop this job — all progress is discarded, no data is saved";
@@ -3031,8 +3086,13 @@ export function makeWorkbench(
         e.stopPropagation(); // not a plot selection
         cbs.onViewResult?.(m.spec.objectId, key);
       });
-      row.appendChild(v);
+      // View lands LEFT of Delete (Delete's `margin-left: auto` takes the
+      // right end) — the destructive action stays last
+      endActs.prepend(v);
     }
+    // the bottom action row (View bottom-left, Delete bottom-right) —
+    // appended last iff it holds a button
+    if (endActs.childElementCount > 0) row.appendChild(endActs);
 
     row.addEventListener("click", () => {
       // the clicked row's combo routes plotJobState: a live job for it (this
@@ -3040,7 +3100,7 @@ export function makeWorkbench(
       // exists — its stored record's persisted series (SOLVING §3.9a)
       plotCombo = m.key;
       plotJobId = jobIdForCombo(m.key);
-      renderSolve();
+      void renderSolve();
     });
     return row;
   }
@@ -3149,43 +3209,96 @@ export function makeWorkbench(
   }
 
   // ── § renderSolve — the run row (object select + Solve / Solve all / Skip) + the big plot + job rows ──
-  function renderSolve(): void {
+  // Race token: renderSolve is ASYNC (the mesh gate below does IDB reads + PLY
+  // parses), so two overlapping renders must not interleave on the DOM — a
+  // newer render voids a stale one in flight.
+  let solveRenderGen = 0;
+
+  async function renderSolve(): Promise<void> {
+    const gen = ++solveRenderGen;
+    const a = active;
+    const ids = a?.project.objectIds ?? [];
+    // The mesh gate (SOLVING-REQUIREMENTS item 53): an object is SOLVABLE only
+    // while it has a built mesh that still matches its current setup — the
+    // SAME seam SETUP's "not built" status uses (`meshMatchesConfig`), so the
+    // two can't drift. No mesh, or a stale mesh (a Background/Wake/Surface/
+    // Domain/Scale edit invalidated it), → the object is NOT in the dropdown
+    // and no Solve can reach it. The client offers only objects whose stored
+    // mesh matches, so a UI solve is the server's `--mesh-from` reuse (the
+    // server re-meshes itself only if its own cache volume lost the key — the
+    // backstop the user never sees). The PLY parse only happens for objects
+    // that HAVE a mesh record.
+    const flags =
+      ids.length > 0
+        ? await Promise.all(
+            ids.map(async (id) => {
+              const o = objects.find((x) => x.id === id);
+              const built = o ? await meshStore.get(id).catch(() => undefined) : undefined;
+              if (!o || !built) return false;
+              try {
+                return meshMatchesConfig(built.builtFor, (await resolvedObjectConfig(o)).config);
+              } catch {
+                return false; // unreadable PLY — a solve couldn't read it either
+              }
+            })
+          )
+        : null;
+    if (gen !== solveRenderGen) return; // a newer render owns the DOM now
+
     solveBody.replaceChildren();
     plotCanvas = null;
     pngBtn = null;
     liveFill = null;
     liveStatus = null;
     liveBadge = null;
-    const a = active;
     if (!a) {
       solveBody.appendChild(hint("loading…"));
       return;
     }
-    if (a.project.objectIds.length === 0) {
+    if (ids.length === 0) {
       solveBody.appendChild(hint("no objects — add some in OBJECTS first"));
       return;
     }
+    // past both guards: `a` is non-null and `ids` non-empty, so `flags` is the
+    // computed array — no nullability left to assert
+    const solvable = new Set(ids.filter((_, i) => flags?.[i] ?? false));
 
     // the run row: the object <select> (SETUP's shared skin) + Solve / Solve all
     const bar = document.createElement("div");
     bar.className = "wb-runrow";
     const selEl = document.createElement("select");
-    const sel = solveSelectedId();
-    for (const id of a.project.objectIds) {
-      const o = objects.find((x) => x.id === id);
-      if (!o) continue;
-      const opt = document.createElement("option");
-      opt.value = o.id;
-      opt.textContent = o.name;
-      if (id === sel) opt.selected = true;
-      selEl.appendChild(opt);
+    if (solvable.size === 0) {
+      // the locked state (item 53): nothing is solvable — the select carries
+      // no options, the controls below disable, the note says where to go. The
+      // selection is kept as-is so the object's PAST rows/results stay shown.
+      selEl.disabled = true;
+      const none = document.createElement("option");
+      none.textContent = "— no object has a matching mesh —";
+      selEl.appendChild(none);
+    } else {
+      // the selection follows the gate: a now-excluded selection (its mesh was
+      // deleted or went stale) falls back to the first solvable object
+      const sel0 = solveSelectedId();
+      if (!sel0 || !solvable.has(sel0))
+        solveSelId = ids.find((id) => solvable.has(id)) ?? null;
+      const sel = solveSelectedId();
+      for (const id of ids) {
+        if (!solvable.has(id)) continue; // the gate: only solvable objects
+        const o = objects.find((x) => x.id === id);
+        if (!o) continue;
+        const opt = document.createElement("option");
+        opt.value = o.id;
+        opt.textContent = o.name;
+        if (id === sel) opt.selected = true;
+        selEl.appendChild(opt);
+      }
     }
     selEl.addEventListener("change", () => {
       solveSelId = selEl.value || null;
       plotJobId = null; // the plot follows the new selection's jobs
       plotCombo = null;
       plotRecord = null;
-      renderSolve();
+      void renderSolve();
     });
     const solveBtn = actionBtn("Solve individual");
     solveBtn.title = "run the selected object's jobs (its full speed × θ × φ sweep)";
@@ -3206,9 +3319,13 @@ export function makeWorkbench(
     });
     const solveAllBtn = actionBtn("Solve all objects");
     solveAllBtn.title = "run every object's jobs in this workbench";
+    // the mesh gate (item 53): Solve needs a selected object that is solvable;
+    // Solve-all needs at least one solvable object (it runs the solvable ones).
     const busy = runInProgress();
-    solveBtn.disabled = busy;
-    solveAllBtn.disabled = busy;
+    const noneSolvable = solvable.size === 0;
+    const selNow = solveSelectedId();
+    solveBtn.disabled = busy || noneSolvable || !solvable.has(selNow ?? "");
+    solveAllBtn.disabled = busy || noneSolvable;
     // save the currently shown plot as a PNG — the canvas is DPR-scaled, so
     // the export is sharp. Disabled while the plot has no data ("no data
     // yet" is not worth a file). (⤓ prefix, as the original "⤓ PNG" label.)
@@ -3245,9 +3362,21 @@ export function makeWorkbench(
       });
     });
     solveBtn.addEventListener("click", () => void startRunFor([solveSelectedId() ?? ""]));
-    solveAllBtn.addEventListener("click", () => void startRunFor(a.project.objectIds));
+    solveAllBtn.addEventListener("click", () =>
+      // the gate: only the solvable ids — excluded objects can't start a solve
+      void startRunFor(ids.filter((id) => solvable.has(id)))
+    );
     bar.append(selEl, solveBtn, solveAllBtn, skipBtn, pngBtn);
     solveBody.appendChild(bar);
+    if (noneSolvable) {
+      // the honest note (item 53): say what's missing and where to fix it. The
+      // object's PAST rows/results below stay visible (nothing is deleted).
+      solveBody.appendChild(
+        hint(
+          "no object is solvable — build (or rebuild) a mesh in SETUP first: an object appears here only while its built mesh matches its setup"
+        )
+      );
+    }
 
     const summary = document.createElement("p");
     summary.className = "wb-summary";
@@ -3383,10 +3512,10 @@ export function makeWorkbench(
     // stored rows). runInProgress() above guarantees no run is in flight, so
     // nothing live is lost — every prior job is terminal + persisted.
     setQueue(enqueue(initialQueue(), runSpecs));
-    renderSolve();
+    void renderSolve();
     syncRunChip(); // the header chip appears the moment the run starts
     await drainQueue();
-    renderSolve();
+    void renderSolve();
     syncHeader();
   }
 
@@ -3508,7 +3637,7 @@ export function makeWorkbench(
   async function runOne(spec: JobSpec): Promise<void> {
     // the dropdown follows the run — each object's jobs start on it (§2.6)
     solveSelId = spec.objectId;
-    renderSolve();
+    void renderSolve();
     const obj = objects.find((o) => o.id === spec.objectId);
     if (!obj) {
       failLocal(spec, "object not found");
@@ -3528,6 +3657,14 @@ export function makeWorkbench(
       plyB64 = plyBytesToBase64(stored.ply);
     } catch (e) {
       failLocal(spec, (e as Error).message || "object unreadable");
+      return;
+    }
+    // the mesh-gate backstop (item 53): the dropdown only OFFERS solvable
+    // objects, but the render→click window can race a mesh delete (S4
+    // invalidation) or a config edit — re-check the SAME predicate that gated
+    // the object instead of letting the server decide mid-queue.
+    if (!meshMatchesConfig((await meshStore.get(obj.id).catch(() => undefined))?.builtFor, cfg)) {
+      failLocal(spec, "no matching mesh — build (or rebuild) it in SETUP first");
       return;
     }
     // the job's exact config — its own sweep point folded into its own setup
@@ -3573,7 +3710,7 @@ export function makeWorkbench(
       const { jobId } = (await res.json()) as { jobId: string };
       jobConfigs.set(jobId, jobCfg); // the mesh record's builtFor keys off this
       setQueue(bindJob(queue, jobId));
-      renderSolve();
+      void renderSolve();
       openSolveStream(jobId); // the server starts the solve on first connection
       await waitTerminal(jobId);
     } catch (e) {
@@ -3611,7 +3748,7 @@ export function makeWorkbench(
     void persistSolvedMesh(jobId); // S4c: a finished solve's mesh → meshStore
     persistSolvedJob(jobId);
     jobConfigs.delete(jobId); // the mesh record's builtFor is stored — drop the copy
-    renderSolve();
+    void renderSolve();
     syncHeader(); // + the run chip
   }
 
@@ -3667,7 +3804,7 @@ export function makeWorkbench(
    *  Surface/Wake/Background toggles, the wireframe in the 3D preview — and
    *  the NEXT solve of the same config REUSES it (skipping meshing — the
    *  "reusing" stage). `builtFor` is the job's OWN config (jobConfigs), not
-   *  the object's current one, so SETUP's meshConfigEqual test is exact: a
+   *  the object's current one, so SETUP's meshMatchesConfig test is exact: a
    *  wind/sweep/fluid edit stays invisible ("built"), a mesh-knob edit reads
    *  "not built". No replace-confirm on this path — the solve just finished
    *  WITH this mesh, so it is authoritative for its config. */
@@ -4336,7 +4473,7 @@ export function makeWorkbench(
     step: number,
     unit: string,
     decimals: number,
-    opts: { log?: boolean; steps?: number; format?: (v: number) => string } = {}
+    opts: { log?: boolean; steps?: number; freeEntry?: FreeEntry; format?: (v: number) => string } = {}
   ): SliderRow {
     const { row, slot } = makeLabelledRow(label);
     const slider = document.createElement("input");
@@ -4363,6 +4500,10 @@ export function makeWorkbench(
         valueMax: max,
         valueStep: 0, // clamp only — no linear snap over orders of magnitude
         format: logScaleFormat,
+        // freeEntry: a TYPED value is validated by the floor rule only (the
+        // track is just where the thumb parks); a miss reverts. Speed: any
+        // m/s > 0 (strict) — see the call site.
+        freeEntry: opts.freeEntry,
       };
     } else {
       slider.min = String(min);

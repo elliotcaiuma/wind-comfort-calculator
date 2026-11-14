@@ -503,11 +503,13 @@ export function defaultBakeConfig(
     windSpeed: 10,
     windAzimuth: 0,
     windElevation: 0,
-    // all three sweeps OFF (the base value runs alone) — end/steps pre-seeded
-    // with sensible defaults so the first ON run is meaningful: 10→15 m/s
-    // (1 part), θ90→135° (1 part), φ0→315° in 7 parts = the 8-direction circle.
+    // Speed + φ sweeps OFF (the base value runs alone), θ sweep ON: a fresh
+    // object solves θ 90°→180° in 1 part (horizontal → straight down — the two
+    // canonical approach angles) out of the box. end/steps are pre-seeded with
+    // sensible ranges so the first run is meaningful: 10→15 m/s (1 part),
+    // φ0→315° in 7 parts = the 8-direction circle.
     sweepSpeed: { enabled: false, end: 15, steps: 1 },
-    sweepTheta: { enabled: false, end: 135, steps: 1 },
+    sweepTheta: { enabled: true, end: 180, steps: 1 },
     sweepPhi: { enabled: false, end: 315, steps: 7 },
     // the per-zone seeds (Phase 7 S7b — free-% model): the background cell
     // seeds in METRES at the object's PLACED max dim ÷ 20 (`maxDimM × scale` — a

@@ -49,6 +49,50 @@ describe("commitReadout (parse → clamp → snap-to-step, pure)", () => {
   });
 });
 
+describe("commitReadout freeEntry (any value past the floor, track is where the thumb parks)", () => {
+  // STRICT floor (a Setup Speed: track 0.1–100 m/s, a typed entry valid for
+  // ANY value > 0, a 0/negative/blank entry → null (the box reverts) — 0 m/s
+  // would divide the Cp normalisation).
+  const strict = { freeEntry: { min: 0, exclusive: true } } as const;
+  it("keeps a typed value above the track's max verbatim (no clamp)", () => {
+    expect(commitReadout("300", 0.1, 100, 0, strict)).toBe(300);
+    expect(commitReadout("10", 0.1, 100, 0, strict)).toBe(10);
+  });
+  it("keeps a typed value below the track's min verbatim (no clamp)", () => {
+    expect(commitReadout("0.05", 0.1, 100, 0, strict)).toBe(0.05);
+    expect(commitReadout("0.1", 0.1, 100, 0, strict)).toBe(0.1);
+  });
+  it("rejects a non-positive entry (the caller reverts to the current value)", () => {
+    expect(commitReadout("0", 0.1, 100, 0, strict)).toBeNull();
+    expect(commitReadout("-2", 0.1, 100, 0, strict)).toBeNull();
+  });
+  it("rejects blank / non-numeric like the clamp mode", () => {
+    expect(commitReadout("", 0.1, 100, 0, strict)).toBeNull();
+    expect(commitReadout("abc", 0.1, 100, 0, strict)).toBeNull();
+  });
+
+  // INCLUSIVE floor (the Viewer particle Speed: track 0–10×, a typed entry
+  // valid for ANY value ≥ 0 — 0× = frozen is a documented state, not an error).
+  const inclusive = { freeEntry: { min: 0 } } as const;
+  it("accepts 0 (frozen is a valid state, not a revert)", () => {
+    expect(commitReadout("0", 0, 10, 0.1, inclusive)).toBe(0);
+  });
+  it("keeps a typed value above the track's max verbatim (no clamp)", () => {
+    expect(commitReadout("100", 0, 10, 0.1, inclusive)).toBe(100);
+  });
+  it("keeps a typed value off the step grid verbatim (no snap — the track grid binds drags only)", () => {
+    expect(commitReadout("2.35", 0, 10, 0.1, inclusive)).toBe(2.35);
+  });
+  it("rejects a below-floor entry (the caller reverts to the current value)", () => {
+    expect(commitReadout("-0.5", 0, 10, 0.1, inclusive)).toBeNull();
+  });
+
+  it("leaves the clamp mode untouched (no opts = old behaviour)", () => {
+    expect(commitReadout("150", 0.1, 100, 0)).toBe(100); // clamps above
+    expect(commitReadout("0.05", 0.1, 100, 0)).toBe(0.1); // clamps below
+  });
+});
+
 describe("logScaleMap (log-range slider mapping, pure)", () => {
   // the Workbench Scale slider's range: six decades, 600 raw positions
   // (100 per decade → ×1.023 per step, smooth enough to drag; the number box

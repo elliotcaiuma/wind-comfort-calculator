@@ -129,6 +129,19 @@ export function meshConfigEqual(a: MeshConfigSubset, b: MeshConfigSubset): boole
   );
 }
 
+/** Whether a stored mesh record still matches the object's CURRENT config —
+ *  the SOLVING gate: an object is offered a solve only while it has a built
+ *  mesh AND that mesh matches the setup (`builtFor` vs `meshConfigOf(cfg)`,
+ *  the SAME comparison SETUP's "not built" status makes, so the two can't
+ *  drift). No record (undefined / null) or a stale mesh → not solvable; the
+ *  user rebuilds in SETUP first. Pure. */
+export function meshMatchesConfig(
+  builtFor: MeshConfigSubset | null | undefined,
+  cfg: BakeConfig
+): boolean {
+  return builtFor != null && meshConfigEqual(builtFor, meshConfigOf(cfg));
+}
+
 /** Whether two mesh subsets place the object in the SAME size / orientation /
  *  domain region — the scale, flip, ground, floatHeight + the six domain
  *  multipliers + increments. This is a SUBSET of {@link meshConfigEqual}: it

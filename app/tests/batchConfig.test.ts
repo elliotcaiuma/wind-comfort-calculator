@@ -88,7 +88,14 @@ describe("sweepValues (speed / θ — linear, N equal parts)", () => {
 
 describe("per-quantity values + comboCount (each object's own BakeConfig)", () => {
   it("each quantity: sweep off → the single base value (θ = 90 − elevation)", () => {
-    const c = cfg({ windSpeed: 12, windElevation: 30, windAzimuth: 45 });
+    // θ's sweep is ON by default (90→180) — turn it off here, the test is
+    // about the OFF path.
+    const c = cfg({
+      windSpeed: 12,
+      windElevation: 30,
+      windAzimuth: 45,
+      sweepTheta: { enabled: false, end: 180, steps: 1 },
+    });
     expect(speedValues(c)).toEqual([12]);
     expect(thetaValues(c)).toEqual([60]);
     expect(phiValues(c)).toEqual([45]);
@@ -106,8 +113,9 @@ describe("per-quantity values + comboCount (each object's own BakeConfig)", () =
     expect(thetaValues(c)).toEqual([90, 135]);
     expect(phiValues(c)).toEqual([0, 45, 90, 135, 180, 225, 270, 315]);
   });
-  it("comboCount = the per-object product of the three lists (1 when nothing swept)", () => {
-    expect(comboCount(cfg())).toBe(1);
+  it("comboCount = the per-object product of the three lists (2 on fresh defaults — θ sweep ON)", () => {
+    // fresh defaults sweep θ 90→180 (2 values); speed + φ run their base alone.
+    expect(comboCount(cfg())).toBe(2);
     const c = cfg({
       windSpeed: 10,
       sweepSpeed: { enabled: true, end: 20, steps: 2 }, // base 10 → [10,15,20] = 3
@@ -162,12 +170,16 @@ describe("dropNames — the `group-ply-name` drop naming", () => {
 });
 
 describe("batchJobs (per-object combos, objects outer)", () => {
+  // θ's sweep is ON by default (90→180) — these fixtures turn it off so the
+  // jobs below stay about their own subject (a's speed sweep, b's base combo).
+  const thetaOff = { enabled: false, end: 180, steps: 1 } as const;
   const a: BakeConfig = cfg({
     objectId: "a",
     windSpeed: 10,
     sweepSpeed: { enabled: true, end: 15, steps: 1 }, // 10, 15
+    sweepTheta: thetaOff,
   });
-  const b: BakeConfig = cfg({ objectId: "b" }); // base only: 10 m/s, θ90, φ0
+  const b: BakeConfig = cfg({ objectId: "b", sweepTheta: thetaOff }); // base only: 10 m/s, θ90, φ0
   const objects = [
     { id: "a", name: "tower-1", cfg: a },
     { id: "b", name: "tower-2", cfg: b },
@@ -207,8 +219,8 @@ describe("batchJobs (per-object combos, objects outer)", () => {
   it("stamps the object's OWN fluid onto every spec (the job-identity tag)", () => {
     const w = cfg({ objectId: "w", fluid: FLUID_PRESETS.water });
     const specs = batchJobs([{ id: "w", name: "w", cfg: w }]);
-    expect(specs).toHaveLength(1);
-    expect(specs[0]!.fluid).toEqual(FLUID_PRESETS.water);
+    expect(specs).toHaveLength(2); // the default θ sweep (90→180) gives 2 jobs
+    for (const s of specs) expect(s.fluid).toEqual(FLUID_PRESETS.water);
   });
 });
 
@@ -272,10 +284,11 @@ describe("bakeConfigForJob (one job → the POSTed BakeConfig)", () => {
     expect(c.meshZones.surface).toBe(30);
     expect(c.turbulenceModel).toBe("kEpsilon");
     expect(c.iterations).toBe(800);
-    // the object's own sweeps ride along on the record — the server reads only
-    // the known BakeConfig fields, so they are inert there.
+    // the object's own sweeps ride along on the record (here: the fresh
+    // defaults — speed + φ off, θ ON 90→180) — the server reads only the
+    // known BakeConfig fields, so they are inert there.
     expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
-    expect(c.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(c.sweepTheta).toEqual({ enabled: true, end: 180, steps: 1 });
     expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
   });
 });
@@ -350,7 +363,7 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     expect(speedOnly.windElevation).toBe(0);
     expect(speedOnly.windAzimuth).toBe(0);
     expect(speedOnly.sweepSpeed).toEqual({ enabled: true, end: 20, steps: 2 });
-    expect(speedOnly.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(speedOnly.sweepTheta).toEqual({ enabled: true, end: 180, steps: 1 }); // dst's own default
     expect(speedOnly.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
   });
 

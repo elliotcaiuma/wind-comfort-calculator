@@ -195,13 +195,14 @@ describe("defaultBakeConfig", () => {
     expect(c.turbulenceModel).toBe("kOmegaSST");
     expect(c.iterations).toBe(500);
   });
-  it("starts with all three wind sweeps OFF (each object runs its base value alone)", () => {
-    // off = the single base value; end/steps are pre-seeded so the first ON run
-    // shows a sensible default range: 10→15 m/s (1 part), θ90→135° (1 part),
-    // φ0→315° in 7 parts = the 8-direction circle.
+  it("starts with speed + φ sweeps OFF and the θ sweep ON (90°→180°, 1 part)", () => {
+    // off = the single base value; end/steps are pre-seeded so the runs show a
+    // sensible default range: 10→15 m/s (1 part), θ90→180° (1 part — ON: the
+    // two canonical approach angles out of the box), φ0→315° in 7 parts = the
+    // 8-direction circle.
     const c: BakeConfig = defaultBakeConfig("obj-9", 4, 123);
     expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
-    expect(c.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(c.sweepTheta).toEqual({ enabled: true, end: 180, steps: 1 });
     expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
   });
 });
@@ -345,12 +346,13 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(nested.meshZones).toEqual({ baseCell: 3, wake: 25, surface: 25 });
   });
 
-  it("a pre-sweep record back-fills all three wind sweeps from the defaults (off)", () => {
+  it("a pre-sweep record back-fills all three wind sweeps from the defaults", () => {
     // a record written before BakeConfig.sweepSpeed/Theta/Phi existed — the keys
-    // are simply absent, so the object sweeps its base values until turned on.
+    // are simply absent, so the object gets the current defaults: speed + φ off
+    // (base value alone), θ ON 90°→180°.
     const c = coalesceBakeConfig({ objectId: "obj-9" }, defaults);
     expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
-    expect(c.sweepTheta).toEqual({ enabled: false, end: 135, steps: 1 });
+    expect(c.sweepTheta).toEqual({ enabled: true, end: 180, steps: 1 });
     expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
   });
 

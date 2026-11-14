@@ -18,6 +18,7 @@ import {
   meshBuildConfig,
   meshConfigEqual,
   meshConfigOf,
+  meshMatchesConfig,
   objectAndDomainEqual,
   type MeshConfigSubset,
 } from "../src/data/meshConfig";
@@ -258,5 +259,42 @@ describe("meshBuildConfig", () => {
     const cfg = defaultBakeConfig("obj", 42, 0);
     const built = meshBuildConfig(cfg, bbox);
     expect(meshConfigEqual(meshConfigOf(cfg), meshConfigOf(built))).toBe(true);
+  });
+});
+
+describe("meshMatchesConfig (SOLVING mesh gate)", () => {
+  const cfg = defaultBakeConfig("obj", 42, 0);
+
+  it("is false when no mesh record exists (undefined / null)", () => {
+    expect(meshMatchesConfig(undefined, cfg)).toBe(false);
+    expect(meshMatchesConfig(null, cfg)).toBe(false);
+  });
+
+  it("is true when the stored builtFor was built from this exact config", () => {
+    expect(meshMatchesConfig(meshConfigOf(cfg), cfg)).toBe(true);
+  });
+
+  it("stays true across wind / sweep / fluid edits (field-only — same mesh)", () => {
+    const built = meshConfigOf(cfg);
+    expect(meshMatchesConfig(built, { ...cfg, windSpeed: 15 })).toBe(true);
+    expect(meshMatchesConfig(built, { ...cfg, windAzimuth: 90 })).toBe(true);
+    expect(meshMatchesConfig(built, { ...cfg, windElevation: 5 })).toBe(true);
+    expect(meshMatchesConfig(built, { ...cfg, fluid: { density: 1000, viscosity: 0.001 } })).toBe(
+      true
+    );
+  });
+
+  it("is false when a meshing knob moved (the mesh is stale — rebuild first)", () => {
+    const built = meshConfigOf(cfg);
+    expect(meshMatchesConfig(built, { ...cfg, scale: cfg.scale * 2 })).toBe(false);
+    expect(
+      meshMatchesConfig(built, { ...cfg, meshZones: { ...cfg.meshZones, baseCell: 0.5 } })
+    ).toBe(false);
+    expect(meshMatchesConfig(built, { ...cfg, ground: !cfg.ground })).toBe(false);
+  });
+
+  it("is false for a superseded format version (an older mesh-builder's record)", () => {
+    const built = { ...meshConfigOf(cfg), formatVersion: "v3" };
+    expect(meshMatchesConfig(built, cfg)).toBe(false);
   });
 });

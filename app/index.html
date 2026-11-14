@@ -1201,17 +1201,12 @@
         padding: 0.2rem 0.6rem;
         font-size: 0.76rem;
       }
-      /* View / Terminate hug the row's left; the stored row's Delete is pinned
-         to the row's top-RIGHT corner — right-aligned in the slot directly
-         under the badge ("done ✓") — instead of the old bottom-left stack
-         beside View (a misclick source). */
+      /* View / Terminate hug the row's left edge (the done row's View +
+         Delete pair is right-aligned by its `.wb-jobacts.end` container). */
       .wb-jobview,
       .wb-jobterm,
       .wb-jobacts .reset-view {
         align-self: flex-start;
-      }
-      .wb-jobdel {
-        align-self: flex-end;
       }
       /* the FAILED row's actionable block (SOLVING §8): the classifier's hint
          line + the collapsible raw log + the Re-run / Fix-in-SETUP actions. */
@@ -1241,6 +1236,14 @@
       .wb-jobacts {
         display: flex;
         gap: 0.4rem;
+      }
+      /* the done row's View + Delete share ONE bottom action row (under the
+         status line): View in the row's bottom-LEFT corner, Delete in the
+         bottom-RIGHT corner — the auto margin pushes Delete to the far end,
+         so a Delete-only row (a failed stored result with no View) still
+         lands Delete right. */
+      .wb-jobacts .wb-jobdel {
+        margin-left: auto;
       }
       /* the Mesh section's pre-solve estimate — the number the server's
          MAX_CELLS guard refuses; `.over` = the job would be blocked. */
