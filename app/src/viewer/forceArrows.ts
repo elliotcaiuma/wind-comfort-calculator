@@ -9,6 +9,7 @@
 import * as THREE from "three";
 import { foamToThree, type Vec3 } from "./geometry";
 import type { ForcesInfo } from "../data/cases";
+import { formatForce } from "../data/format";
 
 export const FORCE_COLORS = {
   drag: 0xd62728,
@@ -152,7 +153,7 @@ export function buildForceArrows(f: ForcesInfo, opts: BuildOpts = {}): THREE.Gro
       new THREE.ArrowHelper(dir, origin, s.lengthM, s.color, head, head * 0.7)
     );
     if (opts.showLabels !== false) {
-      const spr = makeLabelSprite(`${s.label} ${(s.forceN / 1000).toFixed(1)} kN`, s.color);
+      const spr = makeLabelSprite(`${s.label} ${formatForce(s.forceN, 1)}`, s.color);
       if (spr) {
         spr.scale.set(FORCE_ARROW_LEN_M.labelW * k, FORCE_ARROW_LEN_M.labelH * k, 1);
         spr.position.copy(

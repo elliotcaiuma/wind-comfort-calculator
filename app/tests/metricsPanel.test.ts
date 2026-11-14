@@ -84,7 +84,7 @@ describe("computeMetrics: forces to 3-decimal kN + C-coeffs (sidecar match)", ()
   it("force magnitudes in kN to 3 decimals", () => {
     expect(m("Fd")).toBe("134.440 kN");
     expect(m("Fl")).toBe("21.585 kN");
-    expect(m("Fs")).toBe("-0.163 kN");
+    expect(m("Fs")).toBe("-162.556 N");
     expect(m("Ftotal")).toBe("136.161 kN");
   });
   it("coefficients to 3 decimals", () => {
@@ -104,6 +104,34 @@ describe("computeMetrics: forces to 3-decimal kN + C-coeffs (sidecar match)", ()
   it("convergence: iterations averaged + Cd drift to 3 decimals", () => {
     expect(m("iters")).toBe("3000");
     expect(m("Cd drift")).toBe("0.026");
+  });
+});
+
+describe("computeMetrics: tiny magnitudes render scientific, never '0'", () => {
+  // A v = 0.001 m/s solve: forces ~ U², q ~ 0.5·ρ·U², all ~1e-6 — the fixed
+  // kN / Pa / m/s decimals would read as "0.000" / "0.000" / "0.0".
+  const tiny: CaseEntry = {
+    ...entry,
+    forces: {
+      ...entry.forces!,
+      Fd_N: 1e-6,
+      Fl_N: -5e-7,
+      Fside_N: 2e-7,
+      Ftotal_N: 1.1e-6,
+      q_Pa: 6.13e-7,
+      U_inf_mps: 0.001,
+    },
+  };
+  const m = byLabel(computeMetrics(tiny, ped, cp).sections);
+  it("forces render in N with scientific below 1 N", () => {
+    expect(m("Fd")).toBe("1.00e-6 N");
+    expect(m("Fl")).toBe("-5.00e-7 N");
+    expect(m("Fs")).toBe("2.00e-7 N");
+    expect(m("Ftotal")).toBe("1.10e-6 N");
+  });
+  it("dynamic pressure and U∞ go scientific instead of '0.000'", () => {
+    expect(m("q")).toBe("6.13e-7 Pa");
+    expect(m("U∞")).toBe("1.00e-3 m/s");
   });
 });
 

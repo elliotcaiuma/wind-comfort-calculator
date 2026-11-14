@@ -26,3 +26,36 @@ export function formatMetres(v: number): string {
   if (v > 0) return v.toExponential(2).replace("e+", "e");
   return "0";
 }
+
+/** A scientific readout to `sigFigs` significant figures (default 3), with the
+ *  `e+` noise stripped: 1e-6 → "1.00e-6", 6.13e-7 → "6.13e-7". Pure — node-tested.
+ *  The private core both public formatters below fall back to. */
+function formatSig(v: number, sigFigs = 3): string {
+  if (!Number.isFinite(v)) return "–";
+  if (v === 0) return "0";
+  return v.toExponential(sigFigs - 1).replace("e+", "e");
+}
+
+/** A physical quantity that guarantees a ≥3-significant-figure readout across any
+ *  magnitude: fixed decimal while |v| >= 10^-decimals, else scientific — the
+ *  generalisation of {@link formatMetres}. A value that would round to all zeros
+ *  at the current decimals (a 1e-6 force at 3 decimals) switches to scientific
+ *  instead of reading "0.000". Large values keep the site's existing precision
+ *  byte-identical. Pure — node-tested. */
+export function formatFixedOrSci(v: number, decimals: number): string {
+  if (!Number.isFinite(v)) return "–";
+  if (v === 0) return "0";
+  if (Math.abs(v) >= 10 ** -decimals) return v.toFixed(decimals);
+  return formatSig(v, 3);
+}
+
+/** A force in Newtons: kN above 1 kN (matches the existing tower readout), else N
+ *  with the adaptive decimals — a sub-kN side force reads "162.556 N" (not the
+ *  misleading "0.163 kN"), a micro-scale force "1.00e-6 N" (not "1.00e-6 kN").
+ *  `decimals` is the fixed-band precision (the force-arrow sprites pass 1 for a
+ *  compact "134.4 kN"); the scientific band is always 3 sig figs. Pure — node-tested. */
+export function formatForce(n: number, decimals = 3): string {
+  return Math.abs(n) >= 1000
+    ? `${(n / 1000).toFixed(decimals)} kN`
+    : `${formatFixedOrSci(n, decimals)} N`;
+}

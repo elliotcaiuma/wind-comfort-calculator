@@ -21,6 +21,7 @@ import {
   samplePoint,
   sphericalToCartesian,
 } from "../viewer/pointSample";
+import { formatFixedOrSci } from "../data/format";
 
 export type PointCoordMode = "cartesian" | "spherical";
 
@@ -184,11 +185,11 @@ export function buildPointInspector(root: HTMLElement): PointInspector {
       writeDashes(); // out of the sampleable domain
       return;
     }
-    ddEls[0]!.textContent = res.ux.toFixed(2);
-    ddEls[1]!.textContent = res.uy.toFixed(2);
-    ddEls[2]!.textContent = res.uz.toFixed(2);
-    ddEls[3]!.textContent = res.speed.toFixed(2);
-    ddEls[4]!.textContent = res.p.toFixed(2);
+    ddEls[0]!.textContent = formatFixedOrSci(res.ux, 2);
+    ddEls[1]!.textContent = formatFixedOrSci(res.uy, 2);
+    ddEls[2]!.textContent = formatFixedOrSci(res.uz, 2);
+    ddEls[3]!.textContent = formatFixedOrSci(res.speed, 2);
+    ddEls[4]!.textContent = formatFixedOrSci(res.p, 3);
     ddEls[5]!.textContent = res.cp.toFixed(3);
   }
 

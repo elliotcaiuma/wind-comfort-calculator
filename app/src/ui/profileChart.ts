@@ -15,6 +15,7 @@
 // tokens mirror ui/solveProgress.ts.
 
 import type { ProbeLine } from "../data/profiles";
+import { formatFixedOrSci } from "../data/format";
 
 export interface ProfileChartData {
   lines: ProbeLine[];
@@ -127,7 +128,7 @@ export function mountProfileChart(el: HTMLElement): {
       ctx.moveTo(x, py1);
       ctx.lineTo(x, py0);
       ctx.stroke();
-      ctx.fillText(u.toFixed(0), x, py0 + 5);
+      ctx.fillText(formatFixedOrSci(u, 0), x, py0 + 5);
     }
 
     // axis titles
@@ -154,7 +155,7 @@ export function mountProfileChart(el: HTMLElement): {
       ctx.fillStyle = INK_MUTED;
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
-      ctx.fillText(`U∞ ${uInf.toFixed(0)}`, x, py1 - 2);
+      ctx.fillText(`U∞ ${formatFixedOrSci(uInf, 0)}`, x, py1 - 2);
     }
 
     // the station curves (one hue, sequential light→dark by downwind distance)
@@ -232,7 +233,7 @@ export function mountProfileChart(el: HTMLElement): {
       return;
     }
     const ln = lines[bestS]!;
-    tip.textContent = `${ln.label} · ${ln.zs[bestI]!.toFixed(1)} m · ${ln.u[bestI]!.toFixed(2)} m/s`;
+    tip.textContent = `${ln.label} · ${ln.zs[bestI]!.toFixed(1)} m · ${formatFixedOrSci(ln.u[bestI]!, 2)} m/s`;
     tip.style.display = "block";
     tip.style.left = `${Math.min(mx + 10, rect.width - 100)}px`;
     tip.style.top = `${Math.min(my + 10, H - 22)}px`;

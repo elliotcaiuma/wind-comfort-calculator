@@ -11,6 +11,7 @@
 
 import * as THREE from "three";
 import { sampleField, threeToFoam, type UniformField, type Vec3 } from "./geometry";
+import { formatFixedOrSci } from "../data/format";
 
 /** Sample a 3-channel velocity field at `p` (FOAM coords); null outside the
  *  sampleable box. Returns the velocity vector + its magnitude. */
@@ -34,7 +35,7 @@ export interface ProbeHandles {
   dispose(): void;
 }
 
-const fmt = (x: number): string => x.toFixed(2);
+const fmt = (x: number): string => formatFixedOrSci(x, 2);
 
 /** Attach a click probe to `canvas`. A click (not an orbit drag) raycasts to
  *  the plane through `target` (three coords) perpendicular to the view,

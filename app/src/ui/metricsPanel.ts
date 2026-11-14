@@ -12,6 +12,7 @@ import {
   kinematicViscosity,
   type FluidPhase,
 } from "../data/bakeConfig";
+import { formatFixedOrSci, formatForce } from "../data/format";
 
 export interface MetricRow {
   label: string;
@@ -35,8 +36,6 @@ export interface MetricsData {
   badge: { label: string; value: string; level: LawsonCategory } | null;
   sections: MetricSection[];
 }
-
-const kN = (n: number): string => `${(n / 1000).toFixed(3)} kN`;
 
 // Kinematic viscosity of air (~15 °C). Used only for the Re *readout*; the
 // regime label below is a generic indicator. Building-scale Re
@@ -114,10 +113,10 @@ export function computeMetrics(
       id: "forces",
       title: "Forces",
       rows: [
-        { label: "Fd", value: kN(f.Fd_N) },
-        { label: "Fl", value: kN(f.Fl_N) },
-        { label: "Fs", value: kN(f.Fside_N) },
-        { label: "Ftotal", value: kN(f.Ftotal_N) },
+        { label: "Fd", value: formatForce(f.Fd_N) },
+        { label: "Fl", value: formatForce(f.Fl_N) },
+        { label: "Fs", value: formatForce(f.Fside_N) },
+        { label: "Ftotal", value: formatForce(f.Ftotal_N) },
         { label: "Cd", value: f.Cd.toFixed(3) },
         { label: "Cl", value: f.Cl.toFixed(3) },
         { label: "Cs", value: f.Cs.toFixed(3) },
@@ -135,9 +134,9 @@ export function computeMetrics(
       id: "flow",
       title: "Flow conditions",
       rows: [
-        { label: "q", value: `${f.q_Pa.toFixed(3)} Pa` },
+        { label: "q", value: `${formatFixedOrSci(f.q_Pa, 3)} Pa` },
         { label: "Aref", value: `${f.Aref_m2.toFixed(0)} m²` },
-        { label: "U∞", value: `${f.U_inf_mps.toFixed(1)} m/s` },
+        { label: "U∞", value: `${formatFixedOrSci(f.U_inf_mps, 1)} m/s` },
         { label: "Re", value: `${fmtRe(re)} (${flowRegime(re)})` },
         { label: "φ", value: `${phiDeg}°` },
         { label: "θ", value: `${thetaDeg}°` },
@@ -280,7 +279,7 @@ export function computeMetrics(
 
   const badge = {
     label: "Lawson",
-    value: `${ped.category} (p10 ${ped.p10.toFixed(2)} m/s)`,
+    value: `${ped.category} (p10 ${formatFixedOrSci(ped.p10, 2)} m/s)`,
     level: ped.category,
   };
 
