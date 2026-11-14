@@ -50,7 +50,9 @@ export interface ParticleOpts {
   life?: [number, number];
   /** a particle reading |U| below this INSIDE `solid` counts as stuck and is
    *  reseeded (default 0.1 m/s — the one-cell wall band still blends in fluid,
-   *  so only a true-solid interior point reseeds on speed). */
+   *  so only a true-solid interior point reseeds on speed). Whole-flow callers
+   *  pass geometry.ts `flowMinSpeed(uInf)` (1% of U∞) — an absolute floor
+   *  would count a slow-flow particle passing through a HOLE as stuck. */
   minSolidSpeed?: number;
   /** a cut plane (the flow's active plane): when set, particles are seeded ON
    *  it (within the `region`'s in-plane footprint, the SAME `planeExtent` the

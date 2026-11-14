@@ -1191,15 +1191,27 @@
         opacity: 1;
       }
       /* a .reset-view button shrunk to its label (the done row's View; the
-         failed row's Re-run / Fix in SETUP; the active row's Terminate)
-         instead of the 100% width the class defaults to. */
+         failed row's Re-run / Fix in SETUP; the active row's Terminate; the
+         stored row's Delete) instead of the 100% width the class defaults to. */
+      .wb-jobview,
+      .wb-jobterm,
+      .wb-jobdel,
+      .wb-jobacts .reset-view {
+        width: auto;
+        padding: 0.2rem 0.6rem;
+        font-size: 0.76rem;
+      }
+      /* View / Terminate hug the row's left; the stored row's Delete is pinned
+         to the row's top-RIGHT corner — right-aligned in the slot directly
+         under the badge ("done ✓") — instead of the old bottom-left stack
+         beside View (a misclick source). */
       .wb-jobview,
       .wb-jobterm,
       .wb-jobacts .reset-view {
         align-self: flex-start;
-        width: auto;
-        padding: 0.2rem 0.6rem;
-        font-size: 0.76rem;
+      }
+      .wb-jobdel {
+        align-self: flex-end;
       }
       /* the FAILED row's actionable block (SOLVING §8): the classifier's hint
          line + the collapsible raw log + the Re-run / Fix-in-SETUP actions. */

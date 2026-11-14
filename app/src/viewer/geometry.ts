@@ -442,10 +442,26 @@ export function planeSeedGrid(
   return pts;
 }
 
+/** The flow's noise/solid floor (m/s) for a result solved at freestream
+ *  `uInf` — 1% of |U∞|, expressed RELATIVE to the flow instead of absolute.
+ *  The flow renderers (the streamline integrator's `minSpeed`, the quiver's
+ *  solid test, the particle stuck rule) used absolute defaults (0.1 / 0.15
+ *  m/s) that were silently tuned for a ~10 m/s freestream: any result solved
+ *  slower than that — e.g. a 0.001 m/s test run — read below the floor
+ *  everywhere and drew ZERO lines/vectors. The 1e-9 guard keeps a degenerate
+ *  U∞ = 0 from producing a zero floor; the truly-zero voxels (the solid
+ *  interior sample_grid zeroes) still stop a line via the integrator's
+ *  null-direction check, not this floor. At U∞ = 10 m/s this is exactly the
+ *  old streamline default (0.1 m/s), so typical views are unchanged. */
+export function flowMinSpeed(uInf: number): number {
+  return Math.max(1e-9, 0.01 * Math.abs(uInf));
+}
+
 export interface StreamlineOpts {
   /** arc-length step in meters (default 0.5, per .claude/archive/PHASE-1-VIEWER.md) */
   step?: number;
-  /** stop when |U| falls below this (m/s, default 0.1) */
+  /** stop when |U| falls below this (m/s, default 0.1 — whole-flow callers
+   *  pass `flowMinSpeed(uInf)` so slow-solved results still render) */
   minSpeed?: number;
   /** max RK2 steps (default 2000) */
   maxSteps?: number;

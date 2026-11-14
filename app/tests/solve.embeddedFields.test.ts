@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   clearEmbeddedFields,
+  forgetEmbeddedField,
   forgetWorkbenchFields,
   getEmbeddedField,
   rememberWorkbenchFields,
@@ -84,5 +85,38 @@ describe("per-workbench field registry (survives a workbench switch)", () => {
     expect(getEmbeddedField("k1")).toBeDefined();
     expect(getEmbeddedField("k2")?.sidecar).toBe("sidecar:b");
     forgetWorkbenchFields("wb-c");
+  });
+});
+
+describe("forgetEmbeddedField (a deleted result releases its bytes)", () => {
+  beforeEach(() => clearEmbeddedFields());
+
+  it("drops the key from the active map, leaving siblings alone", () => {
+    setEmbeddedField("k1", entry("k1"));
+    setEmbeddedField("k2", entry("k2"));
+    forgetEmbeddedField("k1");
+    expect(getEmbeddedField("k1")).toBeUndefined();
+    expect(getEmbeddedField("k2")?.sidecar).toBe("sidecar:k2");
+  });
+
+  it("also drops it from every per-workbench registry (a re-open can't re-serve it)", () => {
+    rememberWorkbenchFields("wb-a", [["k1", entry("k1")]]);
+    rememberWorkbenchFields("wb-b", [["k1", entry("k1")], ["k3", entry("k3")]]);
+    setEmbeddedField("k1", entry("k1"));
+    forgetEmbeddedField("k1");
+    expect(getEmbeddedField("k1")).toBeUndefined();
+    clearEmbeddedFields(); // a workbench switch
+    restoreWorkbenchFields("wb-a");
+    restoreWorkbenchFields("wb-b");
+    expect(getEmbeddedField("k1")).toBeUndefined(); // gone from both registries
+    expect(getEmbeddedField("k3")?.sidecar).toBe("sidecar:k3"); // sibling kept
+    forgetWorkbenchFields("wb-a");
+    forgetWorkbenchFields("wb-b");
+  });
+
+  it("is a no-op for a key that was never registered (a locally-solved field)", () => {
+    setEmbeddedField("k1", entry("k1"));
+    forgetEmbeddedField("nope");
+    expect(getEmbeddedField("k1")?.sidecar).toBe("sidecar:k1");
   });
 });

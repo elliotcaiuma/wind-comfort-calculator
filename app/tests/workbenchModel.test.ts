@@ -19,6 +19,7 @@ import {
   projectFromJSON,
   projectToJSON,
   projectToFile,
+  removeResults,
   removeObject,
   renameWorkbench,
   sanitizeProject,
@@ -319,6 +320,29 @@ describe("results (finished solve jobs — saved into the workbench; SOLVING-REQ
     const w2 = addResults(w, [rec({ cd: 3.1, at: 3000 })]);
     expect(w2.results).toHaveLength(2);
     expect(w2.results[0]!).toEqual(rec({ cd: 3.1, at: 3000 }));
+  });
+
+  it("removeResults drops the stored record(s) of one combo (the SOLVING row's Delete)", () => {
+    const air = rec();
+    const water = rec({ fluid: FLUID_PRESETS.water, resultKey: "w1", at: 2000 });
+    const w = addResults(addResults(p(), [air]), [water]);
+    const w2 = removeResults(w, comboKey(air));
+    expect(w2.results).toEqual([water]); // the sibling combo survives
+    expect(w2).not.toBe(w); // a new project, the old one untouched
+  });
+
+  it("removeResults is idempotent: an unknown combo returns the same project", () => {
+    const base = addResults(p(), [rec()]);
+    expect(removeResults(base, "no-such-combo")).toBe(base);
+    const empty = p();
+    expect(removeResults(empty, comboKey(rec()))).toBe(empty);
+  });
+
+  it("removeResults drops a record WITH its convergence series — the history dies with the result", () => {
+    const series = [{ iter: 1, residuals: { U: 0.4, p: 0.1, k: 0.3, omega: 1.0 } }];
+    const w = addResults(p(), [rec({ series })]);
+    const w2 = removeResults(w, comboKey(rec()));
+    expect(w2.results).toHaveLength(0);
   });
 
   it("a record's fluid round-trips the .wcc body; a malformed one drops to absent (lenient)", () => {

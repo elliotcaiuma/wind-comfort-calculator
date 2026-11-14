@@ -39,7 +39,9 @@ export interface QuiverOpts {
    *  zeroes a voxel with no CFD cell), so it drops below minSpeed, while a
    *  voxel carrying flow through a HOLE reads |U| ≥ minSpeed and is kept. The
    *  old geometric `solid` bbox drop is gone (2026-11-07) — it erased hole +
-   *  free-space flow the field already distinguishes. */
+   *  free-space flow the field already distinguishes. Whole-flow callers pass
+   *  geometry.ts `flowMinSpeed(uInf)` (1% of U∞) — an absolute floor silently
+   *  drops every vector in a result solved slower than ~10 m/s. */
   minSpeed?: number;
   /** region of interest (FOAM): keep only voxels whose centre is inside it
    *  (inclusive). Bounds both the 3D volume and the in-plane extent to the ROI
@@ -150,7 +152,8 @@ export interface PlaneQuiverOpts {
   step?: number;
   /** drop vectors with |U| below this (m/s; default 0.15). Same field-decides
    *  semantics as QuiverOpts.minSpeed: a dead seed (solid) drops, a flowing one
-   *  (a hole) is kept — no geometric bbox drop. */
+   *  (a hole) is kept — no geometric bbox drop. Whole-flow callers pass
+   *  geometry.ts `flowMinSpeed(uInf)` (1% of U∞) — see QuiverOpts.minSpeed. */
   minSpeed?: number;
   /** region of interest (FOAM): bounds the in-plane footprint (via planeSeedGrid)
    *  AND filters each seed to stay inside it. Required — the custom-plane quiver

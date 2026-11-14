@@ -68,3 +68,16 @@ export function restoreWorkbenchFields(workbenchId: string): void {
 export function forgetWorkbenchFields(workbenchId: string): void {
   byWorkbench.delete(workbenchId);
 }
+
+/** Forget ONE embedded field by result key — from the active map AND every
+ *  per-workbench registry — called when that key's result is DELETED from the
+ *  workbench (the SOLVING row's Delete): the field's bytes are then resident in
+ *  memory for the rest of the session on behalf of a result that no longer
+ *  exists, and a re-open of a file workbench would re-serve the stale entry.
+ *  A no-op when the key was never registered (a locally-solved field has no
+ *  embedded entry — its bytes live in the on-disk staged cache, which the
+ *  browser can't delete anyway). */
+export function forgetEmbeddedField(key: string): void {
+  map.delete(key);
+  for (const m of byWorkbench.values()) m.delete(key);
+}

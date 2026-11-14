@@ -198,6 +198,18 @@ export function addResults(p: WorkbenchProject, records: SolvedJob[]): Workbench
   return changed ? { ...p, results: next } : p;
 }
 
+/** Drop the stored results for one combo (the SOLVING row's Delete,
+ *  2026-11-14): every record whose `comboKey` equals `key` is removed —
+ *  normally exactly one, since `addResults` upserts per combo. Idempotent:
+ *  returns the same object when nothing matched (the pattern `markSetupDone`
+ *  sets). The row's convergence series lives IN the record, so deleting the
+ *  result deletes the plottable history too — the row itself disappears from
+ *  `solveRows` once no live job for the combo remains. */
+export function removeResults(p: WorkbenchProject, key: string): WorkbenchProject {
+  const next = p.results.filter((r) => comboKey(r) !== key);
+  return next.length === p.results.length ? p : { ...p, results: next };
+}
+
 /** Mark the walkthrough step done — the user opened the SETUP detail. Idempotent
  *  (returns the same object when already set). */
 export function markSetupDone(p: WorkbenchProject): WorkbenchProject {

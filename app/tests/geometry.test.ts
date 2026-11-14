@@ -8,6 +8,7 @@ import {
   entryFace,
   entryFaceSeeds,
   foamToThree,
+  flowMinSpeed,
   gridCount,
   gridPositions,
   growAxis,
@@ -341,6 +342,49 @@ describe("growAxis", () => {
     // that the shared regionBox / axisSeedPlane seam relies on.
     expect(lo).toBeCloseTo(2.25, 6);
     expect(hi).toBeCloseTo(4.25, 6);
+  });
+});
+
+describe("flowMinSpeed: the flow's noise floor is RELATIVE to the freestream", () => {
+  it("is 1% of |U∞|", () => {
+    expect(flowMinSpeed(10)).toBeCloseTo(0.1, 12); // = the old absolute default
+    expect(flowMinSpeed(0.001)).toBeCloseTo(1e-5, 12);
+  });
+
+  it("uses |U∞|, so a negative freestream can't give a negative floor", () => {
+    expect(flowMinSpeed(-10)).toBeCloseTo(0.1, 12);
+  });
+
+  it("guards a degenerate U∞ = 0 with 1e-9 (never a zero floor)", () => {
+    expect(flowMinSpeed(0)).toBe(1e-9);
+  });
+
+  // The 2026-11-14 regression: a 0.001 m/s sphere run drew NOTHING — every
+  // seed read below the absolute 0.1 m/s default, so every streamline came
+  // back as a one-point line the renderer skips.
+  describe("at the integrator (the 0.001 m/s regression)", () => {
+    const slow = (): UniformField => {
+      const dims: [number, number, number] = [20, 20, 20];
+      const n = dims[0]! * dims[1]! * dims[2]!;
+      const values = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) values[i * 3] = 0.001;
+      return { origin: [0, 0, 0], spacing: [1, 1, 1], dims, values, channels: 3 };
+    };
+    const seed: Vec3 = [10, 10, 10];
+
+    it("integrates a uniform 0.001 m/s flow with the relative floor", () => {
+      const r = integrateStreamline(slow(), seed, {
+        minSpeed: flowMinSpeed(0.001),
+        maxSteps: 50,
+      });
+      expect(r.points.length).toBeGreaterThan(3);
+      expect(r.speeds[0]!).toBeCloseTo(0.001, 5);
+    });
+
+    it("documents the old bug: under the absolute 0.1 default the same flow is a 1-point line", () => {
+      const r = integrateStreamline(slow(), seed, { maxSteps: 50 });
+      expect(r.points.length).toBe(1);
+    });
   });
 });
 

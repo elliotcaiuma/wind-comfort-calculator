@@ -67,6 +67,7 @@ import {
   entryFaceSeeds,
   foamToThree,
   flowDirection,
+  flowMinSpeed,
   inRegion,
   integrateStreamline,
   planeSeedGrid,
@@ -492,6 +493,10 @@ async function main(): Promise<void> {
         // a 2 m object integrates at 0.024 m/step so the paths read smooth at
         // its size; maxSteps 2000 keeps the same relative max path length.
         step: 0.5 * k,
+        // the noise floor RELATIVE to this flow's U∞ (1%): the old absolute
+        // 0.1 default was a 10 m/s number and silently drew nothing for any
+        // result solved slower (the 0.001 m/s sphere ran all 1-point lines).
+        minSpeed: flowMinSpeed(v.entry.speed),
         solid: v.bbox,
         region: v.region,
         ...(planeNormal ? { planeNormal } : {}),
@@ -514,10 +519,15 @@ async function main(): Promise<void> {
         // layer exists to read — planeQuiverSamples seeds a grid on the plane).
         ? planeQuiverSamples(v.vel, v.plane!, {
             step: quiverStep(v.f.density),
+            // solid test RELATIVE to this flow's U∞ (1%) — the old absolute
+            // 0.15 default assumed a ~10 m/s flow and dropped every vector in
+            // a slower-solved result (same blind spot as the streamline floor).
+            minSpeed: flowMinSpeed(v.entry.speed),
             region: v.region,
           })
         : quiverSamples(v.vel, {
             step: quiverStep(v.f.density),
+            minSpeed: flowMinSpeed(v.entry.speed),
             // bound to the ROI (full domain by default — where the streamlines
             // reach); on a plane, pin the held axis to the snapped layer.
             region: v.region,
@@ -625,7 +635,17 @@ async function main(): Promise<void> {
     // a specific plane confines the dust to it; "3d" keeps the 3-D volume.
     const plane = flowPlaneOf(v);
     particlePlane = plane;
-    const opts = { solid: v.bbox, ...(plane ? { plane } : {}) };
+    // minSolidSpeed RELATIVE to the particle U∞ (1%): the old absolute 0.1
+    // default would count a slow-flow particle passing through a HOLE as
+    // stuck and reseed it. ONE floor for the whole particle life — the
+    // warmup/seed stuck rule and the per-frame stuck rule (stepParticlesFrame)
+    // both use flowMinSpeed(particleUInf), so reseeding behaviour can't change
+    // between the first frame and the next.
+    const opts = {
+      solid: v.bbox,
+      minSolidSpeed: flowMinSpeed(particleUInf),
+      ...(plane ? { plane } : {}),
+    };
     particles = makeParticles(n, v.region, Math.random, opts);
     // warmup read (dt 0): populate each particle's speed/dir from the field so
     // the first draw is coloured (not a blue flash) + reseed any that landed in
@@ -665,6 +685,7 @@ async function main(): Promise<void> {
         Math.random,
         {
           solid: particleSolid ?? undefined,
+          minSolidSpeed: flowMinSpeed(particleUInf),
           ...(particlePlane ? { plane: particlePlane } : {}),
         }
       );

@@ -112,6 +112,7 @@ import {
   projectToFile,
   parseFileBody,
   latestDoneKey,
+  removeResults,
   removeObject,
   renameWorkbench,
   sanitizeProject,
@@ -149,6 +150,7 @@ import {
 } from "../solve/contract";
 import {
   clearEmbeddedFields,
+  forgetEmbeddedField,
   forgetWorkbenchFields,
   getEmbeddedField,
   rememberWorkbenchFields,
@@ -2708,6 +2710,22 @@ export function makeWorkbench(
     return null;
   }
 
+  /** True while a job for this combo is still in flight — pending (unbound),
+   *  bound with no state yet, or bound/active with a non-terminal phase. A
+   *  result deleted now would just be RESURRECTED by `persistSolvedJob`'s
+   *  completion upsert, so the row's Delete hides for as long as this holds.
+   *  A TERMINAL job (done/failed — incl. the run's last job, which keeps its
+   *  slot) is over: it can't write the record back, so it doesn't block. */
+  function comboInFlight(k: string): boolean {
+    for (const s of queue.pending) if (comboKey(s) === k) return true;
+    for (const [jobId, s] of queue.specs) {
+      if (comboKey(s) !== k) continue;
+      const st = queue.results.get(jobId);
+      if (!st || !isTerminalPhase(st.phase)) return true;
+    }
+    return false;
+  }
+
   /** One SOLVING row: a job of the selected object — a live (this run) state
    *  and/or the object's stored record for the same combo. */
   interface SolveRowModel {
@@ -2842,6 +2860,44 @@ export function makeWorkbench(
     badge.textContent = text;
     head.append(name, badge);
     row.appendChild(head);
+
+    // The row's Delete (2026-11-14): drop this combo's stored result(s) from
+    // the workbench. A `window.confirm` popup guards it first — deleting is
+    // the user's call, never a misclick. Shown whenever a stored record
+    // exists and NO job for the same combo is still in flight (queued or
+    // live — `comboInFlight`): a running/queued job is Terminate's territory,
+    // and its own completion upsert (`persistSolvedJob`) would resurrect a
+    // deleted result, contradicting the "can't be undone" warning.
+    // Placement (user, 2026-11-14): the row's top-RIGHT corner — the
+    // right-aligned slot directly under the badge ("done ✓") — instead of the
+    // old bottom-left stack beside View. The result it deletes is the one the
+    // badge names, and the corner sits clear of the row's click path + the
+    // View button, so it is found when wanted and never hit by accident.
+    if (m.record && !comboInFlight(m.key)) {
+      const del = actionBtn("Delete");
+      del.classList.add("wb-jobdel");
+      del.title = "delete this job's stored result from the workbench";
+      del.addEventListener("click", (e) => {
+        e.stopPropagation(); // not a plot selection
+        if (
+          !window.confirm(
+            `Delete this result?\n\n${m.spec.objectName} · ${m.spec.speed} m/s · θ ${m.spec.thetaDeg}° · φ ${m.spec.phiDeg}° · ${fluidLabel(m.spec.fluid)}\n\nThe stored result (and its convergence history) is removed from this workbench — it leaves SOLVING and the Gallery, and the next .wcc save no longer embeds its field. A copy of the field stays in this machine's local cache (deleting here can't reach it). This can't be undone.`
+          )
+        )
+          return;
+        del.disabled = true; // the re-render replaces the row
+        const a = active; // the row rendered from it, so it's set — TS just can't see that
+        if (!a) return;
+        a.project = removeResults(a.project, m.key);
+        // The result's field bytes are session state it owned — release them
+        // too, so a deleted result doesn't hold ~10–30 MB resident (and a
+        // file-workbench re-open can't re-serve the stale entry).
+        forgetEmbeddedField(m.key);
+        FIELD_EMBED_CACHE.delete(m.key);
+        persistThenRender();
+      });
+      row.appendChild(del);
+    }
 
     const st = document.createElement("div");
     const failed = m.live ? m.live.phase === "failed" : m.record?.status === "failed";
