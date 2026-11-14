@@ -342,10 +342,16 @@ export interface SolvedView {
   results: SolvedJob[];
 }
 
+/** Which workbench view `select` lands on: `"object"` (Object detail — the
+ *  default) or `"solve"` (SOLVING — the Viewer's solved-view Re-solve button). */
+export type WorkbenchLanding = "object" | "solve";
+
 export interface WorkbenchHandle {
   refresh: () => Promise<void>;
-  /** The Viewer's object-mode Simulate: land on the object in the Object detail. */
-  select: (objectId: string) => void;
+  /** The Viewer's object-mode hand-off: select the object and land on the named
+   *  workbench view (default `"object"` — Object detail). If the object lives in
+   *  an archived (not currently open) workbench, that workbench is loaded first. */
+  select: (objectId: string, landing?: WorkbenchLanding) => void;
   /** A .wcc picked from disk (File System Access, `<input>` fallback) — or
    *  null when the user cancelled. Shared by the Workbench tab's Open-file
    *  flow and the Gallery's Upload-workbench button. */
@@ -597,6 +603,7 @@ export function makeWorkbench(
   let selectedId: string | null = null; // the highlighted / previewed object
   let wantScroll: string | null = null; // one-shot: scroll that object into view
   let pendingSelect: string | null = null; // select() before the first refresh
+  let pendingLanding: WorkbenchLanding = "object"; // its landing view
   let archiveOpen = false;
   // The stamped half of the save-state rule: true while any object's LIVE
   // BakeConfig is newer than the stamp the last Save (or load) recorded —
@@ -1340,8 +1347,10 @@ export function makeWorkbench(
     }
     if (pendingSelect) {
       const want = pendingSelect;
+      const landing = pendingLanding;
       pendingSelect = null;
-      void resolveSelect(want);
+      pendingLanding = "object";
+      void resolveSelect(want, landing);
     }
     render();
   }
@@ -2419,17 +2428,21 @@ export function makeWorkbench(
   }
 
   // ── SECTION: select — the Viewer's object-mode Simulate hand-off (§12) ──
-  function applySelect(objectId: string): void {
+  function applySelect(objectId: string, landing: WorkbenchLanding = "object"): void {
     if (!requireActive().project.objectIds.includes(objectId)) return;
     selectedId = objectId;
     wantScroll = objectId;
-    view = "object";
+    view = landing;
+    // landing on SOLVING: the run row's dropdown selects the object too, so
+    // the hand-off lands on it (renderSolve's mesh gate still owns the
+    // solvable fallback if its mesh went stale)
+    if (landing === "solve") solveSelId = objectId;
     render();
   }
 
-  async function resolveSelect(objectId: string): Promise<void> {
+  async function resolveSelect(objectId: string, landing: WorkbenchLanding = "object"): Promise<void> {
     if (requireActive().project.objectIds.includes(objectId)) {
-      applySelect(objectId);
+      applySelect(objectId, landing);
       return;
     }
     const records = await workbenchStore.list();
@@ -2438,7 +2451,7 @@ export function makeWorkbench(
       const p = projectOfRecord(r);
       if (p?.objectIds.includes(objectId)) {
         await loadFlow(r);
-        applySelect(objectId);
+        applySelect(objectId, landing);
         return;
       }
     }
@@ -4363,12 +4376,13 @@ export function makeWorkbench(
   // ── SECTION: handle — the WorkbenchHandle return object ──
   return {
     refresh,
-    select(objectId: string): void {
+    select(objectId: string, landing: WorkbenchLanding = "object"): void {
       if (!active) {
         pendingSelect = objectId;
+        pendingLanding = landing;
         return;
       }
-      void resolveSelect(objectId);
+      void resolveSelect(objectId, landing);
     },
     pickFile: pickWorkbenchFile,
     importWorkbench: importWorkbenchFile,

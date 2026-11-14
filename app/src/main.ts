@@ -1037,9 +1037,9 @@ async function main(): Promise<void> {
 
   // The object-mode top-bar block (solved views only — the mesh-only "object"
   // mode was retired with the per-object gallery cards): the object's name + a
-  // "Re-solve" button that routes to the Workbench with this object pre-selected
-  // (the batch solve runs there — the Solve panel, streamed over the SSE
-  // contract, e.g. under different conditions).
+  // "Re-solve" button that routes to the Workbench's SOLVING view with this
+  // object pre-selected (the batch solve runs there — the Solve panel,
+  // streamed over the SSE contract, e.g. under different conditions).
   // ── § object-mode block — the upload / preview / select UI + Re-solve routing (objectMode DOM) ──
   function setObjectModeBlock(name: string): void {
     objectMode.replaceChildren();
@@ -1057,7 +1057,7 @@ async function main(): Promise<void> {
     sim.addEventListener("click", () => {
       const id = currentObjectId;
       if (!id) return;
-      workbench.select(id);
+      workbench.select(id, "solve");
       showPage(targetPage({ type: "simulate-object" }));
     });
     objectMode.append(label, nameEl);

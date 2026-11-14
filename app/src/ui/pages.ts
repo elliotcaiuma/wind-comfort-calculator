@@ -17,7 +17,7 @@ export const DEFAULT_PAGE: Page = "gallery";
 export type PageAction =
   | { type: "nav"; page: Page } // a top-bar tab was chosen
   | { type: "view-object" } // "View" on a gallery card -> open it in the Viewer
-  | { type: "simulate-object" }; // solved view's "Re-solve" -> Workbench (pre-select the object)
+  | { type: "simulate-object" }; // solved view's "Re-solve" -> Workbench (the object pre-selected, landed on SOLVING)
 
 /** Which page an action lands on. Centralizes the "action -> page" mapping so
  *  nav.ts and gallery.ts agree (and it stays node-testable). */
