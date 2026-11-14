@@ -195,8 +195,36 @@ def reference_frame(
 def projected_area(
     d: tuple, Lx: float, Ly: float, Lz: float
 ) -> float:
-    """Building area projected onto the plane normal to the flow direction."""
+    """Axis-aligned-box area projected onto the plane normal to the flow
+    direction. Exact for the registry's box buildings; WRONG for curved /
+    non-box shapes (a sphere of diameter D reads D², not π·D²/4) — uploaded
+    geometry uses mesh_projected_area instead."""
     return abs(d[0]) * Ly * Lz + abs(d[1]) * Lx * Lz + abs(d[2]) * Lx * Ly
+
+
+def mesh_projected_area(
+    verts: list, faces: list, d: tuple
+) -> float:
+    """True projected area of a triangle mesh onto the plane normal to unit
+    vector `d` — the correct Aref for any convex shape, not just a box.
+
+    For a closed surface, A = (1/2)·∮|n̂·d| dA. Per triangle, |e1×e2| = 2·area
+    and (e1×e2)·d = 2·area·(n̂·d), so summing |(e1×e2)·d| over every face gives
+    2·∮|n̂·d| dA and the (1/4) front factor yields exactly ∮|n̂·d| dA / 2 — the
+    conventional projected (frontal) area. A sphere of diameter D gives π·D²/4,
+    where the box formula over-reports D² (×4/π ≈ 1.273, so Cd reads π/4 ≈ 0.785
+    too small — the v=0.001 sphere bug).
+    """
+    total = 0.0
+    for (i, j, k) in faces:
+        v0, v1, v2 = verts[i], verts[j], verts[k]
+        e1 = (v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])
+        e2 = (v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2])
+        cx = e1[1] * e2[2] - e1[2] * e2[1]
+        cy = e1[2] * e2[0] - e1[0] * e2[2]
+        cz = e1[0] * e2[1] - e1[1] * e2[0]
+        total += abs(cx * d[0] + cy * d[1] + cz * d[2])
+    return 0.25 * total
 
 
 def turbulence(u_inf: float) -> tuple[float, float, float]:
@@ -457,7 +485,14 @@ def prepare(args: argparse.Namespace) -> Path:
     d, lift, side = reference_frame(args.az, args.el)
     u_vec = tuple(args.speed * c for c in d)
     k, omega, nut = turbulence(args.speed)
-    aref = projected_area(d, Lx, Ly, Lz)
+    if stl_verts is not None:
+        # Uploaded geometry: use the MESH's true projected area (a sphere is
+        # π·D²/4, not the box D²). Registry box buildings keep the exact box
+        # formula — identical result for a box, but the mesh path generalises
+        # to any shape.
+        aref = mesh_projected_area(stl_verts, stl_faces, d)
+    else:
+        aref = projected_area(d, Lx, Ly, Lz)
     cofr = (0.0, 0.0, 0.5 * (zmin + zmax))  # force CoR at the placed body centre
     if args.float < 0:
         sys.exit(

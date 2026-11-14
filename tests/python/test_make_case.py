@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import struct
 import subprocess
@@ -65,6 +66,70 @@ def test_projected_area():
         mk.projected_area(d90, **TOWER),
         (TOWER["Lx"] * TOWER["Lz"] + TOWER["Lx"] * TOWER["Ly"]) * np.sin(np.pi / 4),
     )
+
+
+def _unit_cube_mesh():
+    """8 verts + 12 triangles of the unit cube (same geometry as _CUBE_PLY)."""
+    verts = [
+        (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0),
+        (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1),
+    ]
+    faces = [
+        (0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7),
+        (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
+        (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7),
+    ]
+    return verts, faces
+
+
+def _uv_sphere(r=1.0, n_theta=64, n_phi=32):
+    """A triangulated sphere (lat-long), for the curved-shape Aref test."""
+    verts = [(0.0, 0.0, r)]
+    for i in range(1, n_phi):
+        phi = math.pi * i / n_phi
+        z = r * math.cos(phi)
+        rr = r * math.sin(phi)
+        for j in range(n_theta):
+            th = 2.0 * math.pi * j / n_theta
+            verts.append((rr * math.cos(th), rr * math.sin(th), z))
+    verts.append((0.0, 0.0, -r))
+    bottom = len(verts) - 1
+    faces = []
+    for j in range(n_theta):
+        jn = (j + 1) % n_theta
+        faces.append((0, 1 + j, 1 + jn))  # top fan
+    for i in range(n_phi - 2):
+        base = 1 + i * n_theta
+        nxt = 1 + (i + 1) * n_theta
+        for j in range(n_theta):
+            jn = (j + 1) % n_theta
+            faces.append((base + j, nxt + j, nxt + jn))
+            faces.append((base + j, nxt + jn, base + jn))
+    for j in range(n_theta):
+        jn = (j + 1) % n_theta
+        faces.append((1 + (n_phi - 2) * n_theta + j, bottom, 1 + (n_phi - 2) * n_theta + jn))
+    return verts, faces
+
+
+def test_mesh_projected_area_matches_box_for_a_cube():
+    # For a box the mesh formula must reduce to the box formula exactly — this
+    # is the generalisation guard: the mesh path can't change a box building's
+    # Aref (the registry path is untouched, so they must agree).
+    verts, faces = _unit_cube_mesh()
+    for d in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
+        assert mk.mesh_projected_area(verts, faces, d) == pytest.approx(
+            mk.projected_area(d, 1.0, 1.0, 1.0), abs=1e-12
+        )
+
+
+def test_mesh_projected_area_sphere_is_pi_r2_not_box():
+    # The v=0.001 sphere bug: the box formula reads D² (4.0 for r=1) where the
+    # true frontal area is π·r² (≈3.14). mesh_projected_area must return π·r²,
+    # and the ratio to the box is π/4 ≈ 0.785 — exactly the factor Cd was low by.
+    verts, faces = _uv_sphere(r=1.0)
+    a = mk.mesh_projected_area(verts, faces, (1, 0, 0))
+    assert a == pytest.approx(math.pi, rel=0.02)      # π·r² for a unit sphere
+    assert a < 4.0 - 0.1                               # clearly not the box D²
 
 
 def test_turbulence_reference_values():

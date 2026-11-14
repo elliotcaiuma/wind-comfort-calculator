@@ -108,9 +108,19 @@ function makeLabelSprite(text: string, color: number): THREE.Sprite | null {
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   ctx.scale(ss, ss);
-  ctx.font = "600 24px system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  // The pill (3..137 px) leaves ~120 px of usable text width. A long label —
+  // "drag 1.00e-6 N" on a tiny sphere, or "drag 134.4 kN" on the tower — overflows
+  // the fixed 24 px bold font and clips the word ("drag" → "rag"). Measure and
+  // shrink the font until it fits, so the whole label always renders.
+  const MAX_TEXT_W = 120;
+  let fontPx = 24;
+  ctx.font = `600 ${fontPx}px system-ui, sans-serif`;
+  while (ctx.measureText(text).width > MAX_TEXT_W && fontPx > 12) {
+    fontPx -= 1;
+    ctx.font = `600 ${fontPx}px system-ui, sans-serif`;
+  }
   ctx.fillStyle = "rgba(16, 20, 24, 0.78)";
   roundRect(ctx, 3, 5, 134, 34, 7);
   ctx.fill();
