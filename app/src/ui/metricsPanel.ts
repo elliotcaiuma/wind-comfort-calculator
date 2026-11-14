@@ -124,7 +124,12 @@ export function computeMetrics(
       ],
     });
 
-    const re = reynolds(f.U_inf_mps, f.lRef_m);
+    // Re uses the fluid's OWN ν (μ/ρ) so the Re row stays consistent with the
+    // "Fluid phase" ν readout rendered right below it — a water/custom result
+    // must not be ranked against air's 1.5e-5. Falls back to air (the solver's
+    // standard fluid) when the caller has no fluid context.
+    const nu = fluid ? kinematicViscosity(fluid) : NU_AIR;
+    const re = reynolds(f.U_inf_mps, f.lRef_m, Number.isNaN(nu) ? NU_AIR : nu);
     const { thetaDeg, phiDeg } = windThetaPhi(entry.az, entry.el);
     sections.push({
       id: "flow",

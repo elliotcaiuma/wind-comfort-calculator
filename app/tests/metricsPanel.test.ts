@@ -107,6 +107,20 @@ describe("computeMetrics: forces to 3-decimal kN + C-coeffs (sidecar match)", ()
   });
 });
 
+describe("computeMetrics: Re uses the fluid's own ν (not hardcoded air)", () => {
+  it("water result ranks Re against water's ν, not air's", () => {
+    const m = byLabel(computeMetrics(entry, ped, cp, FLUID_PRESETS.water).sections);
+    // air would be 10·50/1.5e-5 ≈ 3.3e7; water ν ≈ 1.004e-6 → Re ≈ 5.0e8
+    expect(m("Re")).toBe("5.0e8 (turbulent)");
+    // and the fluid section reports the same ν the Re was ranked against
+    expect(m("ν")).toBe("1.00e-6 m²/s");
+  });
+  it("no fluid context falls back to air ν (unchanged behaviour)", () => {
+    const m = byLabel(computeMetrics(entry, ped, cp).sections);
+    expect(m("Re")).toBe("3.3e7 (turbulent)");
+  });
+});
+
 describe("computeMetrics: Lawson badge, Cp stats, momentum diagnostic", () => {
   const data = computeMetrics(entry, ped, cp);
   it("badge carries the Lawson category + p10 speed", () => {
