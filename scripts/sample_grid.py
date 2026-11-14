@@ -47,10 +47,15 @@ uses). The containing cell is found by testing the voxel against every
 face plane of the cell's polyhedron; the expected sign of each face
 distance is taken from the cell centroid (winding-agnostic — OpenFOAM
 face windings are owner-relative, so raw face normals are mixed inside
-a cell). Works for hex/wedge/penta/snapped cells alike. Degenerate
-candidate sets (refinement transitions, fewer than 2 cells at the
-corner, query outside the candidate-center box) fall back to the
-containing cell's own value.
+a cell). Works for hex/wedge/penta/snapped cells alike. The "min vs
+max" center grouping along each axis is a midpoint split (NOT isclose):
+cell centers are face-centroid averages and carry ~1e-4 float jitter,
+larger than isclose's tolerance, so an isclose split matched no cell and
+made every weight the max-side weight — the weights summed to ~N instead
+of 1 and the value was extrapolated ~N×. Degenerate candidate sets
+(refinement transitions, more/fewer than 2 cells at the corner, query
+outside the candidate-center box, or weights that don't sum to 1) fall
+back to the containing cell's own value.
 """
 from __future__ import annotations
 
@@ -518,9 +523,21 @@ def sample_values(
                 continue
             qa = qs[g][:, ax]
             wa = (mx - qa) / (mx - mn)  # weight of the min-center side
-            is_min = np.isclose(ct[:, ax], mn)
+            # Split "min" vs "max" center by the midpoint, NOT np.isclose —
+            # cell centers carry ~1e-4 float jitter (face-centroid averaging),
+            # larger than isclose's tolerance, so isclose matched no cell and
+            # every cell took the 1-wa weight: the weights summed to ~N instead
+            # of 1, extrapolating the value ~7x (the sphere's far field read
+            # 66 m/s where the true field is 10 m/s). The midpoint split is
+            # jitter-safe (jitter << the ~cell-size gap to the midpoint).
+            is_min = ct[:, ax] <= (mn + mx) / 2.0
             w *= np.where(is_min[None, :], wa[:, None], 1.0 - wa[:, None])
             ok &= (qa > mn - 1e-9) & (qa < mx + 1e-9)
+        # A degenerate lattice (refinement transition / hanging node) has more
+        # than two center values per axis, so the trilinear weights don't sum
+        # to 1 — the value would be inflated. Fall back to the containing
+        # cell's own value there too (a clean 2x2x2 lattice sums to exactly 1).
+        ok &= np.isclose(w.sum(axis=1), 1.0, rtol=1e-3, atol=1e-3)
         wv = w @ values[cand]
         fb = values[a[g]]
         if values.ndim == 2:

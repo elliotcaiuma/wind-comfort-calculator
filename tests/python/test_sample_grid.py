@@ -463,3 +463,111 @@ def test_read_field_binary_scalar(tmp_path):
     arr = sg._read_field(path)
     assert arr.shape == (3,)
     assert np.allclose(arr, [1.0, -2.5, 3.25])
+
+
+def _cube_lattice(jitter: float = 0.0):
+    """A clean 2x2x2 hex block (27 vertices at {0,1,2}^3, 8 cells, centers at
+    {0.5,1.5}^3) as the raw adjacency arrays `sample_values` consumes, with
+    the cell centers optionally perturbed by gaussian `jitter` (the ~1e-4
+    face-centroid jitter snappyHexMesh cells carry)."""
+    def pid(i, j, k):
+        return (k * 3 + j) * 3 + i
+    def cid(i, j, k):
+        return (k * 2 + j) * 2 + i
+    points = np.array(
+        [(float(i), float(j), float(k)) for k in range(3) for j in range(3) for i in range(3)]
+    )
+    cv_off, cv = [0], []
+    for k in range(2):
+        for j in range(2):
+            for i in range(2):
+                cv += [
+                    pid(i, j, k), pid(i + 1, j, k), pid(i + 1, j + 1, k), pid(i, j + 1, k),
+                    pid(i, j, k + 1), pid(i + 1, j, k + 1), pid(i + 1, j + 1, k + 1), pid(i, j + 1, k + 1),
+                ]
+                cv_off.append(cv_off[-1] + 8)
+    vc_off, vc = [0], []
+    for k in range(3):
+        for j in range(3):
+            for i in range(3):
+                cells = [
+                    cid(ci, cj, ck)
+                    for ck in range(max(0, k - 1), min(1, k) + 1)
+                    for cj in range(max(0, j - 1), min(1, j) + 1)
+                    for ci in range(max(0, i - 1), min(1, i) + 1)
+                ]
+                vc += sorted(cells)
+                vc_off.append(vc_off[-1] + len(cells))
+    centers = np.array(
+        [(i + 0.5, j + 0.5, k + 0.5) for k in range(2) for j in range(2) for i in range(2)],
+        dtype=float,
+    )
+    if jitter:
+        rng = np.random.default_rng(0)
+        centers = centers + rng.normal(0.0, jitter, centers.shape)
+    return (
+        points,
+        np.array(cv_off, dtype=np.int64),
+        np.array(cv, dtype=np.int64),
+        np.array(vc_off, dtype=np.int64),
+        np.array(vc, dtype=np.int64),
+        centers,
+    )
+
+
+def test_sample_values_jittered_centers_linear_field():
+    """Regression (2026-11-14): ~1e-4 center jitter must NOT break the
+    min/max grouping. The old `np.isclose(ct, mn)` matched no cell in a
+    jittered cluster (jitter > isclose tolerance), so every cell took the
+    max-side weight — the weights summed to ~8 instead of 1 and a uniform
+    10 m/s far field read ~80 m/s (the sphere's "way too colourful" noise).
+    U = position at each cell's TRUE center (the field is physical; only the
+    computed center coordinate jitters), so the trilinear blend must recover
+    the query point itself — a wrong grouping either inflates it (~8x) or
+    falls back to a neighbour center (1.5,1.5,1.5), both far from the answer."""
+    points, cv_off, cv, vc_off, vc, centers = _cube_lattice(jitter=1e-4)
+    true_centers = _cube_lattice(jitter=0.0)[5]  # the physical field U = position
+    # query near the interior corner (1,1,1), contained in cell (1,1,1)=7,
+    # whose nearest corner is shared by all 8 cells.
+    out = sg.sample_values(
+        np.array([[1.2, 1.1, 1.1]]), points, cv_off, cv, vc_off, vc, centers, true_centers,
+        np.array([7]),
+    )
+    assert np.allclose(out[0], (1.2, 1.1, 1.1), atol=1e-3)
+
+
+def test_sample_values_clean_lattice_linear_field():
+    """The same 2x2x2 lattice WITHOUT jitter, a linear U = position field:
+    the trilinear blend at (1.2,1.1,1.1) must equal the position itself
+    (the partition of unity is exact on a clean lattice)."""
+    points, cv_off, cv, vc_off, vc, centers = _cube_lattice()
+    values = centers.copy()  # U = position at each center
+    out = sg.sample_values(
+        np.array([[1.2, 1.1, 1.1]]), points, cv_off, cv, vc_off, vc, centers, values,
+        np.array([7]),
+    )
+    assert np.allclose(out[0], (1.2, 1.1, 1.1), atol=1e-6)
+
+
+def test_sample_values_nonuniform_corner_falls_back():
+    """The weight-sum guard: a corner shared by a NON-uniform cell set (a
+    hanging node — here 7 of the 8 lattice cells, one refined neighbour
+    missing) is not a 2x2x2 lattice, so the trilinear weights don't sum to
+    1. The guard must fall back to the containing cell's own value — never
+    inflate it. (Without the guard the 7-cell blend would extrapolate the
+    field the same way the isclose bug did.)"""
+    points, cv_off, cv, vc_off, vc, centers = _cube_lattice()
+    values = centers.copy()  # U = position at each center
+    # interior corner (1,1,1) = vertex 13, shared by all 8 cells; drop its last
+    # cell so the candidate set is a degenerate 7-cell lattice.
+    start, end = vc_off[13], vc_off[14]
+    assert vc[start:end].size == 8
+    vc2 = np.delete(vc, start + 7)  # drop the 8th cell of this corner's list
+    vc_off2 = vc_off.copy()
+    vc_off2[14:] -= 1  # every later vertex's cell-list start shifts down by 1
+    out = sg.sample_values(
+        np.array([[1.2, 1.1, 1.1]]), points, cv_off, cv, vc_off2, vc2, centers, values,
+        np.array([7]),
+    )
+    # nearest-cell fallback: cell 7's center (1.5,1.5,1.5), NOT an inflated blend
+    assert np.allclose(out[0], (1.5, 1.5, 1.5), atol=1e-6)
