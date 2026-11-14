@@ -1038,7 +1038,7 @@ export function makeWorkbench(
     const parts = [`${mesh.cells.toLocaleString("en-US")} cells`];
     if (mesh.max_skewness !== undefined) parts.push(`max skewness ${mesh.max_skewness.toFixed(2)}`);
     parts.push(
-      `base/wake/surface ${mesh.base.toFixed(2)}/${mesh.wake.toFixed(2)}/${mesh.surface.toFixed(2)} m`
+      `base/wake/surface ${formatMetres(mesh.base)}/${formatMetres(mesh.wake)}/${formatMetres(mesh.surface)} m`
     );
     parts.push(mesh.method);
     return parts.join(" · ");
