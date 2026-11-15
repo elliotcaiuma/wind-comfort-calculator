@@ -45,8 +45,11 @@ export interface ParticleOpts {
    *  velocity-aware solid rule the streamline integrator's `solid` uses. */
   solid?: BBox;
   /** sim-seconds a particle lives before reseed, drawn from [lo, hi] (default
-   *  [1.5, 4] — long enough to cross a large part of the domain, short enough
-   *  that a recirculation particle doesn't park forever). */
+   *  [1.5, 4] — the FALLBACK for callers with no freestream to derive a band
+   *  from). Whole-flow callers pass geometry.ts
+   *  `particleLifeBand(region, dir, uInf)` — the domain traverse time — so a
+   *  particle always lives long enough to cross the WHOLE domain once, no
+   *  matter how small uInf or how large the speed multiplier. */
   life?: [number, number];
   /** a particle reading |U| below this INSIDE `solid` counts as stuck and is
    *  reseeded (default 0.1 m/s — the one-cell wall band still blends in fluid,

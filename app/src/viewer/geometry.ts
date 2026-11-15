@@ -457,6 +457,42 @@ export function flowMinSpeed(uInf: number): number {
   return Math.max(1e-9, 0.01 * Math.abs(uInf));
 }
 
+/** The distance (m) a freestream particle travels through `region` along the
+ *  unit wind direction `dir` — the domain's extent projected onto the flow
+ *  (Σ dim_i·|dir_i|): the path a freestream particle takes from one face of
+ *  the box to the other, whatever the wind's angle. */
+export function domainPath(region: BBox, dir: Vec3): number {
+  return (
+    (region.max[0]! - region.min[0]!) * Math.abs(dir[0]!) +
+    (region.max[1]! - region.min[1]!) * Math.abs(dir[1]!) +
+    (region.max[2]! - region.min[2]!) * Math.abs(dir[2]!)
+  );
+}
+
+/** The particle-life band (SIM-seconds): the time a freestream particle takes
+ *  to cross the WHOLE domain along the flow — `domainPath / uInf` — with a
+ *  +0–25 % jitter tacked on so age-reseeded particles don't blink in unison.
+ *  The lower bound IS the traverse time, so no particle is age-reseeded before
+ *  it has had a full pass to make. `null` when there is no freestream
+ *  (uInf ≈ 0) — callers keep the seam's default band.
+ *
+ * Particle `age` accumulates in SIM-seconds, and the Viewer's particle Speed
+ * slider scales sim-seconds per real second (dt = realDt × speed), so the
+ * REAL lifespan = traverse / speed — inversely proportional to the slider: at
+ * any speed each particle lives exactly long enough to cross the whole domain
+ * once (2026-11-15 fix for the 0.001 m/s @ 100× case: the old fixed 1.5–4
+ * sim-s band re-seeded every particle after ~20 ms of real life there, before
+ * any motion was visible). */
+export function particleLifeBand(
+  region: BBox,
+  dir: Vec3,
+  uInf: number
+): [number, number] | null {
+  if (!(uInf > 1e-9)) return null;
+  const traverse = domainPath(region, dir) / uInf;
+  return [traverse, 1.25 * traverse];
+}
+
 export interface StreamlineOpts {
   /** arc-length step in meters (default 0.5, per .claude/archive/PHASE-1-VIEWER.md) */
   step?: number;

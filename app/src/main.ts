@@ -70,6 +70,7 @@ import {
   flowMinSpeed,
   inRegion,
   integrateStreamline,
+  particleLifeBand,
   planeSeedGrid,
   windArrowSpec,
   type BBox,
@@ -95,7 +96,12 @@ import {
   buildScalarPlaneMesh,
   planeScalarGrid,
 } from "./viewer/planeScalar";
-import { advanceParticles, makeParticles, type Particle } from "./viewer/particles";
+import {
+  advanceParticles,
+  makeParticles,
+  type Particle,
+  type ParticleOpts,
+} from "./viewer/particles";
 import { makeParticleField, type ParticleField } from "./viewer/particlesScene";
 import { flowEmphasis } from "./viewer/flowEmphasis";
 import { SCENE_BG, speedLut } from "./viewer/color";
@@ -297,6 +303,10 @@ async function main(): Promise<void> {
   let particleUInf = 0;
   let particleDInf: Vec3 = [0, 1, 0];
   let particleSolid: BBox | null = null;
+  // the life band (SIM-seconds) = the domain traverse time at this U∞ (the
+  // pure `particleLifeBand`), so a particle always lives long enough to cross
+  // the whole domain once; null = no freestream → the seam's default band.
+  let particleLife: [number, number] | null = null;
   let particleLastNow = 0;
   // the position/colour buffers need (re)writing: set by rebuildParticles and
   // by every advancing step; stepParticlesFrame writes them only when dirty, so
@@ -610,6 +620,17 @@ async function main(): Promise<void> {
   // sub-controls are its OWN: the count tracks `particleDensity` (NOT the
   // flow's density), the dot size is `particleSize`, the advection rate
   // `particleSpeed` (× real time, read live by stepParticlesFrame).
+  // The particle seam options, read from the per-case state — the ONE place
+  // they're assembled, so seed / warmup / per-frame reseed can't drift apart.
+  function particleOpts(): ParticleOpts {
+    return {
+      solid: particleSolid ?? undefined,
+      minSolidSpeed: flowMinSpeed(particleUInf),
+      ...(particleLife ? { life: particleLife } : {}),
+      ...(particlePlane ? { plane: particlePlane } : {}),
+    };
+  }
+
   function rebuildParticles(): void {
     if (particleField) {
       handles.scene.remove(particleField.points);
@@ -619,6 +640,7 @@ async function main(): Promise<void> {
     particles = null;
     particleRegion = null;
     particlePlane = null;
+    particleLife = null;
     particleDirty = false;
     const v = flowView();
     if (!v || !v.f.particles) return;
@@ -639,11 +661,19 @@ async function main(): Promise<void> {
     // warmup/seed stuck rule and the per-frame stuck rule (stepParticlesFrame)
     // both use flowMinSpeed(particleUInf), so reseeding behaviour can't change
     // between the first frame and the next.
-    const opts = {
-      solid: v.bbox,
-      minSolidSpeed: flowMinSpeed(particleUInf),
-      ...(plane ? { plane } : {}),
-    };
+    // The life band is the DOMAIN TRAVERSE TIME at this U∞ (pure
+    // `particleLifeBand`, +0–25 % jitter): age accumulates in SIM-seconds and
+    // the Speed slider scales sim-seconds per real second, so the REAL
+    // lifespan = traverse / speed — inversely proportional to the slider, and
+    // every particle always lives exactly long enough to cross the whole
+    // domain once (a 0.001 m/s flow at 100× was re-seeding every ~20 ms of
+    // real life under the old fixed 1.5–4 sim-s band — before any motion was
+    // visible). null for a no-freestream field → the seam's default band.
+    // ONE band for the whole particle life: seed (makeParticles), the warmup
+    // reseed and every per-frame reseed (stepParticlesFrame) all draw from
+    // the same particleOpts(), so lifespans can't drift between them.
+    particleLife = particleLifeBand(v.region, particleDInf, particleUInf);
+    const opts = particleOpts();
     particles = makeParticles(n, v.region, Math.random, opts);
     // warmup read (dt 0): populate each particle's speed/dir from the field so
     // the first draw is coloured (not a blue flash) + reseed any that landed in
@@ -675,18 +705,7 @@ async function main(): Promise<void> {
     if (realDt <= 0) return;
     const dt = realDt * controls.flow().particleSpeed;
     if (dt > 0) {
-      advanceParticles(
-        particles,
-        slVel,
-        dt,
-        particleRegion,
-        Math.random,
-        {
-          solid: particleSolid ?? undefined,
-          minSolidSpeed: flowMinSpeed(particleUInf),
-          ...(particlePlane ? { plane: particlePlane } : {}),
-        }
-      );
+      advanceParticles(particles, slVel, dt, particleRegion, Math.random, particleOpts());
       particleDirty = true;
     }
     // write the buffers only when something changed — a fresh rebuild (the

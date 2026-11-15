@@ -5,6 +5,7 @@ import {
   bboxMaxDim,
   REF_OBJECT_M,
   displayScale,
+  domainPath,
   entryFace,
   entryFaceSeeds,
   foamToThree,
@@ -14,6 +15,7 @@ import {
   growAxis,
   inRegion,
   integrateStreamline,
+  particleLifeBand,
   planeSeedGrid,
   upwindReach,
   windArrowSpec,
@@ -384,6 +386,48 @@ describe("flowMinSpeed: the flow's noise floor is RELATIVE to the freestream", (
     it("documents the old bug: under the absolute 0.1 default the same flow is a 1-point line", () => {
       const r = integrateStreamline(slow(), seed, { maxSteps: 50 });
       expect(r.points.length).toBe(1);
+    });
+  });
+});
+
+describe("domainPath / particleLifeBand: the particle life IS the time to cross the WHOLE domain", () => {
+  const region: BBox = { min: [0, 0, 0], max: [10, 4, 4] };
+
+  describe("domainPath", () => {
+    it("is the extent projected onto the wind: Σ dim_i·|dir_i|", () => {
+      expect(domainPath(region, [1, 0, 0])).toBe(10);
+      expect(domainPath(region, [0, 1, 0])).toBe(4);
+      expect(domainPath(region, [0, 0, 1])).toBe(4);
+    });
+
+    it("sums the components for a diagonal wind", () => {
+      const d = 1 / Math.sqrt(2);
+      expect(domainPath(region, [d, d, 0])).toBeCloseTo(10 * d + 4 * d, 12);
+    });
+
+    it("is sign-agnostic (a reversed wind crosses the same path)", () => {
+      expect(domainPath(region, [-1, 0, 0])).toBe(10);
+    });
+  });
+
+  describe("particleLifeBand", () => {
+    const box: BBox = { min: [0, 0, 0], max: [6, 2, 2] }; // the 0.001 m/s sphere's ROI
+
+    it("is [traverse, 1.25·traverse] — the user's 0.001 m/s case is [6000, 7500] sim-s", () => {
+      const band = particleLifeBand(box, [1, 0, 0], 0.001)!;
+      expect(band[0]!).toBeCloseTo(6000, 6);
+      expect(band[1]!).toBeCloseTo(7500, 6);
+    });
+
+    it("scales inversely with U∞ (double the flow → half the life)", () => {
+      const band = particleLifeBand(box, [1, 0, 0], 0.002)!;
+      expect(band[0]!).toBeCloseTo(3000, 6);
+      expect(band[1]!).toBeCloseTo(3750, 6);
+    });
+
+    it("is null with no freestream (uInf ≈ 0) — callers keep the seam's default band", () => {
+      expect(particleLifeBand(box, [1, 0, 0], 0)).toBeNull();
+      expect(particleLifeBand(box, [1, 0, 0], 1e-12)).toBeNull();
     });
   });
 });

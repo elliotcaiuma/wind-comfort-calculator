@@ -11,7 +11,12 @@ import {
   stepParticle,
   type Particle,
 } from "../src/viewer/particles";
-import type { BBox, UniformField, Vec3 } from "../src/viewer/geometry";
+import {
+  particleLifeBand,
+  type BBox,
+  type UniformField,
+  type Vec3,
+} from "../src/viewer/geometry";
 import type { Plane } from "../src/viewer/plane";
 
 // A 10×10×10 grid, 1 m spacing, origin (0,0,0), constant velocity (ux,uy,uz).
@@ -215,5 +220,47 @@ describe("plane-confined makeParticles / advanceParticles", () => {
     expect(inRegion(p)).toBe(true);
     expect(onPlane(p.pos)).toBe(true);
     expect(p.age).toBe(0);
+  });
+});
+
+// ── life = the domain traverse time (2026-11-15 fix) ──
+// The 0.001 m/s @ 100× regression: on the old fixed 1.5–4 SIM-s band every
+// particle was reseeded every ~20 ms of real time there, before any motion was
+// visible. The band is now `particleLifeBand(region, dir, uInf)` — the time to
+// cross the WHOLE domain once — so at any Speed multiplier each particle lives
+// exactly long enough to make one full pass (real life = traverse / speed).
+describe("life = the domain traverse time (the 0.001 m/s @ 100× regression)", () => {
+  // the 0.001 m/s sphere's ROI: a 6×2×2 m box, wind +x. Traverse = 6 m /
+  // 0.001 m/s = 6000 sim-s; band = [6000, 7500].
+  const region: BBox = { min: [0, 1, 1], max: [6, 2, 2] };
+  const band = particleLifeBand(region, [1, 0, 0], 0.001)!;
+
+  it("makes the first age-reseed land exactly on a full traverse (worst case: life drawn at the band's low end)", () => {
+    const parts = [mk([0.01, 1.5, 1.5], band[0]!)];
+    // dt 20 sim-s = 0.02 m/step. Domain exit (x > 6) and the age boundary
+    // (6000 sim-s) coincide at step 300: x = 0.01 + 0.02·300 = 6.01.
+    let firstReseedAt = 0;
+    for (let k = 1; k <= 320; k++) {
+      advanceParticles(parts, constField(0.001, 0, 0), 20, region, rng, { life: band });
+      if (parts[0]!.age === 0) {
+        firstReseedAt = k * 20;
+        break;
+      }
+    }
+    expect(firstReseedAt).toBe(6000); // no particle age-reseeds before a full pass
+  });
+
+  it("documents the old behaviour: the fixed 4 sim-s band reseeded after ONE 20-s step", () => {
+    const parts = [mk([0.01, 1.5, 1.5], 4)]; // the old DEFAULT_LIFE hi end
+    advanceParticles(parts, constField(0.001, 0, 0), 20, region, rng);
+    expect(parts[0]!.age).toBe(0); // 0 + 20 >= 4 → instant reseed (~20 ms real at 100×)
+  });
+
+  it("makeParticles seeds maxAge within the given band", () => {
+    const parts = makeParticles(40, region, rng, { life: band });
+    for (const p of parts) {
+      expect(p.maxAge).toBeGreaterThanOrEqual(6000);
+      expect(p.maxAge).toBeLessThanOrEqual(7500);
+    }
   });
 });
