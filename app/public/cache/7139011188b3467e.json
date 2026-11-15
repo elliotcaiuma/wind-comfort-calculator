@@ -1,0 +1,140 @@
+{
+  "prim_path": "/World/Inference",
+  "requested_outputs": [
+    "nvdb_pressure",
+    "nvdb_velocity",
+    "nvdb_velocity_magnitude",
+    "nvdb_k",
+    "nvdb_omega"
+  ],
+  "app_state": {
+    "omni:rtwt:app_state:mirrors": "On",
+    "omni:rtwt:app_state:rims": "Standard",
+    "omni:rtwt:app_state:spoiler": "On",
+    "omni:rtwt:app_state:velocity": "10",
+    "omni:rtwt:app_state:windSpeed": "10",
+    "omni:rtwt:app_state:windDirection": "az=0;el=0",
+    "omni:rtwt:app_state:terrainType": "Open",
+    "omni:rtwt:app_state:buildingConfig": "uploaded_live-s4-test"
+  },
+  "created": "2026-11-14T18:01:04+00:00",
+  "grid": {
+    "origin": [
+      -3.462328,
+      -3.463542,
+      -3.44431
+    ],
+    "spacing": [
+      0.07289111578947369,
+      0.07291667368421052,
+      0.10934317460317461
+    ],
+    "dims": [
+      96,
+      96,
+      64
+    ]
+  },
+  "forces": {
+    "Fd_N": 70.26693648858917,
+    "Fl_N": -11.882341744068054,
+    "Fside_N": 20.830413858456282,
+    "Ftotal_N": 74.24647163555191,
+    "F_pressure": null,
+    "F_viscous": null,
+    "Cd": 0.2870963333333333,
+    "Cl": -0.0485488185,
+    "Cs": 0.08510881133333331,
+    "q_Pa": 61.25,
+    "rho_kgm3": 1.225,
+    "U_inf_mps": 10.0,
+    "Aref_m2": 3.995924560546875,
+    "lRef_m": 1.9979622802734376,
+    "CofR": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "dragDir": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "liftDir": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "sideDir": [
+      0.0,
+      -1.0,
+      0.0
+    ],
+    "iterations_total": 300,
+    "iterations_averaged": 300,
+    "convergence": {
+      "cd_drift": 0.15701872426096253,
+      "residuals": {
+        "Ux": {
+          "start": 1.0,
+          "final": 0.000196635,
+          "min": 0.000196635
+        },
+        "Uy": {
+          "start": 1.0,
+          "final": 0.000735698,
+          "min": 0.000735698
+        },
+        "Uz": {
+          "start": 1.0,
+          "final": 0.000737721,
+          "min": 0.000737721
+        },
+        "p": {
+          "start": 0.0119998,
+          "final": 0.000127601,
+          "min": 0.000127601
+        },
+        "omega": {
+          "start": 0.342963,
+          "final": 4.80436e-05,
+          "min": 4.80436e-05
+        },
+        "k": {
+          "start": 1.0,
+          "final": 0.00044559,
+          "min": 0.00044559
+        }
+      }
+    },
+    "momentum_balance": {
+      "deficit_N": 11.828267959918586,
+      "ratio": 0.16833333785427532,
+      "valid": true,
+      "n_points": 6144,
+      "passed": false,
+      "note": "single-face momentum-flux deficit on the outflow plane; a passing drag cross-check requires a fully recovered wake. This outflow plane (~2 body-heights downstream) still carries corner jets, so the ratio is a diagnostic, not a validation; the forceCoeffs surface integral (Cd) is the drag authority."
+    }
+  },
+  "mesh_quality": {
+    "points": 14556,
+    "faces": 36744,
+    "internal_faces": 34824,
+    "cells": 11232,
+    "faces_per_cell": 6.37179,
+    "boundary_patches": 7,
+    "hexahedra": 8256,
+    "polyhedra": 2976,
+    "max_cell_openness": 3.18457e-16,
+    "max_aspect_ratio": 5.73685,
+    "min_face_area": 0.00109509,
+    "max_face_area": 0.258163,
+    "min_volume": 0.00015109,
+    "max_volume": 0.129266,
+    "total_volume": 338.637,
+    "max_non_orthogonality": 36.4078,
+    "avg_non_orthogonality": 9.95329,
+    "max_skewness": 0.550189,
+    "mesh_ok": true
+  }
+}
