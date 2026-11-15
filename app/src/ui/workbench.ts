@@ -379,10 +379,11 @@ export interface WorkbenchHandle {
    *  result are omitted; empty while no workbench is open. */
   solvedObjects: () => SolvedObjectRef[];
   /** Re-read the in-memory object list from the object store. The sync
-   *  snapshot is only refreshed by the Workbench tab's `refresh()` — a direct
-   *  Gallery → Viewer jump never touches it, so `solvedObjectsOf`'s name
-   *  lookup (`?? id`) would label every solved object with its RAW id.
-   *  `viewSolvedResult` awaits this before rendering the solved top bar. */
+   *  snapshot is refreshed by the Workbench tab's `refresh()` (and the .wcc
+   *  import path) — a direct Gallery → Viewer jump touches neither, so
+   *  `solvedObjectsOf`'s name lookup (`?? id`) would label every solved
+   *  object with its RAW id. `viewSolvedResult` awaits this before rendering
+   *  the solved top bar. */
   ensureObjects: () => Promise<void>;
   /** The workbench that OWNS a solved result (scanned by resultKey) — the
    *  Viewer's solved-mode pickers must offer the owner's solved objects and
@@ -4596,10 +4597,10 @@ export function makeWorkbench(
     solvedObjects(): SolvedObjectRef[] {
       return active ? solvedObjectsOf(active.project) : [];
     },
-    // the Viewer's object-dropdown name source: the snapshot only refreshes
-    // when the Workbench tab renders (refresh()), so a Gallery → Viewer jump
-    // re-reads it here — the `?? id` fallback then only fires for a truly
-    // missing object, not for a not-yet-loaded list.
+    // the Viewer's object-dropdown name source: the snapshot refreshes on the
+    // Workbench tab's refresh() and the .wcc import path, so a Gallery →
+    // Viewer jump re-reads it here — the `?? id` fallback then only fires for
+    // a truly missing object, not for a not-yet-loaded list.
     async ensureObjects(): Promise<void> {
       objects = await objectStore.list();
     },
