@@ -86,6 +86,7 @@ import {
   gizmoLocalPosition,
 } from "./viewer/axisGizmo";
 import { formatReadout, type CoordMode } from "./viewer/cameraSpherical";
+import { shouldReframe } from "./viewer/cameraView";
 import { createLegend, renderLegend, scaleForMode } from "./viewer/legend";
 import { applyDefaultView, createScene } from "./viewer/scene";
 import { buildStreamlines } from "./viewer/streamlines";
@@ -332,18 +333,15 @@ async function main(): Promise<void> {
   let slVMax: number | null = null;
   let slBBox: BBox | null = null;
   let slGrid: GridBox | null = null;
-  // the adaptive default framing is applied ONCE (the first load), so a case
-  // switch doesn't yank the user's orbited camera back; the "Back to default
-  // view" button re-applies it on demand (both use the current building bbox).
-  let hasFramed = false;
-  // Claim the one-shot frame: true on the FIRST load of the session (frame the
-  // camera), false on every later one (keep the user's orbited camera). Both
-  // load paths (baked + solved) call this, so they frame identically.
-  const takeFrame = (): boolean => {
-    const frame = !hasFramed;
-    hasFramed = true;
-    return frame;
-  };
+  // The adaptive default framing (camera target + distance AND the clip-plane/
+  // fog rescale that goes with it) is re-applied whenever the loaded object's
+  // placed bbox is materially different from the one the camera is framed to —
+  // a new object, a rescaled re-solve, or a different float/ground position.
+  // A speed/θ/φ switch of the SAME object (identical bbox) keeps the user's
+  // orbited camera. Without this, framing a small object first and then
+  // loading a big one leaves the fog far + clip far sized for the small object
+  // — the big one fades into the fog (or clips) instead of fitting the view.
+  let framedBBox: BBox | null = null;
 
   // Which thing the Viewer page is showing right now: nothing yet (empty cache),
   // a baked CFD case (full field), or a SOLVED uploaded object (mesh + the
@@ -851,9 +849,13 @@ async function main(): Promise<void> {
     },
     onResetView: () => {
       // "Back to default view": re-apply the geometry-driven default framing to
-      // the currently-loaded building (no-op until a case is loaded).
-      if (slBBox)
+      // the currently-loaded building (no-op until a case is loaded). Record it
+      // as the framed bbox too, so a later same-size object switch isn't
+      // re-framed on top of the view the user just reset to.
+      if (slBBox) {
         applyDefaultView(handles.camera, handles.controls, slBBox, handles.scene.fog);
+        framedBBox = slBBox;
+      }
     },
   });
   controls.setCases(man.cases);
@@ -1230,7 +1232,7 @@ async function main(): Promise<void> {
       if (!current()) return; // superseded by a newer case
       setBuilding(b);
       // baked cases pre-baked in standard air (the case template's fluid)
-      renderCase(entry, npz, b, takeFrame(), { ...FLUID_PRESETS.air });
+      renderCase(entry, npz, b, { ...FLUID_PRESETS.air });
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);
@@ -1240,19 +1242,19 @@ async function main(): Promise<void> {
   // Render a loaded case's full field into the Viewer — the shared body behind
   // both `load` (a baked case) and `viewSolvedResult` (a live-solved upload). The
   // building mesh must already be in the scene (setBuilding) and aligned to the
-  // field's FOAM coordinates. `frame` re-applies the adaptive default framing —
-  // the FIRST load of a session frames the camera, and every later object/speed/
-  // angle switch keeps the user's orbited camera (both callers pass `takeFrame()`).
-  // The ground grid + origin axes always follow the object's scale, independent
-  // of the camera. "Back to default view" re-frames on demand. `fluid` feeds the
-  // metrics panel's "Fluid phase" section (under Flow conditions): standard air
-  // for baked cases (what the pre-bake solved), the viewed object's own recorded
-  // fluid for a solved upload.
+  // field's FOAM coordinates. The camera re-frames to the adaptive default when
+  // this load's object is materially different from the one it's framed to
+  // (`shouldReframe` on `framedBBox` — a new object / rescaled re-solve / new
+  // float height); a speed/θ/φ switch of the same object keeps the user's
+  // orbited camera. The ground grid + origin axes always follow the object's
+  // scale, independent of the camera. "Back to default view" re-frames on
+  // demand. `fluid` feeds the metrics panel's "Fluid phase" section (under Flow
+  // conditions): standard air for baked cases (what the pre-bake solved), the
+  // viewed object's own recorded fluid for a solved upload.
   function renderCase(
     entry: CaseEntry,
     npz: CaseNpz,
     b: BuildingMesh,
-    frame: boolean,
     fluid?: FluidPhase
   ): void {
     const f = entry.forces;
@@ -1291,13 +1293,16 @@ async function main(): Promise<void> {
     // (speed/θ/φ switches reuse the same bbox), and it preserves the Ground-plane
     // visibility across a real recreate.
     handles.sizeGround(bboxMaxDim(b.bbox));
-    // frame the camera on the building's geometry (the adaptive default) ONLY on
-    // the first load of the session. Later object/speed/angle switches pass
-    // frame=false so the user's orbited camera stays put; "Back to default view"
-    // re-frames on demand. The callers pass `takeFrame()` — the one-shot flag —
-    // not a raw `!hasFramed`, so they frame identically.
-    if (frame) {
+    // frame the camera on the building's geometry (the adaptive default) when
+    // this load's object differs materially from the one the camera is framed
+    // to (shouldReframe — a new object / rescaled re-solve / new float height).
+    // Same-object speed/θ/φ switches keep the user's orbited camera; "Back to
+    // default view" re-frames on demand. applyDefaultView also rescales the
+    // clip planes + fog to THIS object — stale planes from a smaller object
+    // would fade a bigger one into the fog far (or clip it at the far plane).
+    if (shouldReframe(framedBBox, b.bbox)) {
       applyDefaultView(handles.camera, handles.controls, b.bbox, handles.scene.fog);
+      framedBBox = b.bbox;
     }
     slQ = 0.5 * RHO * uInf * uInf;
     slVMax = entry.speed;
@@ -1485,10 +1490,11 @@ async function main(): Promise<void> {
       const { mesh: placedMesh, placed } = transformUploadedMesh(mesh, bbox, cfg);
       currentEntry = entry;
       setBuilding({ mesh: placedMesh, bbox: placed });
-      // frame the camera only on the first load of the session (like a baked case)
-      // — a later object/speed/angle switch keeps the user's orbited camera, and
-      // "Back to default view" re-frames on demand.
-      renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, takeFrame(), fluid);
+      // the camera re-frames iff this object is materially different from the
+      // one framed (shouldReframe in renderCase) — a later speed/angle switch
+      // of the same object keeps the user's orbited camera, "Back to default
+      // view" re-frames on demand.
+      renderCase(entry, npz, { mesh: placedMesh, bbox: placed }, fluid);
       currentObjectId = objectId;
       currentSolvedKey = key; // the solved pickers seed from this
       solvedView = owner; // the pickers offer this workbench's solved set
