@@ -226,17 +226,24 @@ export function bakeConfigForJob(
 }
 
 /** What the Workbench's Sync section can copy from one object's config to the
- *  others, as one named group per toggle button (nine). The three "sweep" keys
+ *  others, as one named group per toggle button (eleven). The three "sweep" keys
  *  each carry their quantity's base value together with the sweep (see
  *  `applySyncFields`); "domain" is the six per-axis multipliers + their fixed
  *  metre increments (the derived offsets are re-derived by the caller);
- *  "fluid" is the fluid phase (density + dynamic viscosity).
+ *  "fluid" is the fluid phase (density + dynamic viscosity). The three "mesh*"
+ *  keys split the old single "refinement" group so each mesh zone syncs on its
+ *  own: `meshBackground` copies the absolute `baseCell` (metres) while
+ *  `meshWake`/`meshSurface` copy the dimensionless % of the base cell — copying
+ *  `baseCell` verbatim carries an absolute size that may not suit a
+ *  differently-sized object (the % zones are size-agnostic).
  *  The object-placement fields (flip / ground / floatHeight) are NEVER synced
  *  — they are each object's own seating. */
 export type SyncKey =
   | "scale"
   | "domain"
-  | "refinement"
+  | "meshBackground"
+  | "meshWake"
+  | "meshSurface"
   | "sweepSpeed"
   | "sweepTheta"
   | "sweepPhi"
@@ -267,8 +274,14 @@ export function applySyncFields(
         out.domainMult = { ...src.domainMult };
         out.domainInc = { ...src.domainInc };
         break;
-      case "refinement":
-        out.meshZones = { ...src.meshZones };
+      case "meshBackground":
+        out.meshZones = { ...out.meshZones, baseCell: src.meshZones.baseCell };
+        break;
+      case "meshWake":
+        out.meshZones = { ...out.meshZones, wake: src.meshZones.wake };
+        break;
+      case "meshSurface":
+        out.meshZones = { ...out.meshZones, surface: src.meshZones.surface };
         break;
       case "sweepSpeed":
         out.windSpeed = src.windSpeed;

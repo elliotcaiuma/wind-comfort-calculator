@@ -14,3 +14,28 @@ export function stageForMarker(marker, meshReused = false) {
   if (SOLVING_RE.test(marker)) return "solving";
   return meshReused ? "reusing" : "meshing";
 }
+
+// Fine-grained mesh sub-steps, in build order. The `progress` event the client
+// turns into a determinate mesh-build bar carries one of these per `=== step ===`
+// marker — a STAGE fraction (the step's position in the build sequence), not a
+// wall-clock or cell-count percentage. snappyHexMesh is the long step, so the bar
+// sits at its fraction while it runs and then steps forward — honest, not a live %.
+const MESH_STEPS = [
+  { re: /blockMesh/, label: "blockMesh", progress: 0.05 },
+  { re: /snappyHexMesh/, label: "snappyHexMesh", progress: 0.1 },
+  { re: /promote snapped mesh/, label: "promote", progress: 0.72 },
+  { re: /mesh guard/, label: "quality", progress: 0.78 },
+  { re: /check_mesh\.py/, label: "quality stats", progress: 0.82 },
+  { re: /make_case\.py --finalise/, label: "finalise", progress: 0.86 },
+  { re: /postprocess_mesh\.py/, label: "surface", progress: 0.92 },
+  { re: /mesh built/, label: "built", progress: 0.97 },
+];
+
+/** The mesh sub-step a marker names, or null for a solve marker (decomposePar
+ *  onward) — those drive the iter-based bar, not the mesh bar. */
+export function meshProgressFor(marker) {
+  for (const s of MESH_STEPS) {
+    if (s.re.test(marker)) return { label: s.label, progress: s.progress };
+  }
+  return null;
+}

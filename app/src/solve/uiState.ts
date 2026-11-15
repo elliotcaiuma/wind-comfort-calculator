@@ -25,6 +25,10 @@ export interface SolveUiState {
   points: SolvePoint[];
   /** Latest drag coefficient seen (a `cd` on an iter event), or null. */
   cd: number | null;
+  /** The latest mesh sub-step (a `progress` event) — the determinate mesh-build
+   *  bar's feed: `{ label, progress }` for the current step, null until the first
+   *  one arrives. Solve UI ignores it; the SETUP mesh build renders it. */
+  meshProgress: { label: string; progress: number } | null;
   /** The failure reason (present when phase === "failed"). */
   error: string | null;
   /** The 16-hex cache key of the solved result, set on `done` (absent when a
@@ -37,7 +41,7 @@ export interface SolveUiState {
 }
 
 export function initialSolveState(): SolveUiState {
-  return { phase: "idle", iters: 0, iter: 0, stage: null, points: [], cd: null, error: null };
+  return { phase: "idle", iters: 0, iter: 0, stage: null, points: [], cd: null, error: null, meshProgress: null };
 }
 
 /** The chart's centred label when a job has NO drawable points (the stroker's
@@ -72,6 +76,11 @@ export function applySolveEvent(state: SolveUiState, ev: SolveEvent): SolveUiSta
       return { ...state, phase: "running", iters: ev.payload.iters };
     case "stage":
       return { ...state, stage: ev.payload.stage };
+    case "progress":
+      return {
+        ...state,
+        meshProgress: { label: ev.payload.label, progress: ev.payload.progress },
+      };
     case "iter": {
       const { iter, residuals, cd } = ev.payload;
       // The server replays the job's FULL event buffer on (re)connect, so an

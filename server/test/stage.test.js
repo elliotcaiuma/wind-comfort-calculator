@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { stageForMarker } from "../lib/stage.js";
+import { stageForMarker, meshProgressFor } from "../lib/stage.js";
 
 test("stageForMarker classifies the pre-solve steps as meshing", () => {
   assert.equal(stageForMarker("blockMesh"), "meshing");
@@ -48,4 +48,26 @@ test("stageForMarker keeps the solve + post-processing steps as solving on a cac
 test("stageForMarker defaults to the built (not reused) behaviour without the flag", () => {
   assert.equal(stageForMarker("blockMesh", undefined), "meshing");
   assert.equal(stageForMarker("decomposePar (4 subdomains)", undefined), "solving");
+});
+
+// meshProgressFor: the mesh sub-step → a named stage fraction for the determinate
+// mesh-build bar. Solve markers are null (the iter-based bar covers solving).
+test("meshProgressFor maps each mesh step to its stage fraction", () => {
+  assert.deepEqual(meshProgressFor("blockMesh"), { label: "blockMesh", progress: 0.05 });
+  assert.deepEqual(meshProgressFor("snappyHexMesh"), { label: "snappyHexMesh", progress: 0.1 });
+  assert.deepEqual(meshProgressFor("promote snapped mesh (2) -> constant/polyMesh"), { label: "promote", progress: 0.72 });
+  assert.deepEqual(meshProgressFor("mesh guard (max 2500000 cells) + quality"), { label: "quality", progress: 0.78 });
+  assert.deepEqual(meshProgressFor("check_mesh.py (quality stats -> mesh_quality.json)"), { label: "quality stats", progress: 0.82 });
+  assert.deepEqual(meshProgressFor("make_case.py --finalise"), { label: "finalise", progress: 0.86 });
+  assert.deepEqual(meshProgressFor("postprocess_mesh.py (building surface + stats)"), { label: "surface", progress: 0.92 });
+  assert.deepEqual(meshProgressFor("mesh built"), { label: "built", progress: 0.97 });
+});
+
+test("meshProgressFor returns null for solve markers", () => {
+  assert.equal(meshProgressFor("decomposePar (4 subdomains)"), null);
+  assert.equal(meshProgressFor("mpirun -np 4 simpleFoam -parallel"), null);
+  assert.equal(meshProgressFor("reconstructPar -latestTime"), null);
+  assert.equal(meshProgressFor("sample_grid.py (time 500)"), null);
+  assert.equal(meshProgressFor("postprocess_forces.py"), null);
+  assert.equal(meshProgressFor("convert to cache (/work/data/building_cache)"), null);
 });

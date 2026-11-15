@@ -724,7 +724,20 @@ export function makeWorkbench(
   // commit (which re-runs refreshPreview WITHOUT rebuilding the section).
   let meshStatusEl: HTMLElement | null = null; // "not built" → "building…" → "N cells · …"
   let meshBuildBtn: HTMLButtonElement | null = null; // the "Build Mesh" button
+  let meshBuildAllBtn: HTMLButtonElement | null = null; // the "Build all mesh" button
   let meshProgressBar: HTMLElement | null = null; // the indeterminate `.solve-progress` bar
+  let meshProgressFillEl: HTMLElement | null = null; // the bar's fill (determinate width vs slide)
+  let meshProgLabelEl: HTMLElement | null = null; // the named sub-step under the bar
+  let meshBatchLineEl: HTMLElement | null = null; // "building mesh N of M · name" / "built N meshes"
+  // The "Build all mesh" batch: the remaining object ids (already-matching
+  // objects are dropped at start) + the index of the one being built. Module-level
+  // so it survives an object switch (the section rebuild re-renders the line).
+  let meshBatch: { pending: string[]; index: number } | null = null;
+  // The completion/stop line ("built N meshes" / "all objects already have a
+  // matching mesh" / "solver busy — build all mesh stopped") — held separately
+  // from `meshBatch` so it survives an object switch (the section rebuild calls
+  // renderMeshBatchLine, which re-renders this instead of clearing).
+  let meshBatchDone: string | null = null;
   // Mesh-invalidation warning (Phase 7 S7c): a built mesh whose object the user
   // just changed — scale / flip / ground / float / the six domain knobs — is now
   // physically wrong (wrong size, orientation, or region). Warn ONCE per mesh,
@@ -914,7 +927,9 @@ export function makeWorkbench(
   const syncItems: { key: SyncKey; label: string }[] = [
     { key: "scale", label: "Scale" },
     { key: "domain", label: "Domain (preset + 6× + inc)" },
-    { key: "refinement", label: "Mesh refinement" },
+    { key: "meshBackground", label: "Background size" },
+    { key: "meshWake", label: "Wake %" },
+    { key: "meshSurface", label: "Surface %" },
     { key: "sweepSpeed", label: "Wind speed + sweep" },
     { key: "sweepTheta", label: "θ + sweep" },
     { key: "sweepPhi", label: "φ + sweep" },
@@ -1161,6 +1176,306 @@ export function makeWorkbench(
   function renderMeshProgress(): void {
     if (meshProgressBar) meshProgressBar.hidden = meshBuilding === null;
     if (meshBuildBtn) meshBuildBtn.disabled = meshBuilding !== null || runInProgress();
+    if (meshBuildAllBtn) meshBuildAllBtn.disabled = meshBuilding !== null || runInProgress();
+  }
+
+  /** Drive the mesh-build bar between its indeterminate slide and a determinate
+   *  stage fraction. `p` = a `progress` event's `{ label, progress }` — the bar
+   *  steps to the named sub-step; `null` = back to the indeterminate slide (a new
+   *  build, or the build finished — no progress events yet / none to show). */
+  function syncMeshBar(p: { label: string; progress: number } | null): void {
+    if (!meshProgressFillEl) return;
+    if (p) {
+      meshProgressFillEl.classList.remove("meshing");
+      meshProgressFillEl.style.width = `${Math.round(p.progress * 100)}%`;
+      if (meshProgLabelEl) {
+        meshProgLabelEl.textContent = `meshing: ${p.label}`;
+        meshProgLabelEl.hidden = false;
+      }
+    } else {
+      meshProgressFillEl.classList.add("meshing");
+      meshProgressFillEl.style.width = "";
+      if (meshProgLabelEl) meshProgLabelEl.hidden = true;
+    }
+  }
+
+  /** Release the mesh-build slot (the server allows one job) and, if a "Build all
+   *  mesh" batch is live, advance it to the next object. Every path that frees the
+   *  slot — terminal (done/failed), give-up, or an early return (cap gate /
+   *  replace-cancel / 409 / fetch throw) — funnels through here, so a batch can
+   *  never stall on a failed or skipped object. */
+  function releaseMeshBuild(): void {
+    meshBuilding = null;
+    meshJobId = null;
+    renderMeshProgress();
+    syncMeshBar(null);
+    if (meshBatch) {
+      meshBatch.index += 1;
+      buildNextInBatch();
+    }
+  }
+
+  /** Re-render the batch line under the build buttons: "building mesh N of M ·
+   *  <name>" while a batch is live; empty + hidden when none. The section rebuilds
+   *  on object switch, so this re-applies to keep the line visible. */
+  function renderMeshBatchLine(): void {
+    if (!meshBatchLineEl) return;
+    const b = meshBatch;
+    if (b) {
+      meshBatchLineEl.hidden = false;
+      if (b.index < b.pending.length) {
+        const id = b.pending[b.index];
+        const name = objects.find((x) => x.id === id)?.name ?? id;
+        meshBatchLineEl.textContent = `building mesh ${b.index + 1} of ${b.pending.length} · ${name}`;
+      }
+      return;
+    }
+    // No live batch — re-show the held completion/stop line (it survives an
+    // object switch, unlike the direct write it used to be).
+    if (meshBatchDone) {
+      meshBatchLineEl.hidden = false;
+      meshBatchLineEl.textContent = meshBatchDone;
+      return;
+    }
+    meshBatchLineEl.textContent = "";
+    meshBatchLineEl.hidden = true;
+  }
+
+  /** Advance the batch to the next pending object and build it. When the list is
+   *  exhausted, clear the batch and report the honest count. */
+  function buildNextInBatch(): void {
+    const b = meshBatch;
+    if (!b) return;
+    if (b.index >= b.pending.length) {
+      const n = b.pending.length;
+      meshBatch = null;
+      meshBatchDone = `built ${n} mesh${n === 1 ? "" : "es"}`;
+      renderMeshBatchLine();
+      renderMeshProgress();
+      return;
+    }
+    const id = b.pending[b.index];
+    if (!id) return;
+    renderMeshBatchLine();
+    void buildMeshFor(id);
+  }
+
+  /** Start a "Build all mesh" batch: resolve every object, drop the ones whose
+   *  stored mesh already matches their setup (the §50 matching-key no-op rule),
+   *  and build the rest one at a time (the server allows one job). A batch
+   *  survives an object switch — the section rebuild re-renders the line from
+   *  `meshBatch`. */
+  async function startBuildAll(): Promise<void> {
+    if (meshBuilding) return; // one build at a time (the button is disabled)
+    const a = active;
+    if (!a) return;
+    meshBatchDone = null; // a fresh batch clears any prior completion line
+    const pending: string[] = [];
+    for (const id of a.project.objectIds) {
+      const obj = objects.find((x) => x.id === id);
+      if (!obj) continue;
+      const r = await resolvedObjectConfig(obj).catch(() => null);
+      if (!r) continue;
+      const built = await meshStore.get(id).catch(() => undefined);
+      if (built && meshMatchesConfig(built.builtFor, r.config)) continue; // already matching — skip
+      pending.push(id);
+    }
+    if (pending.length === 0) {
+      meshBatchDone = "all objects already have a matching mesh";
+      renderMeshBatchLine();
+      return;
+    }
+    meshBatch = { pending, index: 0 };
+    renderMeshBatchLine();
+    buildNextInBatch();
+  }
+
+  /** The solver slot is held (S4 busy-report) — describe WHO holds it
+   *  (`busyJobText` — the one seam the solve-row failure uses too) and offer
+   *  to TERMINATE it right here, then RE-RUN this object's build: the user's
+   *  original intent. The Terminate targets the busy job's OWN id (any job, not
+   *  just this workbench's — the row button can't reach a foreign job). */
+  function renderMeshBusy(b: BusyJob, id: string): void {
+    const el = meshStatusEl;
+    if (!el) return;
+    const { name, inWorkbench } = busyJobInfo(b.jobId);
+    const label = document.createElement("span");
+    label.textContent = `solver busy — ${busyJobText(b, name, inWorkbench)}`;
+    const term = actionBtn("Terminate it");
+    term.classList.add("wb-jobterm");
+    term.title = "stop the busy job (no data of it is saved) so this mesh can build";
+    term.addEventListener("click", async () => {
+      if (
+        !window.confirm(
+          "Terminate the busy job so this mesh can build?\n\nThe busy job's progress is discarded and NO data of it is saved."
+        )
+      )
+        return;
+      term.disabled = true;
+      const r = await fetch(`/api/jobs/${b.jobId}/terminate`, { method: "POST" }).catch(
+        () => null
+      );
+      // 200 = killed (its failed event frees the slot); 409 = it finished on
+      // its own in the meantime — either way the slot is (nearly) free, so
+      // give the kill a beat, then retry the build. Anything else: honest
+      // error + re-enable.
+      if (r && (r.status === 200 || r.status === 409)) {
+        await new Promise((s) => setTimeout(s, 1000));
+        void buildMeshFor(id);
+      } else {
+        term.disabled = false;
+        el.textContent = "could not terminate the busy job — try again";
+      }
+    });
+    el.replaceChildren(label, term);
+  }
+
+  /** Run a mesh-only build for the given object (the SETUP "Build Mesh" button
+   *  is `buildMeshFor(selectedId)`; "Build all mesh" calls it per object in a
+   *  serialized batch). Resolves the object's config + PLY + bbox fresh (not the
+   *  selected section's), gates on the cell cap, POSTs {ply, config, mode:"mesh"},
+   *  then streams via openMeshStream. The S4 replace-confirm warns only when the
+   *  object already has a DIFFERENT mesh. */
+  async function buildMeshFor(id: string): Promise<void> {
+    if (meshBuilding) return; // one build at a time (the button is disabled)
+    const obj = objects.find((x) => x.id === id);
+    if (!obj) return;
+    let cfg: BakeConfig;
+    let bbox: BBox;
+    try {
+      const r = await resolvedObjectConfig(obj);
+      cfg = r.config;
+      bbox = r.bbox;
+    } catch {
+      return;
+    }
+    meshBuilding = id;
+    renderMeshProgress();
+    syncMeshBar(null); // back to the indeterminate slide for a fresh build
+    if (sectionFor === id) void renderMeshStatus(id, cfg); // → "building…"
+    // The mesh-only config: `domain` re-derived from the per-axis multipliers
+    // (meshBuildConfig mirrors bakeConfigForJob's re-derivation, so the mesh
+    // domain can't drift from the solved one).
+    const buildCfg = meshBuildConfig(cfg, bbox);
+    const est = jobMeshEstimate(id, buildCfg, bbox, obj.ply);
+    if (est !== null && est > MAX_MESH_CELLS) {
+      if (sectionFor === id && meshStatusEl)
+        meshStatusEl.textContent = `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — enlarge the Background cell size, shrink the Domain, or reduce the Scale`;
+      releaseMeshBuild();
+      return;
+    }
+    // S4: a build REPLACES the stored mesh for this object (meshStore is keyed
+    // by objectId, so a save is an upsert). Warn before the replace — but only
+    // when the new mesh is DIFFERENT: the setup changed since the last build
+    // (meshConfigOf(buildCfg) no longer matches the stored builtFor). An
+    // idempotent rebuild of the SAME setup yields an identical mesh, so it is
+    // a no-op and gets no warning.
+    const prior = await meshStore.get(id);
+    // A live "Build all mesh" batch skips the per-object replace-confirm — the
+    // button is already explicit consent to rebuild every non-matching object,
+    // and a blocking modal would stall the serialized batch on user input.
+    if (prior && !meshMatchesConfig(prior.builtFor, buildCfg) && !meshBatch) {
+      const keep = !window.confirm(
+        `A mesh is already built for this object (${fmtBuiltMesh(prior.mesh)}).\nBuilding a new mesh replaces it.\n\nOK = build the new mesh (replaces the stored one)\nCancel = keep the current mesh`
+      );
+      if (keep) {
+        if (sectionFor === id) void renderMeshStatus(id, cfg); // back to the stored-mesh readout
+        releaseMeshBuild();
+        return;
+      }
+    }
+    try {
+      const res = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ply: plyBytesToBase64(obj.ply), config: buildCfg, mode: "mesh" }),
+      });
+      if (!res.ok) {
+        const j = (await res.json().catch(() => null)) as JobErrorBody | null;
+        if (res.status === 409 && j?.active) {
+          // A busy slot stops a batch cold (every remaining object would also
+          // 409) — surface the busy report for the SELECTED object, else note it
+          // on the line, and stop. The user resolves the busy job first.
+          if (sectionFor === id) renderMeshBusy(j.active, id);
+          else {
+            meshBatchDone = "solver busy — build all mesh stopped";
+            renderMeshBatchLine();
+          }
+          meshBatch = null;
+          releaseMeshBuild();
+        } else if (sectionFor === id && meshStatusEl) {
+          meshStatusEl.textContent = j?.error ?? `server error ${res.status}`;
+          releaseMeshBuild();
+        } else {
+          releaseMeshBuild();
+        }
+        return;
+      }
+      const { jobId } = (await res.json()) as { jobId: string };
+      meshJobId = jobId; // the busy-report can now name THIS build (busyJobInfo)
+      openMeshStream(jobId, buildCfg, id);
+    } catch (e) {
+      if (sectionFor === id && meshStatusEl)
+        meshStatusEl.textContent = (e as Error).message || "build failed";
+      releaseMeshBuild();
+    }
+  }
+
+  /** Stream a mesh-only job to a terminal state (the SAME SSE contract a solve
+   *  speaks, reduced over applySolveEvent — `done` carries mesh + surface). On
+   *  done: persist the record + set the surface wireframe; on failed: show the
+   *  classified failure. Terminal + give-up + every early return release the
+   *  build slot (and advance a live batch) via releaseMeshBuild. */
+  function openMeshStream(jobId: string, buildCfg: BakeConfig, targetId: string): void {
+    let st = initialSolveState();
+    const finish = (): void => {
+      if (st.phase === "done" && st.mesh && st.surface) {
+        const record: MeshRecord = {
+          objectId: targetId,
+          meshKey: st.mesh.key,
+          builtFor: meshConfigOf(buildCfg),
+          mesh: st.mesh,
+          surface: st.surface,
+          builtAt: Date.now(),
+        };
+        void meshStore.save(record).then(async () => {
+          warnedMeshKey.delete(targetId); // a fresh mesh re-arms that object's warning
+          // the SOLVING gate (item 53) sees the new mesh LIVE: a matching build
+          // just landed, so the object is solvable again — re-render the tab if
+          // the user is on it (no visit needed to unlock Solve).
+          if (view === "solve") void renderSolve();
+          if (sectionFor !== targetId) return; // the user switched objects mid-build
+          // Show the surface ONLY if the just-built mesh still matches the
+          // target's CURRENT setup — a setup change mid-build must not leave a
+          // stale surface on screen. Then re-derive the status + gating AFTER the
+          // surface is settled (renderMeshStatus reads hasSurfaceMesh, so the
+          // order matters). If the setup changed mid-build the config no longer
+          // matches → "not built".
+          const target = objects.find((x) => x.id === targetId);
+          const r = target ? await resolvedObjectConfig(target) : null;
+          const stillMatches = r ? meshMatchesConfig(record.builtFor, r.config) : false;
+          if (stillMatches) await showBuiltSurface(record.surface);
+          else preview.setSurfaceMesh(null);
+          if (r) await renderMeshStatus(targetId, r.config);
+        });
+      } else if (sectionFor === targetId) {
+        const cls = classifySolveFailure(st.stage, st.error);
+        if (meshStatusEl) meshStatusEl.textContent = cls.summary;
+      }
+      releaseMeshBuild();
+    };
+    openJobStream(jobId, {
+      onEvent: (name, payload) => {
+        st = applySolveEvent(st, { name, payload } as SolveEvent);
+        if (name === "progress") syncMeshBar(st.meshProgress);
+        return isTerminalPhase(st.phase);
+      },
+      onTerminal: finish,
+      onGiveUp: (error) => {
+        if (sectionFor === targetId && meshStatusEl) meshStatusEl.textContent = error;
+        releaseMeshBuild();
+      },
+    });
   }
 
   /** Fetch a built surface PLY and set the refined-surface wireframe. Returns
@@ -1529,12 +1844,10 @@ export function makeWorkbench(
     }
     const o = objects.find((x) => x.id === id);
     if (!o) return;
-    // Non-null aliases for the closures below (buildMeshNow / openMeshStream):
-    // TS narrows `id`/`o` in THIS scope via the guards above, but the nested
-    // function declarations are hoisted and read them at their declared
-    // (nullable) type — the aliases carry the narrowing in.
+    // Non-null alias for the closures below (the Build Mesh button → buildMeshFor):
+    // TS narrows `id` in THIS scope via the guards above, but the nested closures
+    // read it at their declared (nullable) type — the alias carries the narrowing in.
     const objectId = id;
-    const object = o;
     let bm: BuildingMesh;
     try {
       bm = parseBuildingPly(o.ply);
@@ -2062,15 +2375,30 @@ export function makeWorkbench(
     meshProgressFill.className = "solve-progress-fill meshing";
     meshProgress.appendChild(meshProgressFill);
     meshProgress.hidden = true;
+    const meshProgLabel = document.createElement("div");
+    meshProgLabel.className = "wb-meshprog-label";
+    meshProgLabel.hidden = true;
     const buildBtn = actionBtn("Build Mesh");
     buildBtn.title = "run a mesh-only job and show the actual refined surface";
-    buildBtn.addEventListener("click", () => void buildMeshNow());
+    buildBtn.addEventListener("click", () => void buildMeshFor(objectId));
+    const buildAllBtn = actionBtn("Build all mesh");
+    buildAllBtn.title =
+      "build the mesh for every object in this workbench, one at a time (matching objects are skipped)";
+    buildAllBtn.addEventListener("click", () => void startBuildAll());
+    const meshBatchLine = document.createElement("div");
+    meshBatchLine.className = "wb-meshbatch-line";
+    meshBatchLine.hidden = true;
     // Publish the handles to the module-level slots (refreshPreview + the build
     // flow read them across a commit, which does NOT rebuild this section).
     meshStatusEl = meshStatus;
     meshBuildBtn = buildBtn;
+    meshBuildAllBtn = buildAllBtn;
     meshProgressBar = meshProgress;
+    meshProgressFillEl = meshProgressFill;
+    meshProgLabelEl = meshProgLabel;
+    meshBatchLineEl = meshBatchLine;
     renderMeshProgress();
+    renderMeshBatchLine(); // re-draw a live batch's "N of M" line on switch
     // The display toggles are re-appended (created once at mount) with their
     // previous object's state — reset the remembered gating to the built-in
     // gated state so a queue-driven applySolveLock in the gap before this
@@ -2079,185 +2407,16 @@ export function makeWorkbench(
     lastMeshGating = { meshOk: false, surfaceOk: false };
     void renderMeshStatus(id, cfg);
 
-    /** Run a mesh-only build: gate it on the cell cap, POST {ply, config,
-     *  mode:"mesh"}, then stream to a terminal state. The only solve
-     *  restriction (k-ε) blocks a SOLVE, not a mesh build — a ground-off
-     *  object builds its centred full-box mesh AND now solves it as a body in
-     *  a uniform freestream (the solve gate below and the server's solve-mode
-     *  check stay the backstops). */
-    async function buildMeshNow(): Promise<void> {
-      if (meshBuilding) return; // one build at a time (the button is disabled)
-      meshBuilding = objectId;
-      renderMeshProgress();
-      void renderMeshStatus(objectId, cfg); // → "building…"
-      // The mesh-only config: `domain` re-derived from the per-axis multipliers
-      // (meshBuildConfig mirrors bakeConfigForJob's re-derivation, so the mesh
-      // domain can't drift from the solved one).
-      const buildCfg = meshBuildConfig(cfg, bbox);
-      const est = jobMeshEstimate(objectId, buildCfg, bbox, object.ply);
-      if (est !== null && est > MAX_MESH_CELLS) {
-        meshBuilding = null;
-        renderMeshProgress();
-        if (meshStatusEl)
-          meshStatusEl.textContent = `estimated mesh ~${est.toLocaleString("en-US")} cells exceeds the solver cap ${MAX_MESH_CELLS.toLocaleString("en-US")} — enlarge the Background cell size, shrink the Domain, or reduce the Scale`;
-        return;
-      }
-      // S4: a build REPLACES the stored mesh for this object (meshStore is keyed
-      // by objectId, so a save is an upsert). Warn before the replace — but only
-      // when the new mesh is DIFFERENT: the setup changed since the last build
-      // (meshConfigOf(buildCfg) no longer matches the stored builtFor). An
-      // idempotent rebuild of the SAME setup yields an identical mesh, so it is
-      // a no-op and gets no warning. OK = build + replace; Cancel = keep the
-      // current mesh, don't build. (A build whose config still matches a stored
-      // mesh is the case SOLVING reuses via the server's --mesh-from — the user
-      // can just solve without rebuilding.)
-      const prior = await meshStore.get(objectId);
-      if (prior && !meshMatchesConfig(prior.builtFor, buildCfg)) {
-        const keep = !window.confirm(
-          `A mesh is already built for this object (${fmtBuiltMesh(prior.mesh)}).\nBuilding a new mesh replaces it.\n\nOK = build the new mesh (replaces the stored one)\nCancel = keep the current mesh`
-        );
-        if (keep) {
-          meshBuilding = null;
-          renderMeshProgress();
-          void renderMeshStatus(objectId, cfg); // back to the stored-mesh readout
-          return;
-        }
-      }
-      try {
-        const res = await fetch("/api/jobs", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ply: plyBytesToBase64(object.ply), config: buildCfg, mode: "mesh" }),
-        });
-        if (!res.ok) {
-          const j = (await res.json().catch(() => null)) as JobErrorBody | null;
-          meshBuilding = null;
-          renderMeshProgress();
-          // 409 = the single slot is held (S4 busy-report): say WHO holds it
-          // and offer to terminate it right here — the row's Terminate only
-          // reaches jobs THIS workbench started, and the busy job may belong
-          // to another workbench/session entirely (invisible there).
-          if (res.status === 409 && j?.active) {
-            renderMeshBusy(j.active);
-          } else if (meshStatusEl) {
-            meshStatusEl.textContent = j?.error ?? `server error ${res.status}`;
-          }
-          return;
-        }
-        const { jobId } = (await res.json()) as { jobId: string };
-        meshJobId = jobId; // the busy-report can now name THIS build (busyJobInfo)
-        openMeshStream(jobId, buildCfg);
-      } catch (e) {
-        meshBuilding = null;
-        meshJobId = null;
-        renderMeshProgress();
-        if (meshStatusEl) meshStatusEl.textContent = (e as Error).message || "build failed";
-      }
-    }
-
-    /** The solver slot is held (S4 busy-report) — describe WHO holds it
-     *  (`busyJobText` — the one seam the solve-row failure uses too) and offer
-     *  to TERMINATE it right here, then RE-RUN this build: the user's original
-     *  intent. The Terminate targets the busy job's OWN id (any job, not just
-     *  this workbench's — the row button can't reach a foreign job). */
-    function renderMeshBusy(b: BusyJob): void {
-      const el = meshStatusEl;
-      if (!el) return;
-      const { name, inWorkbench } = busyJobInfo(b.jobId);
-      const label = document.createElement("span");
-      label.textContent = `solver busy — ${busyJobText(b, name, inWorkbench)}`;
-      const term = actionBtn("Terminate it");
-      term.classList.add("wb-jobterm");
-      term.title = "stop the busy job (no data of it is saved) so this mesh can build";
-      term.addEventListener("click", async () => {
-        if (
-          !window.confirm(
-            "Terminate the busy job so this mesh can build?\n\nThe busy job's progress is discarded and NO data of it is saved."
-          )
-        )
-          return;
-        term.disabled = true;
-        const r = await fetch(`/api/jobs/${b.jobId}/terminate`, { method: "POST" }).catch(
-          () => null
-        );
-        // 200 = killed (its failed event frees the slot); 409 = it finished on
-        // its own in the meantime — either way the slot is (nearly) free, so
-        // give the kill a beat, then retry the build. Anything else: honest
-        // error + re-enable.
-        if (r && (r.status === 200 || r.status === 409)) {
-          await new Promise((s) => setTimeout(s, 1000));
-          void buildMeshNow();
-        } else {
-          term.disabled = false;
-          el.textContent = "could not terminate the busy job — try again";
-        }
-      });
-      el.replaceChildren(label, term);
-    }
-
-    /** Stream a mesh-only job to a terminal state (the SAME SSE contract a solve
-     *  speaks, reduced over applySolveEvent — `done` carries mesh + surface). On
-     *  done: persist the record + set the surface wireframe; on failed: show the
-     *  classified failure. Terminal + give-up both release the build slot. */
-    function openMeshStream(jobId: string, buildCfg: BakeConfig): void {
-      let st = initialSolveState();
-      const finish = (): void => {
-        meshBuilding = null;
-        meshJobId = null;
-        renderMeshProgress();
-        if (st.phase === "done" && st.mesh && st.surface) {
-          const record: MeshRecord = {
-            objectId,
-            meshKey: st.mesh.key,
-            builtFor: meshConfigOf(buildCfg),
-            mesh: st.mesh,
-            surface: st.surface,
-            builtAt: Date.now(),
-          };
-          void meshStore.save(record).then(async () => {
-            warnedMeshKey.delete(objectId); // a fresh mesh re-arms that object's warning
-            // the SOLVING gate (item 53) sees the new mesh LIVE: a matching
-            // build just landed, so the object is solvable again — re-render
-            // the tab if the user is on it (no visit needed to unlock Solve).
-            if (view === "solve") void renderSolve();
-            if (sectionFor !== objectId) return; // the user switched objects mid-build
-            // Show the surface ONLY if the just-built mesh still matches the
-            // current setup — a setup change mid-build must not leave a stale
-            // surface on screen. Then re-derive the status + gating AFTER the
-            // surface is settled (renderMeshStatus reads hasSurfaceMesh, so the
-            // order matters). If the user changed the setup mid-build the config
-            // no longer matches → "not built".
-            const stillMatches = meshMatchesConfig(record.builtFor, cfg);
-            if (stillMatches) await showBuiltSurface(record.surface);
-            else preview.setSurfaceMesh(null);
-            await renderMeshStatus(objectId, cfg);
-          });
-        } else if (sectionFor === objectId) {
-          const cls = classifySolveFailure(st.stage, st.error);
-          if (meshStatusEl) meshStatusEl.textContent = cls.summary;
-        }
-      };
-      openJobStream(jobId, {
-        onEvent: (name, payload) => {
-          st = applySolveEvent(st, { name, payload } as SolveEvent);
-          return isTerminalPhase(st.phase);
-        },
-        onTerminal: finish,
-        onGiveUp: (error) => {
-          meshBuilding = null;
-          meshJobId = null;
-          renderMeshProgress();
-          if (meshStatusEl) meshStatusEl.textContent = error;
-        },
-      });
-    }
     meshGroup.body.append(
       ...meshDisplayRows, // the three independent mesh-display toggles (Surface/Wake/Background)
       meshPlanReadout,
       estReadout,
       meshStatus,
       meshProgress,
-      buildBtn
+      meshProgLabel,
+      buildBtn,
+      buildAllBtn,
+      meshBatchLine
     );
 
     // ── § Fluid phase — Air/Water preset + custom ρ/μ (the solver still solves standard air — see CLAUDE.md) ──
@@ -3147,6 +3306,7 @@ export function makeWorkbench(
       cd: rec.cd,
       error: rec.error,
       key: rec.resultKey ?? undefined,
+      meshProgress: null, // a stored record has no live mesh sub-step
     };
   }
 

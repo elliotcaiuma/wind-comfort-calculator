@@ -8,8 +8,8 @@
 // Pure (node-testable): types + one framing function. No DOM, no HTTP, no
 // three.js.
 
-/** The five event names a solve job emits, in lifecycle order. */
-export type SolveEventName = "start" | "stage" | "iter" | "done" | "failed";
+/** The six event names a solve job emits, in lifecycle order. */
+export type SolveEventName = "start" | "stage" | "progress" | "iter" | "done" | "failed";
 
 /** The exact `failed` error a USER-TERMINATED job carries (Phase 7 S4) — the
  *  mirror of TERMINATED_ERROR in server/server.js, which the client matches
@@ -42,6 +42,17 @@ export type Stage = "meshing" | "reusing" | "solving";
 export interface StageEvent {
   jobId: string;
   stage: Stage;
+}
+/** A fine-grained mesh sub-step (blockMesh → snappyHexMesh → … → surface) — the
+ *  determinate mesh-build bar's feed. `progress` is a STAGE fraction (the step's
+ *  position in the build sequence), not wall-clock or a cell count: snappyHexMesh
+ *  is the long step, so the bar sits at its fraction while it runs, then steps
+ *  forward. Emitted during the mesh phase only; the solve phase's progress is the
+ *  `iter`/`iters` fraction instead. */
+export interface ProgressEvent {
+  jobId: string;
+  progress: number;
+  label: string;
 }
 /** The job holding the server's single slot (the 409 `active` field, Phase 7
  *  S4 busy-report) — the identity of WHAT is running when a POST is refused,
@@ -115,6 +126,7 @@ export interface FailedEvent {
 export type SolveEvent =
   | { name: "start"; payload: StartEvent }
   | { name: "stage"; payload: StageEvent }
+  | { name: "progress"; payload: ProgressEvent }
   | { name: "iter"; payload: IterEvent }
   | { name: "done"; payload: DoneEvent }
   | { name: "failed"; payload: FailedEvent };

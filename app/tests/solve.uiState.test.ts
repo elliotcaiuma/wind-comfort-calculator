@@ -102,6 +102,23 @@ describe("uiState.applySolveEvent (client SSE reducer)", () => {
     expect(s3.surface).toBeUndefined();
   });
 
+  it("a progress event sets the mesh sub-step (the determinate mesh bar's feed)", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
+    expect(s.meshProgress).toBeNull();
+    s = applySolveEvent(s, { name: "progress", payload: { jobId: "j", progress: 0.1, label: "snappyHexMesh" } });
+    expect(s.meshProgress).toEqual({ label: "snappyHexMesh", progress: 0.1 });
+    s = applySolveEvent(s, { name: "progress", payload: { jobId: "j", progress: 0.92, label: "surface" } });
+    expect(s.meshProgress).toEqual({ label: "surface", progress: 0.92 });
+  });
+
+  it("a progress event is ignored after a terminal phase (the bar resets client-side)", () => {
+    let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 2 } });
+    s = applySolveEvent(s, { name: "progress", payload: { jobId: "j", progress: 0.1, label: "snappyHexMesh" } });
+    s = applySolveEvent(s, { name: "done", payload: { jobId: "j" } });
+    const after = applySolveEvent(s, { name: "progress", payload: { jobId: "j", progress: 0.97, label: "built" } });
+    expect(after.meshProgress).toEqual({ label: "snappyHexMesh", progress: 0.1 }); // unchanged
+  });
+
   it("a failed event records the stage + error", () => {
     let s = applySolveEvent(initialSolveState(), { name: "start", payload: { jobId: "j", iters: 100 } });
     s = applySolveEvent(s, {
@@ -130,6 +147,7 @@ describe("plotEmptyLabel (the chart's no-data message, per phase)", () => {
     points: [],
     cd: null,
     error: null,
+    meshProgress: null,
     ...over,
   });
 

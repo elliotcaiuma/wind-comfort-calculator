@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { frameEvent } from "./lib/contract.js";
 import { createFoamLogParser } from "./lib/parseFoamLog.js";
 import { latestCd } from "./lib/parseCoeffs.js";
-import { stageForMarker } from "./lib/stage.js";
+import { stageForMarker, meshProgressFor } from "./lib/stage.js";
 import { configToArgs, unsupportedReason } from "./lib/makeArgs.js";
 import { createJobStore } from "./lib/jobs.js";
 import { parseDoneLine, stageResult } from "./lib/result.js";
@@ -155,6 +155,12 @@ function startSolve(job) {
           job.lastStage = stage;
           job.emit({ name: "stage", payload: { jobId, stage } });
         }
+        // A fine-grained mesh sub-step (blockMesh → snappyHexMesh → … → surface)
+        // drives the determinate mesh-build bar. Fired per marker — each distinct
+        // step prints exactly one marker, so the bar steps once per stage. Solve
+        // markers return null (the iter-based bar covers solving).
+        const p = meshProgressFor(m[1]);
+        if (p) job.emit({ name: "progress", payload: { jobId, progress: p.progress, label: p.label } });
         continue;
       }
       const done = parseDoneLine(line);

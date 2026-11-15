@@ -300,7 +300,7 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     windAzimuth: 75,
     scale: 4,
     domainMult: { px: 5, nx: 5, py: 5, ny: 5, pz: 5, nz: 5 },
-    meshZones: { baseCell: 3, wake: 2, surface: 2 },
+    meshZones: { baseCell: 3, wake: 30, surface: 40 },
     sweepSpeed: { enabled: true, end: 20, steps: 2 },
     sweepTheta: { enabled: true, end: 150, steps: 3 },
     sweepPhi: { enabled: true, end: 180, steps: 4 },
@@ -377,7 +377,9 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     const all: SyncKey[] = [
       "scale",
       "domain",
-      "refinement",
+      "meshBackground",
+      "meshWake",
+      "meshSurface",
       "sweepSpeed",
       "sweepTheta",
       "sweepPhi",
@@ -396,5 +398,22 @@ describe("applySyncFields (the Sync section: copy the selected fields from one c
     expect(out.turbulenceModel).toBe("kEpsilon");
     expect(out.fluid).toEqual(FLUID_PRESETS.water);
     expect(out.iterations).toBe(900);
+  });
+
+  it("each mesh key copies only its own zone (the other two keep the destination's)", () => {
+    const bg = applySyncFields(dst, src, ["meshBackground"]);
+    expect(bg.meshZones.baseCell).toBe(3);
+    expect(bg.meshZones.wake).toBe(dst.meshZones.wake);
+    expect(bg.meshZones.surface).toBe(dst.meshZones.surface);
+
+    const wake = applySyncFields(dst, src, ["meshWake"]);
+    expect(wake.meshZones.wake).toBe(30);
+    expect(wake.meshZones.baseCell).toBe(dst.meshZones.baseCell);
+    expect(wake.meshZones.surface).toBe(dst.meshZones.surface);
+
+    const surf = applySyncFields(dst, src, ["meshSurface"]);
+    expect(surf.meshZones.surface).toBe(40);
+    expect(surf.meshZones.baseCell).toBe(dst.meshZones.baseCell);
+    expect(surf.meshZones.wake).toBe(dst.meshZones.wake);
   });
 });

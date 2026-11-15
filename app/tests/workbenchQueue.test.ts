@@ -228,9 +228,9 @@ describe("batchSummary", () => {
     const q: QueueState = {
       ...base,
       results: new Map([
-        ["j1", { phase: "done", iters: 10, iter: 10, stage: null, points: [], cd: 1, error: null }],
-        ["j2", { phase: "failed", iters: 10, iter: 4, stage: "solving", points: [], cd: null, error: "x" }],
-        ["j3", { phase: "running", iters: 10, iter: 5, stage: "solving", points: [], cd: null, error: null }],
+        ["j1", { phase: "done", iters: 10, iter: 10, stage: null, points: [], cd: 1, error: null, meshProgress: null }],
+        ["j2", { phase: "failed", iters: 10, iter: 4, stage: "solving", points: [], cd: null, error: "x", meshProgress: null }],
+        ["j3", { phase: "running", iters: 10, iter: 5, stage: "solving", points: [], cd: null, error: null, meshProgress: null }],
       ]),
     };
     expect(batchSummary(q)).toEqual({ done: 1, failed: 1, running: 1 });
