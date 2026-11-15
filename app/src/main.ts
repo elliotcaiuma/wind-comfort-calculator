@@ -1487,6 +1487,12 @@ async function main(): Promise<void> {
       // that never solved it), and hands the solved-mode pickers the owner's
       // solved set. Committed only on a successful load — a failed one leaves
       // the previous view's pickers intact.
+      // The object dropdown's labels come from the workbench's in-memory
+      // object list, which only refreshes when the Workbench tab renders —
+      // a straight Gallery → Viewer jump (own or the demo workbench's card)
+      // would label every solved object with its raw id.
+      await workbench.ensureObjects();
+      if (!current()) return;
       const owner = await workbench.solvedViewFor(objectId, key);
       if (!current()) return;
       const { entry, npz } = await loadSolvedCase(key);
