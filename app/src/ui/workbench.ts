@@ -741,15 +741,13 @@ export function makeWorkbench(
   let meshBatchDone: string | null = null;
   // Mesh-invalidation warning (Phase 7 S7c): a built mesh whose object the user
   // just changed — scale / flip / ground / float / the six domain knobs — is now
-  // physically wrong (wrong size, orientation, or region). Warn ONCE per mesh,
-  // PER OBJECT (`warnedMeshKey` — a single shared key would let one object's
-  // warning suppress another's), and, on confirm, delete it so no stale mesh
-  // lingers. A fresh Build Mesh re-arms that object (`delete`). `meshObjDomMatch`
-  // tracks the object/domain match per object across renders so the warning fires
-  // on the MATCH→MISMATCH transition — not for a mesh that was ALREADY stale when
-  // the workbench loaded (a first render has no prior → `?? false` → no spurious warn).
+  // physically wrong (wrong size, orientation, or region). Warn on EVERY change,
+  // PER OBJECT, and, on confirm, delete it so no stale mesh lingers.
+  // `meshObjDomMatch` tracks the object/domain match per object across renders so
+  // the warning fires on the MATCH→MISMATCH transition — not for a mesh that was
+  // ALREADY stale when the workbench loaded (a first render has no prior → `?? false`
+  // → no spurious warn), and re-fires after a rewind restores the match.
   const meshObjDomMatch = new Map<string, boolean>();
-  const warnedMeshKey = new Map<string, string>();
   let plotJobId: string | null = null; // the job the big plot is bound to
   let plotCombo: string | null = null; // the clicked row's combo (routes a
   // stored-only row to its record's series — SOLVING-REQUIREMENTS §3.9a)
@@ -1127,18 +1125,18 @@ export function makeWorkbench(
       // Invalidation warning (Phase 7 S7c): the built mesh's object / domain
       // (scale · flip · ground · float · the six domain knobs) stopped matching
       // — the user just changed the object size / flip / background domain, so
-      // the mesh is now physically wrong. Fire ONCE per mesh, per object
-      // (`warnedMeshKey`) on the MATCH→MISMATCH transition (`meshObjDomMatch`):
+      // the mesh is now physically wrong. Fire on EVERY change, per object, on the
+      // MATCH→MISMATCH transition (`meshObjDomMatch`):
       //   • confirm → DELETE the mesh so none lingers ("no mesh is generated");
       //   • cancel → the user keeps the mesh — REWIND the object's config to the
-      //     state the mesh was built for, so object + mesh agree again.
+      //     state the mesh was built for, so object + mesh agree again (and the
+      //     next change re-fires — the rewound config matches once more).
       // A cell-% change does NOT fire this — `objectAndDomainEqual`
       // ignores the meshing knobs, so that just reads "not built" (re-mesh the
       // same region).
       const objDomMatch = built ? objectAndDomainEqual(built.builtFor, cur) : false;
       const wasObjDomMatch = meshObjDomMatch.get(id) ?? false;
-      if (built && wasObjDomMatch && !objDomMatch && warnedMeshKey.get(id) !== built.meshKey) {
-        warnedMeshKey.set(id, built.meshKey);
+      if (built && wasObjDomMatch && !objDomMatch) {
         const builtFor = built.builtFor;
         if (
           window.confirm(
@@ -1470,7 +1468,6 @@ export function makeWorkbench(
           builtAt: Date.now(),
         };
         void meshStore.save(record).then(async () => {
-          warnedMeshKey.delete(targetId); // a fresh mesh re-arms that object's warning
           // the SOLVING gate (item 53) sees the new mesh LIVE: a matching build
           // just landed, so the object is solvable again — re-render the tab if
           // the user is on it (no visit needed to unlock Solve).
@@ -4053,7 +4050,6 @@ export function makeWorkbench(
       return; // IDB unavailable — the mesh still shows in the Viewer; SETUP
       // honestly reads "not built" until the next build or solve
     }
-    warnedMeshKey.delete(spec.objectId); // fresh mesh matches — re-arm the S7c warning
     // If this object's SETUP section is live on screen, show the surface +
     // refresh the status line now. The common case (the user watching from
     // the SOLVING tab) needs nothing — the next SETUP visit re-reads meshStore
