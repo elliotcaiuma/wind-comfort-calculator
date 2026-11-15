@@ -56,11 +56,12 @@ test("meshProgressFor maps each mesh step to its stage fraction", () => {
   assert.deepEqual(meshProgressFor("blockMesh"), { label: "blockMesh", progress: 0.05 });
   assert.deepEqual(meshProgressFor("snappyHexMesh"), { label: "snappyHexMesh", progress: 0.1 });
   assert.deepEqual(meshProgressFor("promote snapped mesh (2) -> constant/polyMesh"), { label: "promote", progress: 0.72 });
-  assert.deepEqual(meshProgressFor("mesh guard (max 2500000 cells) + quality"), { label: "quality", progress: 0.78 });
-  assert.deepEqual(meshProgressFor("check_mesh.py (quality stats -> mesh_quality.json)"), { label: "quality stats", progress: 0.82 });
-  assert.deepEqual(meshProgressFor("make_case.py --finalise"), { label: "finalise", progress: 0.86 });
-  assert.deepEqual(meshProgressFor("postprocess_mesh.py (building surface + stats)"), { label: "surface", progress: 0.92 });
-  assert.deepEqual(meshProgressFor("mesh built"), { label: "built", progress: 0.97 });
+  assert.deepEqual(meshProgressFor("polyDualMesh (polyhedral)"), { label: "polyDualMesh", progress: 0.74 });
+  assert.deepEqual(meshProgressFor("mesh guard (max 2500000 cells) + quality"), { label: "quality", progress: 0.79 });
+  assert.deepEqual(meshProgressFor("check_mesh.py (quality stats -> mesh_quality.json)"), { label: "quality stats", progress: 0.83 });
+  assert.deepEqual(meshProgressFor("make_case.py --finalise"), { label: "finalise", progress: 0.87 });
+  assert.deepEqual(meshProgressFor("postprocess_mesh.py (building surface + stats)"), { label: "surface", progress: 0.93 });
+  assert.deepEqual(meshProgressFor("mesh built"), { label: "built", progress: 0.98 });
 });
 
 test("meshProgressFor returns null for solve markers", () => {

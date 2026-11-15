@@ -24,11 +24,12 @@ const MESH_STEPS = [
   { re: /blockMesh/, label: "blockMesh", progress: 0.05 },
   { re: /snappyHexMesh/, label: "snappyHexMesh", progress: 0.1 },
   { re: /promote snapped mesh/, label: "promote", progress: 0.72 },
-  { re: /mesh guard/, label: "quality", progress: 0.78 },
-  { re: /check_mesh\.py/, label: "quality stats", progress: 0.82 },
-  { re: /make_case\.py --finalise/, label: "finalise", progress: 0.86 },
-  { re: /postprocess_mesh\.py/, label: "surface", progress: 0.92 },
-  { re: /mesh built/, label: "built", progress: 0.97 },
+  { re: /polyDualMesh/, label: "polyDualMesh", progress: 0.74 },
+  { re: /mesh guard/, label: "quality", progress: 0.79 },
+  { re: /check_mesh\.py/, label: "quality stats", progress: 0.83 },
+  { re: /make_case\.py --finalise/, label: "finalise", progress: 0.87 },
+  { re: /postprocess_mesh\.py/, label: "surface", progress: 0.93 },
+  { re: /mesh built/, label: "built", progress: 0.98 },
 ];
 
 /** The mesh sub-step a marker names, or null for a solve marker (decomposePar

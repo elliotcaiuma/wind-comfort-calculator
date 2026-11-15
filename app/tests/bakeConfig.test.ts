@@ -195,6 +195,10 @@ describe("defaultBakeConfig", () => {
     expect(c.turbulenceModel).toBe("kOmegaSST");
     expect(c.iterations).toBe(500);
   });
+  it("defaults the meshing method to snappy (hex mesh)", () => {
+    expect(defaultBakeConfig("obj-9", 4, 123).meshMethod).toBe("snappy");
+  });
+
   it("starts with speed + φ sweeps OFF and the θ sweep ON (90°→180°, 1 part)", () => {
     // off = the single base value; end/steps are pre-seeded so the runs show a
     // sensible default range: 10→15 m/s (1 part), θ90→180° (1 part — ON: the
@@ -354,6 +358,17 @@ describe("coalesceBakeConfig (a stale saved config still gets the new defaults)"
     expect(c.sweepSpeed).toEqual({ enabled: false, end: 15, steps: 1 });
     expect(c.sweepTheta).toEqual({ enabled: true, end: 180, steps: 1 });
     expect(c.sweepPhi).toEqual({ enabled: false, end: 315, steps: 7 });
+  });
+
+  it("coerces the meshing method to a known value (only polyhedral is recognised)", () => {
+    // absent → snappy; polyhedral is kept; an unknown value → snappy (the mesh
+    // key must never carry a malformed method).
+    expect(coalesceBakeConfig({}, defaults).meshMethod).toBe("snappy");
+    expect(coalesceBakeConfig({ meshMethod: "polyhedral" }, defaults).meshMethod).toBe("polyhedral");
+    expect(coalesceBakeConfig({ meshMethod: "snappy" }, defaults).meshMethod).toBe("snappy");
+    expect(
+      coalesceBakeConfig({ meshMethod: "weird" } as unknown as Partial<BakeConfig>, defaults).meshMethod
+    ).toBe("snappy");
   });
 
   it("a saved sweep keeps its own enabled/end/steps", () => {
@@ -776,6 +791,13 @@ describe("fluid phase (per-object density + viscosity)", () => {
         "o"
       )?.meshZones
     ).toEqual({ baseCell: 5, wake: 25, surface: 100 });
+  });
+  it("parseEmbeddedBakeConfig carries a recognised meshMethod, else defaults to snappy", () => {
+    expect(parseEmbeddedBakeConfig({ meshMethod: "polyhedral" }, "o")?.meshMethod).toBe("polyhedral");
+    expect(parseEmbeddedBakeConfig({ meshMethod: "snappy" }, "o")?.meshMethod).toBe("snappy");
+    // an unrecognised method is absent → coalesceBakeConfig defaults it to snappy.
+    expect(parseEmbeddedBakeConfig({ meshMethod: "nope" }, "o")?.meshMethod).toBe("snappy");
+    expect(parseEmbeddedBakeConfig({}, "o")?.meshMethod).toBe("snappy");
   });
 });
 

@@ -662,6 +662,7 @@ def prepare(args: argparse.Namespace) -> Path:
         "procs": args.procs,
         "build_level": build_level,
         "wake_level": wake_level,
+        "mesh_method": args.mesh_method,
         "rho_kgm3": reg["rho_kgm3"],
         "n_triangles": ntri,
     }
@@ -771,6 +772,10 @@ def main(argv: list[str] | None = None) -> int:
                     help='geometry-mode per-zone mesh controls (JSON): '
                          '{"baseCell":m,"wake":"coarse|medium|fine",'
                          '"surface":"coarse|medium|fine"}')
+    ap.add_argument("--mesh-method", choices=["snappy", "polyhedral"],
+                    default="snappy",
+                    help="meshing method (geometry mode): snappy = hex mesh; "
+                         "polyhedral = snappy + polyDualMesh (default snappy)")
     args = ap.parse_args(argv)
 
     case = Path(args.case_dir).expanduser()

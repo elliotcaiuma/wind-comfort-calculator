@@ -124,6 +124,21 @@ for t in $(ls -d [0-9]* 2>/dev/null | sort -n); do
     [ -z "$(ls -A "$t" 2>/dev/null)" ] && rm -rf "$t"
 done
 
+# 2c. polyhedral conversion (8B) ----------------------------------------------
+# When the case's mesh_method is "polyhedral", convert the freshly-snapped hex
+# mesh to polyhedra in place (polyDualMesh -overwrite rewrites constant/polyMesh
+# as the dual of the hex mesh — a different cell topology at a similar cell
+# count). This runs BEFORE the cell-count guard below, so the guard + quality
+# check measure the FINAL polyhedral mesh the solver actually runs on. Gated on
+# a FRESH snap: on --mesh-from reuse (or --skip-mesh) constant/polyMesh is
+# ALREADY the polyhedral dual (it was cached after the previous conversion), so
+# running polyDualMesh again would compute the dual-of-dual — a different mesh.
+MESH_METHOD="$("$PY" -c "import json; print(json.load(open('case_info.json')).get('mesh_method','snappy'))")"
+if [ "$MESH_METHOD" = "polyhedral" ] && [ -z "$MESH_FROM" ] && [ "$SKIP_MESH" != 1 ]; then
+    step "polyDualMesh (polyhedral)"
+    bash "$FOAM_ENV" polyDualMesh -overwrite
+fi
+
 # 3. cell-count guard + mesh quality -----------------------------------------
 step "mesh guard (max $MAX_CELLS cells) + quality"
 # checkMesh prints mesh stats per time dir; the LAST `cells:` line is the

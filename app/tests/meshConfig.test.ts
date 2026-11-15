@@ -40,6 +40,7 @@ describe("meshConfigOf", () => {
       domainMult: { ...cfg.domainMult },
       domainInc: { ...cfg.domainInc },
       meshZones: { ...cfg.meshZones },
+      meshMethod: cfg.meshMethod,
       boundaryLayer: cfg.boundaryLayer,
       formatVersion: MESH_FORMAT_VERSION,
     });
@@ -114,6 +115,18 @@ describe("meshConfigEqual", () => {
       meshConfigEqual(
         meshConfigOf(base),
         meshConfigOf({ ...base, domainInc: { ...base.domainInc, nz: 10 } })
+      )
+    ).toBe(false);
+  });
+
+  it("catches a meshing-method change (snappy ⇄ polyhedral — a different topology)", () => {
+    expect(
+      meshConfigEqual(meshConfigOf(base), meshConfigOf({ ...base, meshMethod: "polyhedral" }))
+    ).toBe(false);
+    expect(
+      meshConfigEqual(
+        meshConfigOf({ ...base, meshMethod: "polyhedral" }),
+        meshConfigOf({ ...base, meshMethod: "snappy" })
       )
     ).toBe(false);
   });

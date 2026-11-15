@@ -28,7 +28,13 @@ from pathlib import Path
 import sample_grid  # sibling: _read_points / _read_faces / _strip_comments
 
 _PATCH_RE = re.compile(r"\b([A-Za-z0-9_]+)\s*\{\s*(.*?)\s*\}", re.DOTALL)
-METHOD = "snappyHexMesh (refined)"
+# The per-method build label (8B), keyed off case_info.json's `mesh_method`
+# (written by make_case.py). A case built before the method existed (no
+# mesh_method key) reads as the snappy default.
+_METHOD_LABELS = {
+    "snappy": "snappyHexMesh (refined)",
+    "polyhedral": "snappyHexMesh + polyDualMesh (polyhedral)",
+}
 
 
 def read_patch_faces(boundary_path: Path) -> dict[str, dict]:
@@ -137,11 +143,12 @@ def main(argv: list[str] | None = None) -> int:
     # a case built before those fields existed.
     wake = float(info.get("wake_cell", base / 2.0))
     surface = float(info.get("surface_cell", base / (2.0 ** level)))
+    method = _METHOD_LABELS.get(info.get("mesh_method"), _METHOD_LABELS["snappy"])
 
     sidecar = {
         **quality,
         "key": args.key,
-        "method": METHOD,
+        "method": method,
         "base": base,
         "wake": wake,
         "surface": surface,

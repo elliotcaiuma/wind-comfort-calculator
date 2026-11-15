@@ -61,6 +61,7 @@ import {
   type DomainOffsets,
   type DomainPreset,
   type MeshRefinement,
+  type MeshMethod,
   type MeshZones,
   type QuantitySweep,
   type TurbulenceModel,
@@ -2163,6 +2164,33 @@ export function makeWorkbench(
       ["medium", "Medium"],
       ["fine", "Fine"],
     ];
+    // Meshing method (8B) — Snappy hex ⇄ Polyhedral, the FIRST control in the
+    // Mesh section (it changes the whole cell topology, so it reads before the
+    // per-zone cells). On change: commit; the mesh key carries `meshMethod`, so a
+    // built mesh under the other method drops to "not built" via the existing
+    // meshMatchesConfig gate.
+    const methodOpts: [MeshMethod, string][] = [
+      ["snappy", "Snappy hex"],
+      ["polyhedral", "Polyhedral"],
+    ];
+    const { row: methodRow, slot: methodSlot } = makeLabelledRow("method");
+    const { seg: methodSeg, btns: methodBtns } = makeSegGroup<MeshMethod>(methodOpts, (v) => {
+      cfg.meshMethod = v;
+      syncMethod();
+      commit();
+    });
+    methodSeg.classList.add("refine-seg");
+    methodSlot.appendChild(methodSeg);
+    meshGroup.body.appendChild(methodRow);
+    const methodHint = document.createElement("div");
+    methodHint.className = "wb-methodhint";
+    methodHint.textContent =
+      "Polyhedral converts the hex cells to polyhedra (polyDualMesh) — a different cell topology at a similar cell count.";
+    meshGroup.body.appendChild(methodHint);
+    function syncMethod(): void {
+      methodBtns.forEach((b, k) => b.classList.toggle("active", k === cfg.meshMethod));
+    }
+    syncMethod();
     // Background — the base cell (m), the one absolute size. No refine (it IS
     // the coarsest cell everything else refines relative to). 8A adds a
     // Coarse/Medium/Fine quick-set (maxDim/10, /20, /40 — the coarsest lever on

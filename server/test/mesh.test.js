@@ -63,6 +63,10 @@ test("meshKeyOf changes when any mesh-relevant field changes", () => {
   assert.notEqual(base, meshKeyOf({ ...CONFIG, meshZones: { ...CONFIG.meshZones, surface: 25 } }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, boundaryLayer: false }, PLY));
   assert.notEqual(base, meshKeyOf({ ...CONFIG, domainMult: { px: 4, nx: 3, py: 3, ny: 3, pz: 3, nz: 3 } }, PLY));
+  // the meshing method (8B) joins the subset — snappy and polyhedral never
+  // share a key (a different cell topology).
+  assert.notEqual(base, meshKeyOf({ ...CONFIG, meshMethod: "polyhedral" }, PLY));
+  assert.equal(base, meshKeyOf({ ...CONFIG, meshMethod: "snappy" }, PLY));
   assert.notEqual(base, meshKeyOf(CONFIG, Buffer.from("different ply")));
 });
 
@@ -91,6 +95,7 @@ test("meshConfigSubset carries only the mesh-relevant fields + the format versio
     "floatHeight",
     "formatVersion",
     "ground",
+    "meshMethod",
     "meshZones",
     "scale",
   ]);

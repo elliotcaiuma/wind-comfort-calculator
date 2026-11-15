@@ -18,6 +18,7 @@ import {
   type BakeConfig,
   type DomainMultipliers,
   type Flip,
+  type MeshMethod,
   type MeshZones,
 } from "./bakeConfig";
 import { type BBox } from "../viewer/geometry";
@@ -36,8 +37,10 @@ import { type BBox } from "../viewer/geometry";
  *  mesh under-resolves the near-wall flow of small smooth bodies (the 2 m
  *  sphere at Re 1.7e6 solved to Cd 0.047 vs ~0.18 physical + a spurious
  *  3.6x-U-inf surface jet), so every cached mesh is layered now and must be
- *  rebuilt, not reused. */
-export const MESH_FORMAT_VERSION = "v4";
+ *  rebuilt, not reused. v5 = the meshing method (8B): a `meshMethod` field now
+ *  joins the subset, so a snappy and a polyhedral mesh hash differently; a mesh
+ *  cached under v4 (method-less) is superseded, not reused. */
+export const MESH_FORMAT_VERSION = "v5";
 
 /** The config fields that change the snapped mesh (mirrors server
  *  `meshConfigSubset`). Everything else is inert for meshing. */
@@ -49,6 +52,10 @@ export interface MeshConfigSubset {
   domainMult: DomainMultipliers;
   domainInc: DomainMultipliers;
   meshZones: MeshZones;
+  /** the meshing method (8B): `snappy` hex mesh or `polyhedral` (snappy +
+   *  polyDualMesh). A method change re-meshes the same region with a different
+   *  cell topology, so it joins the subset. */
+  meshMethod: MeshMethod;
   boundaryLayer: boolean;
   /** NOT a config field — the mesh-format version (see {@link
    *  MESH_FORMAT_VERSION}), carried so a stored `builtFor` built by an older
@@ -72,6 +79,7 @@ export function meshConfigOf(cfg: BakeConfig): MeshConfigSubset {
     domainMult: { ...cfg.domainMult },
     domainInc: { ...cfg.domainInc },
     meshZones: copyZones(cfg.meshZones),
+    meshMethod: cfg.meshMethod ?? "snappy",
     boundaryLayer: cfg.boundaryLayer,
     formatVersion: MESH_FORMAT_VERSION,
   };
@@ -119,6 +127,7 @@ export function meshConfigEqual(a: MeshConfigSubset, b: MeshConfigSubset): boole
     a.ground === b.ground &&
     a.floatHeight === b.floatHeight &&
     zonesEqual(a.meshZones, b.meshZones) &&
+    a.meshMethod === b.meshMethod &&
     a.boundaryLayer === b.boundaryLayer &&
     flipEqual(a.flip, b.flip) &&
     multEqual(a.domainMult, b.domainMult) &&

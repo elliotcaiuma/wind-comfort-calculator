@@ -158,6 +158,11 @@ export function meshCellBreakdown(i: MeshEstimateInput): MeshCellBreakdown {
     i.surfaceArea * (1 / surfaceCell ** 2 - 1 / base ** 2) +
     (SNAPPY_WALL_LAYERS * i.surfaceArea) / surfaceCell ** 2;
 
+  // The hex total IS the estimate: polyDualMesh (8B) converts those hex cells to
+  // polyhedra as a topological dual — one dual cell per hex VERTEX, so the dual
+  // has roughly the SAME cell count as the hex mesh (not ÷5: that figure is the
+  // tet→poly merge property, a different operation). The estimate therefore
+  // reads the hex total for BOTH meshing methods.
   return { baseCell: base, wakeCell, surfaceCell, background, wake, shell, total: Math.round(background + wake + shell) };
 }
 

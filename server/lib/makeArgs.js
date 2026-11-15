@@ -34,6 +34,7 @@ export function configToArgs(config, plyPath, caseDir, procs) {
     String(domain.px), String(domain.nx), String(domain.py),
     String(domain.ny), String(domain.pz), String(domain.nz),
     "--mesh-zones", JSON.stringify(config.meshZones),
+    "--mesh-method", String(config.meshMethod ?? "snappy"),
     "--speed", String(config.windSpeed),
     "--az", String(config.windAzimuth),
     "--el", String(config.windElevation),

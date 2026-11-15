@@ -32,7 +32,10 @@ const REFINE_LEVEL = { coarse: 0, medium: 1, fine: 2 };
 // of small smooth bodies (the 2 m sphere at Re 1.7e6 solved to Cd 0.047 vs
 // ~0.18 physical + a spurious 3.6x-U-inf surface jet), so every cached mesh is
 // layered now and must be rebuilt, not reused.
-export const MESH_FORMAT_VERSION = "v4";
+// v5 = the meshing method (8B): a `meshMethod` field now joins the subset, so a
+// snappy and a polyhedral mesh hash differently; a mesh cached under v4
+// (method-less) is superseded, not reused.
+export const MESH_FORMAT_VERSION = "v5";
 
 // Snap a per-zone refine value to its buildable LEVEL — the EXACT rule the
 // client's `pctToLevel(zoneValueToPct(x))` (meshConfig.ts `zonesEqual`) and
@@ -78,6 +81,7 @@ export function meshConfigSubset(config) {
     domainMult: config.domainMult,
     domainInc: config.domainInc,
     meshZones: canonicalMeshZones(config.meshZones),
+    meshMethod: config.meshMethod ?? "snappy",
     boundaryLayer: config.boundaryLayer,
     // NOT a config field — the mesh-format version, injected so a mesh-building
     // code change busts the cache (see MESH_FORMAT_VERSION). The client's

@@ -226,6 +226,17 @@ export interface MeshZones {
   surface: number;           // surface cell as a FREE % of the background cell (0..100)
 }
 
+/** The meshing method (Phase 8B): `snappy` = the standard blockMesh →
+ *  snappyHexMesh hex mesh; `polyhedral` = the same snap followed by
+ *  `polyDualMesh -overwrite`, which converts the hex cells to polyhedra as a
+ *  topological dual (one dual cell per hex vertex, so a SIMILAR cell count to
+ *  the hex mesh — a different cell topology, not a smaller one). Both run on the
+ *  same background + snap; only the final cell topology differs, so the per-zone
+ *  controls apply unchanged. The `meshMethod` joins the mesh key (see
+ *  data/meshConfig.ts `MeshConfigSubset`) — a snappy and a polyhedral mesh never
+ *  share a key. */
+export type MeshMethod = "snappy" | "polyhedral";
+
 /** A refinement level expressed as a PERCENT of the Background (base) cell —
  *  level N = the cell is `baseCell / 2^N`, i.e. `100 / 2^N` % of the base:
  *  0→100%, 1→50%, 2→25%, 3→12.5%, 4→6.25%. Used by the Coarse/Medium/Fine preset
@@ -435,6 +446,9 @@ export interface BakeConfig {
    *  `baseCell / 2^pctToLevel(pct)` (the estimate + solver snap to the nearest
    *  buildable level). */
   meshZones: MeshZones;
+  /** the meshing method (Phase 8B): `snappy` hex mesh or `polyhedral`
+   *  (snappy + polyDualMesh). Joins the mesh key, so the two never collide. */
+  meshMethod: MeshMethod;
   /** Near-wall (boundary-layer) refinement — ALWAYS on. The off option was
    *  removed 2026-11-12 ("assume it is on by default"); kept as an inert
    *  constant so the portable `.wcc` + the client/server mesh-key contract are
@@ -521,6 +535,7 @@ export function defaultBakeConfig(
       wake: levelToPct(ZONE_REFINE_LEVEL.medium),
       surface: levelToPct(ZONE_REFINE_LEVEL.medium),
     },
+    meshMethod: "snappy",
     boundaryLayer: true,
     turbulenceModel: "kOmegaSST",
     fluid: { ...FLUID_PRESETS.air },
@@ -578,6 +593,12 @@ export function coalesceBakeConfig(
   // Workbench `resolvedObjectConfig` + the `.wcc` parse both funnel here) — so
   // a stale false can't silently block a solve with no UI left to fix it.
   out.boundaryLayer = true;
+  // The meshing method (8B) is coerced to a known value on load — a stored /
+  // legacy record may carry an unknown method (or none); only "polyhedral" is a
+  // recognised alternative, everything else falls back to "snappy". Same
+  // chokepoint as the boundaryLayer force: every config load funnels here, so a
+  // malformed value can't leak an unrecognised method into the mesh key.
+  out.meshMethod = saved?.meshMethod === "polyhedral" ? "polyhedral" : "snappy";
   // Migrate a pre-S7b `meshZones` to the flat free-% shape: the old S6 nested
   // `{background/wake/surface:{size,refine}}`, a pre-free-% flat shape (whole
   // levels), or the legacy single `elementSize` + `meshRefinement` pair (pre-S6).
@@ -657,6 +678,12 @@ export function parseEmbeddedBakeConfig(raw: unknown, objectId: string): BakeCon
   // 2026-11-12) — coalesceBakeConfig below forces it true ("assume it is on").
   if (v.turbulenceModel === "kOmegaSST" || v.turbulenceModel === "kEpsilon") {
     partial.turbulenceModel = v.turbulenceModel;
+  }
+  // the meshing method (8B) — lenient like the rest: only a recognised value is
+  // carried; anything else is absent and coalesceBakeConfig (below) defaults it
+  // to "snappy".
+  if (v.meshMethod === "snappy" || v.meshMethod === "polyhedral") {
+    partial.meshMethod = v.meshMethod;
   }
   const fl = parseFluid(v.fluid);
   if (fl) partial.fluid = fl;
