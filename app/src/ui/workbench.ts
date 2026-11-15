@@ -925,18 +925,42 @@ export function makeWorkbench(
   // the active-toggle state).
   // The sweep items carry the quantity's BASE value AND its sweep ("+ sweep"
   // — the base is the sweep's start, so they sync as one; applySyncFields).
-  const syncItems: { key: SyncKey; label: string }[] = [
-    { key: "scale", label: "Scale" },
-    { key: "domain", label: "Domain (preset + 6× + inc)" },
-    { key: "meshBackground", label: "Background size" },
-    { key: "meshWake", label: "Wake %" },
-    { key: "meshSurface", label: "Surface %" },
-    { key: "sweepSpeed", label: "Wind speed + sweep" },
-    { key: "sweepTheta", label: "θ + sweep" },
-    { key: "sweepPhi", label: "φ + sweep" },
-    { key: "model", label: "Model" },
-    { key: "fluid", label: "Fluid phase" },
-    { key: "iterations", label: "Iterations" },
+  // Grouped into four categories (Placement / Mesh / Wind / Solver) so the
+  // eleven toggles read as the SETUP sections they copy from, not one flat
+  // list. The category is display-only — the keys + applySyncFields contract
+  // are unchanged (a category header is a sub-label, not a SyncKey).
+  const syncCategories: { name: string; items: { key: SyncKey; label: string }[] }[] = [
+    {
+      name: "Placement",
+      items: [
+        { key: "scale", label: "Scale" },
+        { key: "domain", label: "Domain (preset + 6× + inc)" },
+      ],
+    },
+    {
+      name: "Mesh",
+      items: [
+        { key: "meshBackground", label: "Background size" },
+        { key: "meshWake", label: "Wake %" },
+        { key: "meshSurface", label: "Surface %" },
+      ],
+    },
+    {
+      name: "Wind",
+      items: [
+        { key: "sweepSpeed", label: "Wind speed + sweep" },
+        { key: "sweepTheta", label: "θ + sweep" },
+        { key: "sweepPhi", label: "φ + sweep" },
+      ],
+    },
+    {
+      name: "Solver",
+      items: [
+        { key: "model", label: "Model" },
+        { key: "fluid", label: "Fluid phase" },
+        { key: "iterations", label: "Iterations" },
+      ],
+    },
   ];
   const syncGroup = collapsible("Sync", "wb-sync-section");
   const syncHost = document.createElement("div");
@@ -945,14 +969,20 @@ export function makeWorkbench(
   // (`makeTglRow`, UI-GUIDE §3b — the same rows as Ground / the sweep
   // toggles). The user rejected checkboxes; the design system has none.
   const syncChecks = new Map<SyncKey, HTMLButtonElement>();
-  for (const item of syncItems) {
-    const { row, tgl } = makeTglRow(item.label);
-    tgl.addEventListener("click", () => {
-      tgl.classList.toggle("active");
-      updateSyncEnabled();
-    });
-    syncHost.appendChild(row);
-    syncChecks.set(item.key, tgl);
+  for (const cat of syncCategories) {
+    const head = document.createElement("div");
+    head.className = "wb-synccat";
+    head.textContent = cat.name;
+    syncHost.appendChild(head);
+    for (const item of cat.items) {
+      const { row, tgl } = makeTglRow(item.label);
+      tgl.addEventListener("click", () => {
+        tgl.classList.toggle("active");
+        updateSyncEnabled();
+      });
+      syncHost.appendChild(row);
+      syncChecks.set(item.key, tgl);
+    }
   }
   const SYNC_BTN_TITLE =
     "copy the selected settings from the selected object to every other object in this workbench";

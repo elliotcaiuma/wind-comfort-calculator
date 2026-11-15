@@ -1063,7 +1063,8 @@
       }
       /* ---- the Sync section (bottom of the SETUP panel) ----
          Toggles which of the selected object's settings to copy to EVERY
-         OTHER object in this workbench. Nine toggle BUTTONS — the shared
+         OTHER object in this workbench. Eleven toggle BUTTONS grouped under
+         four category sub-labels (Placement / Mesh / Wind / Solver) — the shared
          `.tgl` self-labelled full-width skin (makeTglRow, UI-GUIDE §3b; the
          design system has no checkbox primitive). The Sync button sits
          bottom-right (the user's placement). */
@@ -1071,6 +1072,21 @@
         display: flex;
         flex-direction: column;
         gap: 0.35rem;
+      }
+      /* Sync section (SETUP): the category sub-label (Placement / Mesh / Wind /
+         Solver) — the same muted, letter-spaced header as the Mesh section's
+         per-zone labels (`.wb-meshzone`), so the eleven toggles read as the
+         SETUP sections they copy from instead of one flat list. */
+      .wb-synccat {
+        margin-top: 0.5rem;
+        font-size: 0.72rem;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        opacity: 0.55;
+      }
+      .wb-synccat:first-child {
+        margin-top: 0;
       }
       .wb-syncbtn {
         display: flex;
