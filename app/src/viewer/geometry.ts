@@ -290,27 +290,34 @@ export function strictlyInside(p: Vec3, box: BBox): boolean {
   );
 }
 
-/** The region face the freestream enters: the axis most aligned with the flow
- *  direction (`axis = argmax |d|`) and the coordinate on that axis the wind
- *  comes *from* (`d[axis] >= 0` → the min face, else the max face). Phase 1.11
- *  S2 uses this to seed the 3D volume over its flow-entry cross-section
- *  instead of a single building-sized upstream rake. */
-export function entryFace(d: Vec3, region: BBox): { axis: 0 | 1 | 2; pos: number } {
-  const mag = [Math.abs(d[0]!), Math.abs(d[1]!), Math.abs(d[2]!)];
-  let axis: 0 | 1 | 2 = 0;
-  for (const i of [1, 2] as const) if (mag[i]! > mag[axis]!) axis = i;
-  return { axis, pos: d[axis]! >= 0 ? region.min[axis]! : region.max[axis]! };
+/** Every region face the freestream enters through: for each axis where the
+ *  flow has a component, the face the wind comes *from* (`d[axis] > 0` → the
+ *  min face, else the max face). An axis-aligned wind (one nonzero component)
+ *  gives exactly one face; a diagonal wind enters through one face per nonzero
+ *  component (a 45° azimuth enters through both the −x and −y faces; an
+ *  elevated wind adds the ground/top face). Phase 1.11 S2 used to seed only the
+ *  single argmax|d| face — correct at φ = 0, but at an oblique wind (e.g.
+ *  φ = 45°) the two horizontal components are equal, so seeding one face
+ *  dropped the entire flow entering the other face ("half the streamlines").
+ *  Seeding *all* inflow faces keeps the full volume populated. */
+export function entryFaces(d: Vec3, region: BBox): Array<{ axis: 0 | 1 | 2; pos: number }> {
+  const faces: Array<{ axis: 0 | 1 | 2; pos: number }> = [];
+  for (const axis of [0, 1, 2] as const) {
+    if (d[axis]! > 0) faces.push({ axis, pos: region.min[axis]! });
+    else if (d[axis]! < 0) faces.push({ axis, pos: region.max[axis]! });
+  }
+  return faces;
 }
 
-/** Seed the 3D volume's flow-entry face over the region's full cross-section:
- *  the axis-aligned plane at the face the freestream enters (`entryFace`), with
- *  a constant-spacing grid across the two in-plane axes spanning the `region`
- *  (clipped to the domain). Every part of the domain's cross-section gets
- *  seeds, so 3D mode has no empty corners — the seed extent matches the quiver
- *  (Phase 1.11 S2). Pre-baked data is all φ = 0, so the entry face is
- *  unambiguous; at φ ≠ 0 the flow also leaks in through the side faces, but the
- *  dominant (argmax|d|) face still carries the core of the flow for |φ| ≤ 45°
- *  (documented single-face approximation). */
+/** Seed the 3D volume over the full flow-entry boundary: every face the
+ *  freestream enters (`entryFaces`), each seeded with a constant-spacing grid
+ *  across its two in-plane axes spanning the `region` (clipped to the domain).
+ *  Every part of the domain's inflow cross-section gets seeds, so 3D mode has
+ *  no empty corners and — unlike the old single argmax|d| face — an oblique
+ *  wind (φ = 45°, or any elevated wind) is seeded on *all* its inflow faces, so
+ *  no half of the flow is dropped. Faces meeting along a shared edge contribute
+ *  a few duplicate seeds on that 1-D edge line (identical streamlines), which
+ *  is invisible; the seed extent matches the quiver (Phase 1.11 S2). */
 export function entryFaceSeeds(
   d: Vec3,
   bbox: BBox,
@@ -318,8 +325,11 @@ export function entryFaceSeeds(
   spacing: number,
   region: BBox
 ): Vec3[] {
-  const ef = entryFace(d, region);
-  return axisSeedPlane(ef.axis, bbox, grid, spacing, { position: ef.pos, region });
+  const seeds: Vec3[] = [];
+  for (const f of entryFaces(d, region)) {
+    seeds.push(...axisSeedPlane(f.axis, bbox, grid, spacing, { position: f.pos, region }));
+  }
+  return seeds;
 }
 
 /** Seed grid on an axis-aligned plane at a constant coordinate on `axis`,

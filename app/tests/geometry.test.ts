@@ -6,7 +6,7 @@ import {
   REF_OBJECT_M,
   displayScale,
   domainPath,
-  entryFace,
+  entryFaces,
   entryFaceSeeds,
   foamToThree,
   flowMinSpeed,
@@ -181,22 +181,32 @@ describe("axisSeedPlane: seeds an axis-aligned plane through the bbox center", (
   });
 });
 
-describe("entryFace: the region face the freestream enters (Phase 1.11 S2)", () => {
+describe("entryFaces: every region face the freestream enters (Phase 1.11 S2)", () => {
   const region: BBox = { min: [-10, -20, 0], max: [10, 20, 50] };
 
-  it("az=270 (d=(0,-1,0)) enters the max-y face (wind comes from +y)", () => {
-    expect(entryFace([0, -1, 0], region)).toEqual({ axis: 1, pos: 20 });
+  it("az=270 (d=(0,-1,0)) enters only the max-y face (wind comes from +y)", () => {
+    expect(entryFaces([0, -1, 0], region)).toEqual([{ axis: 1, pos: 20 }]);
   });
   it("az=0 (d=(1,0,0)) → the min-x face; az=90 (d=(0,1,0)) → the min-y face", () => {
-    expect(entryFace([1, 0, 0], region)).toEqual({ axis: 0, pos: -10 });
-    expect(entryFace([0, 1, 0], region)).toEqual({ axis: 1, pos: -20 });
+    expect(entryFaces([1, 0, 0], region)).toEqual([{ axis: 0, pos: -10 }]);
+    expect(entryFaces([0, 1, 0], region)).toEqual([{ axis: 1, pos: -20 }]);
   });
   it("pure up (d=(0,0,1)) → the min-z (ground) face; pure down → the max-z face", () => {
-    expect(entryFace([0, 0, 1], region)).toEqual({ axis: 2, pos: 0 });
-    expect(entryFace([0, 0, -1], region)).toEqual({ axis: 2, pos: 50 });
+    expect(entryFaces([0, 0, 1], region)).toEqual([{ axis: 2, pos: 0 }]);
+    expect(entryFaces([0, 0, -1], region)).toEqual([{ axis: 2, pos: 50 }]);
   });
-  it("on a |d| tie the lowest axis wins (d=(1,1,0) → axis 0, the min-x face)", () => {
-    expect(entryFace([1, 1, 0], region)).toEqual({ axis: 0, pos: -10 });
+  it("a diagonal wind (d=(1,1,0), φ=45°) enters BOTH the min-x and min-y faces", () => {
+    expect(entryFaces([1, 1, 0], region)).toEqual([
+      { axis: 0, pos: -10 },
+      { axis: 1, pos: -20 },
+    ]);
+  });
+  it("an elevated diagonal wind adds the ground face (d=(1,1,1)-ish all > 0)", () => {
+    expect(entryFaces([0.5, 0.5, 0.707], region)).toEqual([
+      { axis: 0, pos: -10 },
+      { axis: 1, pos: -20 },
+      { axis: 2, pos: 0 },
+    ]);
   });
 });
 
@@ -231,6 +241,18 @@ describe("entryFaceSeeds: the full flow-entry cross-section (Phase 1.11 S2)", ()
     expect(fewer.length).toBeLessThan(full.length);
     const xsNarrow = uniqSorted(fewer.map((s) => s[0]!));
     expect([xsNarrow[0]!, xsNarrow[xsNarrow.length - 1]!]).toEqual([-60, 0]); // shrank to the ROI
+  });
+
+  it("an oblique wind (φ=45°) seeds BOTH the min-x and min-y faces, not just one", () => {
+    const d: Vec3 = [Math.SQRT1_2, Math.SQRT1_2, 0]; // az=45°, horizontal
+    const seeds = entryFaceSeeds(d, bbox, grid, 10, region);
+    // x face (13×7) + y face (13×7) minus the ~7 duplicated seeds on the shared
+    // x=min,y=min edge line — the point is BOTH faces are present, not the count.
+    const onMinX = seeds.filter((s) => s[0]! < -59).length;
+    const onMinY = seeds.filter((s) => s[1]! < -59).length;
+    expect(onMinX).toBeGreaterThan(0);
+    expect(onMinY).toBeGreaterThan(0);
+    expect(seeds.length).toBeGreaterThan(7 * 13); // more than a single face
   });
 });
 
