@@ -12,6 +12,10 @@ import {
   wakeProbeLayout,
   sampleProbeLines,
   probeProfiles,
+  niceCeil,
+  niceFloor,
+  velocityAxisRange,
+  type ProbeLine,
 } from "../src/data/profiles";
 
 /** Build a synthetic 3-channel (vector) field on a uniform grid. `vel(x,y,z)`
@@ -197,5 +201,54 @@ describe("probeProfiles", () => {
       elDeg: 0,
     });
     expect(zMax).toBe(10);
+  });
+});
+
+describe("velocityAxisRange: adaptive velocity-axis scaling (C2)", () => {
+  // a ProbeLine needs only u (the range ignores x/y/zs/label)
+  const line = (u: number[]): ProbeLine => ({ x: 0, y: 0, zs: [], u, label: "t" });
+
+  it("niceCeil does not over-round a value just past a power of ten", () => {
+    // the old 1/2/5/10 ladder turned 11.2 (U∞=10 · 1.12) into 20 — a 2× axis.
+    expect(niceCeil(11.2)).toBe(12);
+    expect(niceCeil(10)).toBe(10);
+    expect(niceCeil(100)).toBe(100);
+    expect(niceCeil(105)).toBe(120); // 5% headroom on 100 → 105 → 120, not 200
+    expect(niceCeil(1.05)).toBe(1.2);
+  });
+
+  it("niceFloor gives the largest nice number at or below v", () => {
+    expect(niceFloor(8)).toBe(8);
+    expect(niceFloor(9)).toBe(8);
+    expect(niceFloor(0.5)).toBe(0.5);
+    expect(niceFloor(0)).toBe(0);
+  });
+
+  it("an on-ground profile (reaches the floor) keeps the axis anchored at 0", () => {
+    // deep wake drops to 0.5 m/s with U∞ = 10 — the no-slip floor is present
+    const r = velocityAxisRange([line([0.5, 4, 7, 10, 10.2])], 10);
+    expect(r.uMin).toBe(0);
+    expect(r.uMax).toBe(12); // 10.2 · 1.05 = 10.71 → niceCeil 12 (tight, not 20)
+  });
+
+  it("a free-air profile (deficit never reaches 0) zooms to the data floor", () => {
+    // U∞ = 10, the wake only drops to 7 m/s — no ground, so the axis should
+    // start near 7 (niceFloor(7) = 6), not 0, so the 7..10 deficit fills the plot.
+    const r = velocityAxisRange([line([7, 8, 9, 10.1])], 10);
+    expect(r.uMin).toBe(6);
+    expect(r.uMax).toBe(12);
+  });
+
+  it("the floor never rises above U∞ so the reference line stays on-axis", () => {
+    // pathological: every sample above freestream (a tiny body accelerating flow)
+    const r = velocityAxisRange([line([12, 12.5, 13])], 10);
+    expect(r.uMin).toBeLessThanOrEqual(10);
+    expect(r.uMax).toBeGreaterThanOrEqual(13);
+  });
+
+  it("handles empty input by falling back to U∞ with a 0 floor", () => {
+    const r = velocityAxisRange([], 6);
+    expect(r.uMin).toBe(0);
+    expect(r.uMax).toBeGreaterThanOrEqual(6);
   });
 });

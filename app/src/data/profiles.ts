@@ -132,3 +132,57 @@ export function probeProfiles(opts: {
   );
   return { lines, zMin, zMax };
 }
+
+// ── Adaptive velocity-axis scaling for the wake-profiles figure (C2) ──
+// The chart's velocity axis used to run 0 → niceCeil(1.12 · U∞) on a coarse
+// 1/2/5/10 ladder, so a freestream just past a power of ten over-rounded to
+// 2× (U∞ = 10 → axis 0..20, half empty) and a free-air body's deficit (which
+// never touches the no-slip floor) was buried in the left half of the axis.
+// These helpers compute the axis from the DATA instead: a finer nice-number
+// ladder, and a floor that only anchors at 0 when the profiles actually reach
+// the floor (an on-ground building's boundary layer) — otherwise it zooms to
+// the deficit. Pure — node-tested.
+
+/** The "nice number" ladder for axis limits (finer than 1/2/5/10 so a value
+ *  just past a power of ten doesn't round up to 2× it). */
+const NICE_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
+
+/** The smallest nice number >= v (the axis upper limit). */
+export function niceCeil(v: number): number {
+  if (!(v > 0)) return 1;
+  const pow = Math.pow(10, Math.floor(Math.log10(v)));
+  const n = v / pow;
+  const step = NICE_STEPS.find((s) => n <= s) ?? 10;
+  return step * pow;
+}
+
+/** The largest nice number <= v (the axis lower limit when zooming to data). */
+export function niceFloor(v: number): number {
+  if (!(v > 0)) return 0;
+  const pow = Math.pow(10, Math.floor(Math.log10(v)));
+  const n = v / pow;
+  const step = [...NICE_STEPS].reverse().find((s) => n >= s) ?? NICE_STEPS[0]!;
+  return step * pow;
+}
+
+/** The velocity axis [uMin, uMax] for the wake-profiles figure, adapted to the
+ *  profiles: `uMin` anchors at 0 only when the profiles reach the no-slip floor
+ *  (an on-ground building's ground boundary layer drives |U| toward 0); a
+ *  free-air / floating body's deficit stays above ~0.25 · U∞, so the floor
+ *  zooms to the data's minimum instead of wasting the left half on empty space.
+ *  `uMax` is a tight nice ceiling of the data (incl. U∞) with 5% headroom for
+ *  the reference line. */
+export function velocityAxisRange(
+  lines: ProbeLine[],
+  uInf: number
+): { uMin: number; uMax: number } {
+  const us = lines.flatMap((l) => l.u);
+  const dataMax = us.length ? Math.max(uInf, ...us) : uInf;
+  const dataMin = us.length ? Math.min(...us) : 0;
+  const uMin = Math.min(
+    dataMin > 0.25 * uInf ? niceFloor(dataMin) : 0,
+    uInf // the U∞ reference line must stay on-axis
+  );
+  const uMax = niceCeil(Math.max(dataMax, uInf) * 1.05);
+  return { uMin, uMax };
+}

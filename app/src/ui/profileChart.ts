@@ -15,6 +15,7 @@
 // tokens mirror ui/solveProgress.ts.
 
 import type { ProbeLine } from "../data/profiles";
+import { velocityAxisRange } from "../data/profiles";
 import { formatFixedOrSci } from "../data/format";
 
 export interface ProfileChartData {
@@ -62,15 +63,7 @@ export function mountProfileChart(el: HTMLElement): {
   const ctx = canvas.getContext("2d")!;
   let data: ProfileChartData | null = null;
   // cached plot geometry for hover hit-testing (CSS-px space)
-  let plot = { left: 0, right: 0, top: 0, bottom: 0, uMax: 1 };
-
-  function niceCeil(v: number): number {
-    if (!(v > 0)) return 1;
-    const pow = Math.pow(10, Math.floor(Math.log10(v)));
-    const n = v / pow;
-    const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
-    return step * pow;
-  }
+  let plot = { left: 0, right: 0, top: 0, bottom: 0, uMin: 0, uMax: 1 };
 
   /** Resize the backing store to the CSS size × dpr; returns the CSS width. */
   function sizeCanvas(): number {
@@ -93,12 +86,12 @@ export function mountProfileChart(el: HTMLElement): {
     const px1 = W - M.r;
     const py1 = M.t; // top (small y)
     const py0 = H - M.b; // bottom (large y)
-    const uMax = niceCeil(
-      Math.max(uInf * 1.12, ...lines.flatMap((l) => l.u), 1)
-    );
-    const sx = (u: number) => px0 + (u / uMax) * (px1 - px0);
+    // Adaptive velocity axis: zoom to the data (not a fixed 0..1.12·U∞ that
+    // over-rounds) so the wake deficit stays visible.
+    const { uMin, uMax } = velocityAxisRange(lines, uInf);
+    const sx = (u: number) => px0 + ((u - uMin) / (uMax - uMin)) * (px1 - px0);
     const sy = (z: number) => py0 - ((z - zMin) / (zTop - zMin)) * (py0 - py1);
-    plot = { left: px0, right: px1, top: py1, bottom: py0, uMax };
+    plot = { left: px0, right: px1, top: py1, bottom: py0, uMin, uMax };
 
     ctx.font = "11px system-ui, sans-serif";
     ctx.lineWidth = 1;
@@ -122,7 +115,7 @@ export function mountProfileChart(el: HTMLElement): {
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     for (let i = 0; i <= uTicks; i++) {
-      const u = (i / uTicks) * uMax;
+      const u = uMin + (i / uTicks) * (uMax - uMin);
       const x = sx(u);
       ctx.beginPath();
       ctx.moveTo(x, py1);
@@ -209,7 +202,8 @@ export function mountProfileChart(el: HTMLElement): {
     }
     const { lines, zMin, zMax } = data;
     const zTop = Math.max(zMax, zMin + 1e-6);
-    const sx = (u: number) => plot.left + (u / plot.uMax) * (plot.right - plot.left);
+    const sx = (u: number) =>
+      plot.left + ((u - plot.uMin) / (plot.uMax - plot.uMin)) * (plot.right - plot.left);
     const sy = (z: number) =>
       plot.bottom - ((z - zMin) / (zTop - zMin)) * (plot.bottom - plot.top);
     let bestS = -1;
