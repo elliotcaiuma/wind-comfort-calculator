@@ -15,6 +15,7 @@ import {
   niceCeil,
   niceFloor,
   velocityAxisRange,
+  wakeRecoveryTop,
   type ProbeLine,
 } from "../src/data/profiles";
 
@@ -250,5 +251,43 @@ describe("velocityAxisRange: adaptive velocity-axis scaling (C2)", () => {
     const r = velocityAxisRange([], 6);
     expect(r.uMin).toBe(0);
     expect(r.uMax).toBeGreaterThanOrEqual(6);
+  });
+});
+
+describe("wakeRecoveryTop: adaptive height-axis top (C2)", () => {
+  const line = (zs: number[], u: number[]): ProbeLine => ({ x: 0, y: 0, zs, u, label: "t" });
+
+  it("caps at the height where the wake has recovered to freestream", () => {
+    // uInf = 10, building top = 2. Both stations recover to within 0.5 m/s of
+    // 10 by z = 3 and stay there, so the top should be the first recovered
+    // height (3.0, the first of a ≥3-sample recovered run).
+    const zs = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    const upwind = [9.9, 10, 10, 10, 10, 10, 10, 10, 10]; // already freestream
+    const wake = [0, 1, 4, 9.8, 10, 10, 10, 10, 10]; // recovers by z=3
+    const top = wakeRecoveryTop([line(zs, upwind), line(zs, wake)], 2, 10);
+    expect(top).toBe(3);
+  });
+
+  it("ignores recovery BELOW the building top (the approach is already freestream)", () => {
+    // upwind is freestream from z=0, but the building top is 5 — the axis must
+    // not cut at z=0..2 just because the upwind station is flat there.
+    const zs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const upwind = [10, 10, 10, 10, 10, 10, 10, 10, 10, 10];
+    const wake = [0, 0, 1, 3, 5, 7, 9, 9.8, 10, 10];
+    const top = wakeRecoveryTop([line(zs, upwind), line(zs, wake)], 5, 10);
+    expect(top).toBeGreaterThanOrEqual(5);
+    expect(top).toBe(7); // first ≥3-sample recovered run starts at z=7 (wake=9.8)
+  });
+
+  it("returns undefined when the wake never recovers (caller keeps the full top)", () => {
+    const zs = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    const deepWake = [0, 1, 2, 3, 4, 5, 6, 7, 8]; // still 20% short at the top
+    const upwind = [10, 10, 10, 10, 10, 10, 10, 10, 10];
+    expect(wakeRecoveryTop([line(zs, upwind), line(zs, deepWake)], 2, 10)).toBeUndefined();
+  });
+
+  it("returns undefined for a zero freestream (no wind to recover to)", () => {
+    const zs = [0, 1, 2, 3];
+    expect(wakeRecoveryTop([line(zs, [0, 0, 0, 0])], 1, 0)).toBeUndefined();
   });
 });

@@ -186,3 +186,33 @@ export function velocityAxisRange(
   const uMax = niceCeil(Math.max(dataMax, uInf) * 1.05);
   return { uMin, uMax };
 }
+
+/** The adaptive height-axis top for the wake-profiles figure: the lowest sample
+ *  height ABOVE the building top where the wake has recovered to freestream
+ *  (every station within `tolerance` of U∞, held for `minGap` consecutive
+ *  samples so a single noisy voxel can't cut the axis early). Returns the first
+ *  recovered height, or `undefined` if the wake never recovers within the
+ *  sampled window — the caller then keeps its full (4H) top. This replaces a
+ *  fixed `4H` top that left the upper half of the axis as flat, merged
+ *  freestream lines and squashed the building + near-wake into the bottom.
+ *  Assumes all lines share identical `zs` (wakeProbeLayout guarantees it).
+ *  Pure — node-tested. */
+export function wakeRecoveryTop(
+  lines: ProbeLine[],
+  buildingTop: number,
+  uInf: number,
+  opts: { tolerance?: number; minGap?: number } = {}
+): number | undefined {
+  if (!(uInf > 0) || lines.length === 0 || lines[0]!.zs.length === 0) return undefined;
+  const tol = opts.tolerance ?? 0.05 * uInf;
+  const minGap = Math.max(1, Math.round(opts.minGap ?? 3));
+  const zs = lines[0]!.zs;
+  let run = 0;
+  for (let i = 0; i < zs.length; i++) {
+    if (zs[i]! < buildingTop) continue; // only look above the building
+    const recovered = lines.every((l) => Math.abs(l.u[i]! - uInf) <= tol);
+    run = recovered ? run + 1 : 0;
+    if (run >= minGap) return zs[i - minGap + 1]!; // first height of the run
+  }
+  return undefined;
+}

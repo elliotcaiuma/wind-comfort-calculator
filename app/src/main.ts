@@ -1457,6 +1457,7 @@ async function main(): Promise<void> {
           zMin: prof.zMin,
           zMax: prof.zMax,
           uInf,
+          buildingTop: b.bbox.max[2]!,
         });
       }
     }

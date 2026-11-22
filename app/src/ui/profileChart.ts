@@ -15,7 +15,7 @@
 // tokens mirror ui/solveProgress.ts.
 
 import type { ProbeLine } from "../data/profiles";
-import { velocityAxisRange } from "../data/profiles";
+import { velocityAxisRange, wakeRecoveryTop } from "../data/profiles";
 import { formatFixedOrSci } from "../data/format";
 
 export interface ProfileChartData {
@@ -24,6 +24,9 @@ export interface ProfileChartData {
   zMax: number;
   /** Freestream |U| (m/s) — the dashed reference. */
   uInf: number;
+  /** Building top height (m) — the adaptive height axis only looks for wake
+   *  recovery ABOVE this, so the building itself is never cut off. */
+  buildingTop: number;
 }
 
 // single-hue sequential ramp (accent blue), light → dark, one step per station.
@@ -63,7 +66,7 @@ export function mountProfileChart(el: HTMLElement): {
   const ctx = canvas.getContext("2d")!;
   let data: ProfileChartData | null = null;
   // cached plot geometry for hover hit-testing (CSS-px space)
-  let plot = { left: 0, right: 0, top: 0, bottom: 0, uMin: 0, uMax: 1 };
+  let plot = { left: 0, right: 0, top: 0, bottom: 0, uMin: 0, uMax: 1, zTop: 1 };
 
   /** Resize the backing store to the CSS size × dpr; returns the CSS width. */
   function sizeCanvas(): number {
@@ -80,7 +83,13 @@ export function mountProfileChart(el: HTMLElement): {
     ctx.clearRect(0, 0, W, H);
     if (!data || data.lines.length === 0) return;
     const { lines, zMin, uInf } = data;
-    const zTop = Math.max(data.zMax, zMin + 1e-6);
+    // Adaptive height axis: cap at the height where the wake has recovered to
+    // freestream (the curves merge), so a fixed 4H top doesn't waste the upper
+    // half on flat lines. Falls back to the sampled top if it never recovers.
+    const zTop = Math.max(
+      wakeRecoveryTop(lines, data.buildingTop, uInf) ?? data.zMax,
+      zMin + 1e-6
+    );
     const M = { l: 32, r: 10, t: 30, b: 28 };
     const px0 = M.l;
     const px1 = W - M.r;
@@ -91,7 +100,7 @@ export function mountProfileChart(el: HTMLElement): {
     const { uMin, uMax } = velocityAxisRange(lines, uInf);
     const sx = (u: number) => px0 + ((u - uMin) / (uMax - uMin)) * (px1 - px0);
     const sy = (z: number) => py0 - ((z - zMin) / (zTop - zMin)) * (py0 - py1);
-    plot = { left: px0, right: px1, top: py1, bottom: py0, uMin, uMax };
+    plot = { left: px0, right: px1, top: py1, bottom: py0, uMin, uMax, zTop };
 
     ctx.font = "11px system-ui, sans-serif";
     ctx.lineWidth = 1;
@@ -160,6 +169,7 @@ export function mountProfileChart(el: HTMLElement): {
       ctx.beginPath();
       let started = false;
       for (let i = 0; i < ln.zs.length; i++) {
+        if (ln.zs[i]! > zTop) break; // the adaptive height axis truncates here
         const x = sx(ln.u[i]!);
         const y = sy(ln.zs[i]!);
         if (!started) {
@@ -200,8 +210,8 @@ export function mountProfileChart(el: HTMLElement): {
       tip.style.display = "none";
       return;
     }
-    const { lines, zMin, zMax } = data;
-    const zTop = Math.max(zMax, zMin + 1e-6);
+    const { lines, zMin } = data;
+    const zTop = plot.zTop; // the same adaptive top draw() used
     const sx = (u: number) =>
       plot.left + ((u - plot.uMin) / (plot.uMax - plot.uMin)) * (plot.right - plot.left);
     const sy = (z: number) =>
