@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Wind Comfort Calculator tab icon: a building with the wind flowing in
+       toward it. App palette: #101418 ground, #e6edf3 object, #e8b45a wind
+       (the wake amber), #3d454e ground line. -->
+  <rect width="32" height="32" rx="7" fill="#101418"/>
+  <rect x="19" y="7" width="8" height="19" fill="#e6edf3"/>
+  <g stroke="#e8b45a" stroke-width="2.6" stroke-linecap="round">
+    <path d="M4 11h9"/>
+    <path d="M4 16h11"/>
+    <path d="M4 21h9"/>
+  </g>
+  <line x1="3" y1="26" x2="29" y2="26" stroke="#3d454e" stroke-width="2" stroke-linecap="round"/>
+</svg>
