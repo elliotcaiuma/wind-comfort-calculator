@@ -202,6 +202,9 @@ def _fake_tools(monkeypatch, *, fail_export=None):
         log_path.write_text("$ " + " ".join(argv) + "\n")
         if "make_case.py" in " ".join(argv):
             cdir = Path(argv[argv.index("--case-dir") + 1])
+            # make_case.py itself calls case.mkdir(parents=True) without
+            # exist_ok — the driver must not pre-create the case dir.
+            calls.setdefault("preexisting", []).append(cdir.exists())
             cdir.mkdir(parents=True, exist_ok=True)
             i = argv.index("--domain-offsets")
             keys = ("px", "nx", "py", "ny", "pz", "nz")
@@ -277,6 +280,7 @@ def test_run_plan_end_to_end_and_resume(tmp_path, monkeypatch):
                if "make_case.py" in " ".join(c) and "--mesh-only" not in c
                and "--mesh-from" not in " ".join(c)]
     assert len(mk_cmds) == 3  # 1 mesh-prep + 2 solves
+    assert calls["preexisting"] and not any(calls["preexisting"])
     def _cfg(c):
         i = c.index("--domain-offsets")
         j = c.index("--mesh-zones")

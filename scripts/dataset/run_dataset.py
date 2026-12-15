@@ -349,7 +349,8 @@ def run_plan(
         if not mesh_ready(mesh_dir, sh):
             if mesh_dir.exists():
                 shutil.rmtree(mesh_dir)
-            mesh_dir.mkdir(parents=True, exist_ok=True)
+            # make_case.py creates the case directory (it refuses an existing
+            # one), so do NOT pre-create mesh_dir here.
             ref = pending[0]
             t0 = time.time()
             log(f"[mesh] {sh['shape_id']} ({sh['family']}) — building")
@@ -394,7 +395,7 @@ def run_plan(
             cdir = case_dir_for(work, key)
             if cdir.exists():
                 shutil.rmtree(cdir)
-            cdir.mkdir(parents=True, exist_ok=True)
+            # make_case.py creates cdir (refuses an existing one).
             t0 = time.time()
             log(f"[solve] {key}")
             rc_mk = _run_cmd(
