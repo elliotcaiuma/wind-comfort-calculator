@@ -13,6 +13,10 @@ data/building_cache/
 data/prebake_state.json
 app/public/cache/mesh_*
 
+# WCC-Aero dataset outputs (regenerable; only data/dataset/README.md is tracked)
+data/dataset/*
+!data/dataset/README.md
+
 # Logs
 build-verify.log
 *.log
