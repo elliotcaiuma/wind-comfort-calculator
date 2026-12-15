@@ -7,4 +7,7 @@ Modules:
                  scripts/sample_grid.py; `sample_grid.py` re-exports it)
   sdf_grid       signed-distance field, primitive SDFs, STL reader, surface points
   export_sample  one solved case -> canonical WCC-Aero v1 sample (NPZ + JSON)
+  shapes         procedural building shape families -> closed PLY meshes
+  plan           deterministic dataset plan (unique shapes + (azimuth, speed) samples)
+  run_dataset    batch driver: mesh once per shape, solve many winds, resume-safe
 """

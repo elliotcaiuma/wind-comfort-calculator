@@ -105,6 +105,39 @@ def test_domain_offsets_reject_too_large_footprint():
         C.domain_offsets_for_bbox(((-100.0, -100.0, 0.0), (100.0, 100.0, 10.0)), 10.0, 45.0)
 
 
+def test_domain_world_aabb_union_eight_azimuths_is_square():
+    azs = [float(a) for a in range(0, 360, 45)]
+    lo, hi = C.domain_world_aabb_union_H(azs)
+    R = (5.0 + 3.0) / math.sqrt(2.0)  # 5.656854...
+    np.testing.assert_allclose(lo, [-R, -R, 0.0], atol=1e-12)
+    np.testing.assert_allclose(hi, [R, R, 4.0], atol=1e-12)
+    with pytest.raises(ValueError):
+        C.domain_world_aabb_union_H([])
+
+
+def test_domain_offsets_union_contains_rotated_canonical_box_all_azimuths():
+    H = 10.0
+    azs = [float(a) for a in range(0, 360, 45)]
+    bbox = ((-5.0, -5.0, 0.0), (5.0, 5.0, H))  # 1H x 1H footprint at origin
+    offs = C.domain_offsets_union_for_bbox(bbox, H, azs)
+    lo = np.array([-5.0 - offs["nx"], -5.0 - offs["ny"], 0.0 - offs["nz"]])
+    hi = np.array([5.0 + offs["px"], 5.0 + offs["py"], H + offs["pz"]])
+    corners_c = C.canonical_domain_corners_H() * H
+    for az in azs:
+        w = C.canonical_to_world(corners_c, az)
+        assert (w >= lo - 1e-9).all() and (w <= hi + 1e-9).all()
+    # union at a single azimuth == the single-azimuth seam
+    one = C.domain_offsets_union_for_bbox(bbox, H, [0.0])
+    assert one == C.domain_offsets_for_bbox(bbox, H, 0.0)
+    # the union is at least as large as the az=0 box on every side
+    assert offs["px"] >= one["px"] and offs["nx"] >= one["nx"]
+    # a footprint too big for the union raises
+    with pytest.raises(ValueError):
+        C.domain_offsets_union_for_bbox(
+            ((-100.0, -100.0, 0.0), (100.0, 100.0, H)), H, azs
+        )
+
+
 def test_nondimensionalize_uniform_flow():
     az = 30.0
     U, H = 10.0, 20.0

@@ -191,17 +191,22 @@ def domain_world_aabb_H(az_deg: float):
     return tuple(float(v) for v in w.min(axis=0)), tuple(float(v) for v in w.max(axis=0))
 
 
-def domain_offsets_for_bbox(bbox, H: float, az_deg: float) -> dict[str, float]:
-    """The six `make_case.py --domain-offsets` clearances (metres) that make the
-    axis-aligned solver domain [placed bbox + offsets] equal the world AABB of
-    the rotated canonical domain.
+def domain_world_aabb_union_H(azimuths):
+    """Union over `azimuths` of the world AABBs of the rotated canonical domain
+    (H units): the tightest axis-aligned world box that contains the canonical
+    domain at EVERY azimuth in the set. Used so ONE reused mesh (fixed
+    world-aligned solver domain) fits every planned azimuth of a shape."""
+    azs = [float(a) for a in azimuths]
+    if not azs:
+        raise ValueError("domain_world_aabb_union_H needs at least one azimuth")
+    aabbs = [domain_world_aabb_H(a) for a in azs]
+    lo = tuple(min(lo_i[i] for lo_i, _ in aabbs) for i in range(3))
+    hi = tuple(max(hi_i[i] for _, hi_i in aabbs) for i in range(3))
+    return lo, hi
 
-    `bbox` is the PLACED geometry bbox ((x0,y0,z0),(x1,y1,z1)) in metres.
-    Raises ValueError when the placed bbox does not fit the canonical domain
-    (footprint too large for its azimuth). Offsets are clamped at 0.
-    """
+
+def _offsets_for_world_aabb(bbox, H, lo_H, hi_H, where: str) -> dict[str, float]:
     (x0, y0, z0), (x1, y1, z1) = bbox
-    lo_H, hi_H = domain_world_aabb_H(az_deg)
     lo = np.asarray(lo_H, dtype=np.float64) * float(H)
     hi = np.asarray(hi_H, dtype=np.float64) * float(H)
     offs = {
@@ -213,10 +218,37 @@ def domain_offsets_for_bbox(bbox, H: float, az_deg: float) -> dict[str, float]:
     for key, val in offs.items():
         if val < -tol:
             raise ValueError(
-                f"placed bbox does not fit the canonical domain at az={az_deg}: "
+                f"placed bbox does not fit the canonical domain {where}: "
                 f"{key}={val:.4f} m"
             )
     return {k: max(0.0, v) for k, v in offs.items()}
+
+
+def domain_offsets_for_bbox(bbox, H: float, az_deg: float) -> dict[str, float]:
+    """The six `make_case.py --domain-offsets` clearances (metres) that make the
+    axis-aligned solver domain [placed bbox + offsets] equal the world AABB of
+    the rotated canonical domain at ONE azimuth.
+
+    `bbox` is the PLACED geometry bbox ((x0,y0,z0),(x1,y1,z1)) in metres.
+    Raises ValueError when the placed bbox does not fit the canonical domain
+    (footprint too large for its azimuth). Offsets are clamped at 0.
+    """
+    lo_H, hi_H = domain_world_aabb_H(az_deg)
+    return _offsets_for_world_aabb(bbox, H, lo_H, hi_H, f"at az={az_deg}")
+
+
+def domain_offsets_union_for_bbox(bbox, H: float, azimuths) -> dict[str, float]:
+    """The six `--domain-offsets` clearances (metres) for a solver domain that
+    contains the rotated canonical box at EVERY azimuth in `azimuths`.
+
+    The dataset reuses ONE mesh per shape across all (azimuth, speed) — the
+    solver domain is fixed and axis-aligned in world coords, so it must be the
+    union AABB (`domain_world_aabb_union_H`). Raises ValueError when the placed
+    bbox does not fit that union domain.
+    """
+    lo_H, hi_H = domain_world_aabb_union_H(azimuths)
+    azs = ", ".join(f"{float(a):g}" for a in azimuths)
+    return _offsets_for_world_aabb(bbox, H, lo_H, hi_H, f"at azimuths [{azs}]")
 
 
 # -------------------------------------------- dimensionless conversion

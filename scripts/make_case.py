@@ -485,6 +485,16 @@ def prepare(args: argparse.Namespace) -> Path:
     d, lift, side = reference_frame(args.az, args.el)
     u_vec = tuple(args.speed * c for c in d)
     k, omega, nut = turbulence(args.speed)
+    omega_ref = getattr(args, "omega_ref", None)
+    if omega_ref is not None:
+        # Dataset mode (WCC-Aero): a LENGTH-SCALE-relative inlet turbulence.
+        # The legacy scaling fixes a ~4.8 mm physical length scale; the dataset
+        # wants dimensionless inlet omega = omega_ref identical for every size:
+        # omega_in = omega_ref * U_inf / L_ref with L_ref = placed height (Lz).
+        if not (omega_ref > 0):
+            sys.exit(f"--omega-ref must be > 0 (got {omega_ref})")
+        omega = float(omega_ref) * args.speed / Lz
+        nut = k / omega
     if stl_verts is not None:
         # Uploaded geometry: use the MESH's true projected area (a sphere is
         # π·D²/4, not the box D²). Registry box buildings keep the exact box
@@ -662,7 +672,8 @@ def prepare(args: argparse.Namespace) -> Path:
         "procs": args.procs,
         "build_level": build_level,
         "wake_level": wake_level,
-        "mesh_method": args.mesh_method,
+        # `mesh_method` is absent from older test Namespaces (default snappy).
+        "mesh_method": getattr(args, "mesh_method", "snappy"),
         "rho_kgm3": reg["rho_kgm3"],
         "n_triangles": ntri,
     }
@@ -776,6 +787,10 @@ def main(argv: list[str] | None = None) -> int:
                     default="snappy",
                     help="meshing method (geometry mode): snappy = hex mesh; "
                          "polyhedral = snappy + polyDualMesh (default snappy)")
+    ap.add_argument("--omega-ref", type=float, default=None,
+                    help="dataset mode: override the inlet omega to "
+                         "omega_ref * speed / Lz (dimensionless inlet omega "
+                         "constant across shapes); default = legacy scaling")
     args = ap.parse_args(argv)
 
     case = Path(args.case_dir).expanduser()
