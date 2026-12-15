@@ -324,32 +324,7 @@ def export_sample(
     }
     sample_id = C.sample_id_for(core)
 
-    _axes, spacing2 = C.grid_axes(C.PED_DIMS, C.PED_EXTENTS)
-    grid = {
-        "frame": {
-            "convention": "+x wind direction, +y lateral (left of wind), +z up; "
-                          "origin = building footprint centre at ground",
-            "units": "H (H = L_ref = building height); pedestrian z is physical m/H",
-            "nondim": "velocity/U_inf; cp=2*(p_kin-p_ref_kin)/U_inf^2; "
-                      "k/U_inf^2; omega*H/U_inf",
-        },
-        "volume": {
-            "dims": list(C.CANON_DIMS),
-            "extents": [list(e) for e in C.CANON_EXTENTS],
-            "spacing": [float(x) for x in spacing],
-            "order": "C-order (nx,ny,nz): z fastest",
-            "cell_centres": "lo + (i + 0.5) * spacing",
-        },
-        "pedestrian": {
-            "dims": list(C.PED_DIMS),
-            "extents": [list(e) for e in C.PED_EXTENTS],
-            "spacing": [float(x) for x in spacing2],
-            "z_m": C.PED_Z_M,
-            "z_H": C.PED_Z_M / H,
-            "order": "C-order (nx,ny): y fastest",
-            "cell_centres": "lo + (i + 0.5) * spacing",
-        },
-    }
+    grid = C.grid_spec(H)
     solver = {
         "name": "simpleFoam",
         "version": "2412",

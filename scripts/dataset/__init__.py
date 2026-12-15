@@ -10,4 +10,7 @@ Modules:
   shapes         procedural building shape families -> closed PLY meshes
   plan           deterministic dataset plan (unique shapes + (azimuth, speed) samples)
   run_dataset    batch driver: mesh once per shape, solve many winds, resume-safe
+  pack           read cases/ -> wcc-aero-v1.h5 (+ splits, normalization, index,
+                 schema, datasheet, README); deterministic, streaming
+  validate       schema/range/mask/QA checks, split invariants, HDF5 reload smoke
 """

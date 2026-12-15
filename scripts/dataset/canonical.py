@@ -128,6 +128,39 @@ def pedestrian_grid(H, dims=PED_DIMS, extents=PED_EXTENTS, z_m=PED_Z_M):
     return pts, spacing
 
 
+def grid_spec(H: float) -> dict:
+    """The per-sample grid metadata block (stored in each sample JSON and at
+    `/meta/meta.grid` in the packed HDF5). `H` = L_ref in metres — the only
+    per-sample quantity is the pedestrian plane's `z_H` (= PED_Z_M / H)."""
+    _axes, spacing = grid_axes(CANON_DIMS, CANON_EXTENTS)
+    _axes2, spacing2 = grid_axes(PED_DIMS, PED_EXTENTS)
+    return {
+        "frame": {
+            "convention": "+x wind direction, +y lateral (left of wind), +z up; "
+                          "origin = building footprint centre at ground",
+            "units": "H (H = L_ref = building height); pedestrian z is physical m/H",
+            "nondim": "velocity/U_inf; cp=2*(p_kin-p_ref_kin)/U_inf^2; "
+                      "k/U_inf^2; omega*H/U_inf",
+        },
+        "volume": {
+            "dims": list(CANON_DIMS),
+            "extents": [list(e) for e in CANON_EXTENTS],
+            "spacing": [float(x) for x in spacing],
+            "order": "C-order (nx,ny,nz): z fastest",
+            "cell_centres": "lo + (i + 0.5) * spacing",
+        },
+        "pedestrian": {
+            "dims": list(PED_DIMS),
+            "extents": [list(e) for e in PED_EXTENTS],
+            "spacing": [float(x) for x in spacing2],
+            "z_m": PED_Z_M,
+            "z_H": PED_Z_M / float(H),
+            "order": "C-order (nx,ny): y fastest",
+            "cell_centres": "lo + (i + 0.5) * spacing",
+        },
+    }
+
+
 # ---------------------------------------------------- frame transforms
 
 def _cos_sin(az_deg: float) -> tuple[float, float]:
