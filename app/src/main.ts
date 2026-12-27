@@ -4,7 +4,7 @@
 // state to the scene (show/hide) is inlined here, since it needs the per-case
 // field data.
 import * as THREE from "three";
-import { caseMode, type CaseEntry, type Manifest } from "./data/cases";
+import { caseMode, type CaseEntry, type Manifest, type Sidecar } from "./data/cases";
 import type { CaseNpz } from "./data/npz";
 import {
   facadeCpStats,
@@ -57,8 +57,20 @@ import {
   type FluidPhase,
 } from "./data/bakeConfig";
 import { objectStore } from "./data/objectStore";
+import type { SolvedJob } from "./data/workbenchModel";
 import { workbenchStore } from "./data/workbenchStore";
-import { forgetWorkbenchFields } from "./solve/embeddedFields";
+import { forgetWorkbenchFields, getEmbeddedField } from "./solve/embeddedFields";
+import { jobToUiState } from "./solve/uiState";
+import { renderConvergence } from "./ui/solveProgress";
+import {
+  dataFileName,
+  dataReadme,
+  fieldStats,
+  reportSections,
+  type ReportInput,
+} from "./report/reportContent";
+import { dataZipFiles, zipBytes } from "./report/reportData";
+import { buildReportHtml, printReport, saveBlob } from "./report/reportHtml";
 import {
   axisSeedPlane,
   bboxCenter,
@@ -334,6 +346,13 @@ async function main(): Promise<void> {
   // pickers offer the OWNER's solved objects + combos, so a result opened from
   // another workbench's gallery card doesn't show the active workbench's.
   let solvedView: SolvedView | null = null;
+  // the decoded field currently on screen (set in renderCase, cleared in
+  // clearFieldAndOverlays) — the ⤓ Report field statistics and the ⤓ Data
+  // zip's .npz reuse it instead of re-fetching + re-decoding.
+  let currentNpz: CaseNpz | null = null;
+  // the viewed object's PLACED bbox (post scale/flip/float — the solve's FOAM
+  // frame; `b.bbox` in renderCase) — the report's object dimensions.
+  let currentPlaced: BBox | null = null;
 
   // per-case field state (set in load)
   let slVel: UniformField | null = null;
@@ -1008,6 +1027,8 @@ async function main(): Promise<void> {
     currentSolvedKey = null;
     solvedView = null;
     currentObjectId = null;
+    currentNpz = null;
+    currentPlaced = null;
     setBuilding(null);
     if (windInd) {
       handles.scene.remove(windInd);
@@ -1144,6 +1165,25 @@ async function main(): Promise<void> {
       });
     }
     objectMode.append(sim);
+    // ⤓ Report / ⤓ Data — the result as a shareable artifact (solved-mode
+    // top bar only): a full PDF report (setup · mesh · convergence · forces ·
+    // field + the honest limitations) and the raw data zip (sidecar .json +
+    // field .npz + the object's .ply + README).
+    const rep = document.createElement("button");
+    rep.type = "button";
+    rep.className = "reset-view";
+    rep.textContent = "⤓ Report";
+    rep.title =
+      "Download a PDF report of this result: setup, mesh quality, convergence, forces, field statistics, and the honest limitations";
+    rep.addEventListener("click", () => void downloadReport());
+    const dat = document.createElement("button");
+    dat.type = "button";
+    dat.className = "reset-view";
+    dat.textContent = "⤓ Data";
+    dat.title =
+      "Download the result's data as a .zip: the sidecar .json, the field .npz, the object's imported .ply, and a README";
+    dat.addEventListener("click", () => void downloadData());
+    objectMode.append(rep, dat);
   }
 
   // Keep the object-mode block in sync when the gallery's object set changes
@@ -1296,6 +1336,8 @@ async function main(): Promise<void> {
       dims: entry.grid.dims,
     };
     slBBox = b.bbox;
+    currentNpz = npz; // the ⤓ Report / ⤓ Data exports reuse the decoded field
+    currentPlaced = b.bbox;
     // the object-relative display scale for every metre-sized scene element in
     // this case (force arrows, probe marker, plane handle — the flow rebuilds
     // below compute the same value from slBBox): 1 = the 42 m tower the sizes
@@ -1528,6 +1570,174 @@ async function main(): Promise<void> {
     } catch (e) {
       if (!current()) return; // superseded; don't report a stale failure
       setStatus(`load failed: ${(e as Error).message}`);
+    }
+  }
+
+  // ── SECTION: report/data export — the solved top bar's ⤓ Report / ⤓ Data ──
+  // The result as a shareable artifact: everything the report claims is data
+  // the Viewer already holds (sidecar + workbench record + config + the
+  // decoded field) — the pure model in report/reportContent.ts, rendered by
+  // report/reportHtml.ts (HTML the browser prints to PDF).
+
+  /** The workbench record for the result on screen (the per-iteration series
+   *  + the job's speed/θ/φ/fluid) — the owner's results when a workbench owns
+   *  the view, the active workbench's otherwise (the top bar's own source). */
+  function currentJob(): SolvedJob | null {
+    const key = currentSolvedKey;
+    if (!key) return null;
+    const jobs = solvedView
+      ? solvedView.results
+      : currentObjectId
+        ? workbench.results(currentObjectId)
+        : [];
+    return jobs.find((j) => j.resultKey === key) ?? null;
+  }
+
+  /** The coalesced bake config of the viewed object (a stored record is
+   *  loaded leniently — pre-migration shapes fill their defaults). */
+  async function currentCfg(): Promise<BakeConfig | null> {
+    const id = currentObjectId;
+    if (!id) return null;
+    const raw = await bakeConfigStore.get(id);
+    return raw ? coalesceBakeConfig(raw, defaultBakeConfig(id, 0, 0)) : null;
+  }
+
+  /** The raw sidecar of the result (embedded-first, like the load path) —
+   *  the report needs the `app_state` terrain + `created` fields that
+   *  CaseEntry drops. */
+  async function currentSidecar(): Promise<Sidecar | null> {
+    const key = currentSolvedKey;
+    if (!key) return null;
+    let text: string | null = getEmbeddedField(key)?.sidecar ?? null;
+    if (text === null) {
+      const res = await fetch(`/cache/${key}.json`);
+      if (!res.ok) return null;
+      text = await res.text();
+    }
+    try {
+      return JSON.parse(text) as Sidecar;
+    } catch {
+      return null;
+    }
+  }
+
+  // The full PDF report on the result on screen: a snapshot of the CURRENT
+  // 3D view, the convergence chart (when the record carries a series), and
+  // every number the Viewer already shows — plus the honest limitations.
+  async function downloadReport(): Promise<void> {
+    const entry = currentEntry;
+    const key = currentSolvedKey;
+    if (!entry || !key) {
+      setStatus("nothing is loaded to report on");
+      return;
+    }
+    setStatus("generating report…");
+    try {
+      const job = currentJob();
+      const [side, obj, cfg] = await Promise.all([
+        currentSidecar(),
+        currentObjectId ? objectStore.get(currentObjectId) : Promise.resolve(null),
+        currentCfg(),
+      ]);
+      const field = currentNpz
+        ? fieldStats(currentNpz, entry.grid, entry.forces?.U_inf_mps ?? entry.speed)
+        : null;
+
+      // the convergence chart: renderConvergence sizes off clientWidth, so an
+      // UNATTACHED canvas (width 0) would early-return with nothing drawn —
+      // mount a hidden, sized one, draw, and read the pixels back.
+      let chart: { data: string; w: number; h: number } | undefined;
+      if (job?.series && job.series.length > 0) {
+        const host = document.createElement("div");
+        host.style.cssText = "position:fixed;left:-10000px;top:0;width:640px;height:220px;";
+        const cv = document.createElement("canvas");
+        cv.style.cssText = "display:block;width:100%;height:100%;";
+        host.appendChild(cv);
+        document.body.appendChild(host);
+        renderConvergence(cv, jobToUiState(job));
+        chart = { data: cv.toDataURL("image/png"), w: cv.width, h: cv.height };
+        host.remove();
+      }
+
+      const inp: ReportInput = {
+        entry,
+        job: job ?? null,
+        object: obj ? { name: obj.name, bbox: currentPlaced ?? undefined } : null,
+        cfg: cfg ?? null,
+        field,
+        terrain: side?.app_state?.["omni:rtwt:app_state:terrainType"] ?? null,
+        created: side?.created ?? null,
+      };
+      const model = reportSections(inp);
+      const name = (obj?.name ?? entry.building) || key;
+      printReport(buildReportHtml(model, { chart }));
+      setStatus(`report ready to print (${name})`);
+    } catch (e) {
+      setStatus(`report failed: ${(e as Error).message}`);
+    }
+  }
+
+  // The raw data of the result on screen, as one .zip: its sidecar .json +
+  // field .npz (embedded-first — a portable-file result has no local cache
+  // entry), the object's imported .ply, and a README that stands alone.
+  async function downloadData(): Promise<void> {
+    const entry = currentEntry;
+    const key = currentSolvedKey;
+    if (!entry || !key) {
+      setStatus("nothing is loaded to export");
+      return;
+    }
+    setStatus("packing data…");
+    try {
+      let sidecarText: string | null = null;
+      let npzBytes: Uint8Array | null = null;
+      const embedded = getEmbeddedField(key);
+      if (embedded) {
+        sidecarText = embedded.sidecar;
+        npzBytes = embedded.npz;
+      }
+      if (sidecarText === null || npzBytes === null) {
+        const [js, np] = await Promise.all([
+          fetch(`/cache/${key}.json`),
+          fetch(`/cache/${key}.npz`),
+        ]);
+        if (!js.ok || !np.ok)
+          throw new Error(`result ${key} is not in the local cache (${js.status}/${np.status})`);
+        sidecarText = sidecarText ?? (await js.text());
+        npzBytes = npzBytes ?? new Uint8Array(await np.arrayBuffer());
+      }
+      const [obj, side, cfg] = await Promise.all([
+        currentObjectId ? objectStore.get(currentObjectId) : Promise.resolve(null),
+        currentSidecar(),
+        currentCfg(),
+      ]);
+      const job = currentJob();
+      const model = reportSections({
+        entry,
+        job: job ?? null,
+        object: obj ? { name: obj.name, bbox: currentPlaced ?? undefined } : null,
+        cfg: cfg ?? null,
+        field: currentNpz
+          ? fieldStats(currentNpz, entry.grid, entry.forces?.U_inf_mps ?? entry.speed)
+          : null,
+        terrain: side?.app_state?.["omni:rtwt:app_state:terrainType"] ?? null,
+        created: side?.created ?? null,
+      });
+      const files = dataZipFiles(
+        key,
+        obj?.name ?? null,
+        sidecarText,
+        npzBytes,
+        obj ? new Uint8Array(obj.ply) : null,
+        dataReadme(model, key, obj?.name ?? null, side?.created ?? null)
+      );
+      // copy into a fresh ArrayBuffer-backed array: fflate's Uint8Array is
+      // typed over ArrayBufferLike, which the Blob constructor won't take.
+      const zip = zipBytes(files);
+      saveBlob(dataFileName(obj?.name ?? key, job ?? undefined), new Blob([new Uint8Array(zip)]));
+      setStatus("data downloaded");
+    } catch (e) {
+      setStatus(`data export failed: ${(e as Error).message}`);
     }
   }
 }

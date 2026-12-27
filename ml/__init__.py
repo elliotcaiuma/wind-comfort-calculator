@@ -1,1 +1,2 @@
-"""WCC-Aero v1 model code (dataset loader; baselines land in later stages)."""
+"""WCC-Aero v1 surrogate ML tooling (config, data, model, losses, metrics,
+baselines, train, evaluate). PyTorch is optional for the pure-numpy modules."""

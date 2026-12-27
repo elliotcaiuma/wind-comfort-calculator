@@ -150,9 +150,11 @@ def build_standard_root(root) -> Path:
                 make_sample(root, shape_id=shape_id, family=family,
                             azimuth=az, speed=speed, shape_params=params,
                             generator_version="test", ux=ux)
+    low_mask = np.zeros(C.CANON_DIMS, dtype=np.uint8)
+    low_mask[:8, :, :] = 1  # valid fraction 8/96 < QA_MIN_VALID_FRACTION
     make_sample(root, shape_id="box-rejected", family="box", azimuth=0.0,
                 speed=10.0, shape_params={"width": 1.0, "depth": 1.0,
                                           "height": 20.0},
                 generator_version="test", status="rejected",
-                reasons=["low_valid_fraction"])
+                reasons=["low_valid_fraction"], overrides={"mask": low_mask})
     return root

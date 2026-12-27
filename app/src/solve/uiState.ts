@@ -6,6 +6,7 @@
 //
 // Pure (node-testable).
 
+import type { SolvedJob } from "../data/workbenchModel";
 import type { MeshResult, SolveEvent, SolvePoint } from "./contract";
 
 export type SolvePhase = "idle" | "running" | "done" | "failed";
@@ -62,6 +63,28 @@ export function plotEmptyLabel(state: SolveUiState): string {
 /** A solve can't leave a terminal phase — done and failed are absorbing. */
 export function isTerminalPhase(phase: SolvePhase): boolean {
   return phase === "done" || phase === "failed";
+}
+
+/** A stored SolvedJob record as a plot-ready state (SOLVING-REQUIREMENTS
+ *  §3.9a): after a reload / workbench switch the in-memory points are gone, so
+ *  a plot draws the record's persisted `series` instead. `iters` = the last
+ *  stored iter — only the plot + PNG read this state (they plot points, they
+ *  do not draw a progress bar from it). The SOLVING tab's stored-record path
+ *  and the Viewer's ⤓ Report chart both go through this one conversion, so a
+ *  reloaded row and the report's chart can't drift. */
+export function jobToUiState(rec: SolvedJob): SolveUiState {
+  const last = rec.series?.[rec.series.length - 1];
+  return {
+    phase: rec.status,
+    iters: last?.iter ?? 0,
+    iter: last?.iter ?? 0,
+    stage: null,
+    points: rec.series ?? [],
+    cd: rec.cd,
+    error: rec.error,
+    key: rec.resultKey ?? undefined,
+    meshProgress: null, // a stored record has no live mesh sub-step
+  };
 }
 
 /** Fold one contract event into the current state, returning a new state.

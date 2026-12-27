@@ -72,6 +72,50 @@ def test_build_inputs():
 
 
 @requires_h5
+def test_read_sample_numpy_and_normalization(packed_dataset):
+    h5 = packed_dataset / "wcc-aero-v1.h5"
+    man = D.load_manifest(packed_dataset, "iid")
+    sid = next(r["sample_id"] for r in man["samples"]
+               if r["split"] == "train")
+    got = D.read_sample_numpy(h5, sid)
+    for key in ("sdf", "mask", "velocity", "cp", "k", "omega",
+                "ped_velocity", "ped_cp", "ped_mask",
+                "vertices", "faces", "surface"):
+        assert key in got, key
+    with np.load(packed_dataset / "cases" / f"{sid}.npz") as z:
+        for key in got:
+            ref = np.asarray(z[key]).astype(got[key].dtype)
+            np.testing.assert_array_equal(got[key], ref, err_msg=key)
+    with pytest.raises(KeyError):
+        D.read_sample_numpy(h5, "no-such-sample")
+
+    nrm_iid = D.load_normalization(packed_dataset, "iid")
+    assert nrm_iid["protocol"] == "iid" and nrm_iid["n_samples"] == 18
+    nrm_re = D.load_normalization(packed_dataset, "re_ood")
+    assert nrm_re["protocol"] == "re_ood" and nrm_re["n_samples"] == 10
+    assert nrm_re["channels"]["velocity"]["mean"][0] == pytest.approx(1.8)
+    with pytest.raises(ValueError):
+        D.load_normalization(packed_dataset, "nope")
+
+
+@requires_h5
+def test_verify_pack_ok_and_tamper(tmp_path):
+    import _dataset_factory as F
+    from dataset import pack as P
+
+    root = tmp_path / "root"
+    F.make_sample(root, shape_id="box-1", family="box")
+    P.write_pack(root, seed=0, generator_version="test")
+    rep = D.verify_pack(root)
+    assert rep["ok"] is True and rep["pack_id"]
+    (root / "README.md").write_bytes((root / "README.md").read_bytes()
+                                     + b"tamper")
+    rep = D.verify_pack(root)
+    assert rep["ok"] is False
+    assert any("sha256 mismatch" in e for e in rep["errors"])
+
+
+@requires_h5
 def test_read_meta_index_and_raw_sample(packed_dataset):
     meta = D.read_meta(packed_dataset / "wcc-aero-v1.h5")
     assert meta["schema"] == "wcc-aero/1.0"
@@ -136,6 +180,12 @@ def test_torch_dataset_splits_protocols_and_shapes(packed_dataset):
     assert item["x"].dtype == D.torch.float32
     assert float(item["log10_re"]) == pytest.approx(
         float(ds._index["log10_re"][ds.items[0][1]]))
+    assert float(item["ped_z_H"]) == pytest.approx(
+        float(ds._index["ped_z_H"][ds.items[0][1]]))
+    assert float(item["wind_speed"]) == pytest.approx(
+        float(ds._index["wind_speed"][ds.items[0][1]]))
+    assert item["ped_z_H"].dtype == D.torch.float32
+    assert item["wind_speed"].dtype == D.torch.float32
     assert item["sample_id"] in set(ds._index["sample_id"])
     assert isinstance(item["shape_id"], str)
 

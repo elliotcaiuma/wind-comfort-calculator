@@ -10,6 +10,8 @@ A sample returns:
     ped_velocity (2, 160, 128) float32    pedestrian-plane (u_x, u_y)/U_inf
     ped_cp       (1, 160, 128) float32
     ped_mask     (160, 128) bool
+    ped_z_H      scalar float32            pedestrian-plane height 1.5 m in H units
+    wind_speed   scalar float32            U_inf (m/s)
     log10_re, sample_id, shape_id
     (k, omega if include_komega=True)
 
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -141,7 +144,83 @@ def load_manifest(root, protocol: str) -> dict:
     path = Path(root) / "splits" / f"{protocol}.json"
     if not path.exists():
         raise FileNotFoundError(f"split manifest not found: {path}")
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_normalization(root, protocol: str = "iid") -> dict:
+    """Load the train-only normalization stats for a split protocol."""
+    if protocol not in ("iid", "shape_ood", "yaw_ood", "re_ood"):
+        raise ValueError(f"unknown normalization protocol {protocol!r}")
+    root = Path(root)
+    path = root / "meta" / "normalization" / f"{protocol}.json"
+    if not path.exists() and protocol == "iid":
+        path = root / "meta" / "normalization.json"
+    if not path.exists():
+        raise FileNotFoundError(f"normalization not found: {path}")
+    norm = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(norm, dict):
+        raise ValueError(f"normalization {path} is not a JSON object")
+    if norm.get("protocol") not in (None, protocol):
+        raise ValueError(
+            f"normalization {path} is for protocol {norm.get('protocol')!r}, "
+            f"expected {protocol!r}"
+        )
+    if "split" in norm and norm["split"] != "train":
+        raise ValueError(
+            f"normalization {path} must be train-split stats, got "
+            f"split={norm['split']!r}"
+        )
+    if not isinstance(norm.get("channels"), dict):
+        raise ValueError(f"normalization {path} missing channels stats")
+    return norm
+
+
+def verify_pack(root) -> dict:
+    """Verify a packed dataset directory against ``manifest.json``.
+
+    Returns the ``dataset.manifest.verify_manifest`` report
+    (``{"ok": bool, "errors": [...], "pack_id": ...}``).
+    """
+    root = Path(root)
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from dataset import manifest as MAN
+
+    return MAN.verify_manifest(root)
+
+
+def read_sample_numpy(h5_path, sample_id: str) -> dict:
+    """Pure-numpy single-sample reader (no torch): fields + geometry arrays.
+
+    Looks ``sample_id`` up in the ``/train|/val|/test`` sample-id attrs and
+    returns its raw arrays keyed like the per-case NPZ (cast to the HDF5
+    dataset dtypes, so float16 fields are returned promoted as stored).
+    """
+    h5py = _require_h5py()
+    with h5py.File(h5_path, "r") as f:
+        where = None
+        for group in ("train", "val", "test"):
+            if group not in f or "sample_ids" not in f[group].attrs:
+                continue
+            listed = [_decode(x) for x in json.loads(f[group].attrs["sample_ids"])]
+            if sample_id in listed:
+                where = (group, listed.index(sample_id))
+                break
+        if where is None:
+            raise KeyError(f"sample_id {sample_id!r} not in {h5_path}")
+        group, row = where
+        out: dict = {}
+        for name in ("sdf", "mask", "velocity", "cp", "k", "omega"):
+            out[name] = np.asarray(f[group][name][row])
+        for name in PED_FIELDS:
+            out[name] = np.asarray(f[group][name][row])
+        if "geometry" in f and sample_id in f["geometry"]:
+            g = f["geometry"][sample_id]
+            for name in ("vertices", "faces", "surface"):
+                if name in g:
+                    out[name] = np.asarray(g[name])
+        return out
 
 
 def load_raw_sample(f, group: str, row: int, include_komega: bool = False) -> dict:
@@ -172,10 +251,15 @@ class WccAeroDataset(_TorchDataset):
         Apply the lateral mirror with probability 0.5 per __getitem__.
     include_komega : bool
         Also return `k` and `omega` targets.
+    verify : bool
+        Verify the sibling ``manifest.json`` (checksums) once on construction
+        and raise ``ValueError`` on mismatch. Disable for speed on trusted
+        local experiments.
     """
 
     def __init__(self, h5_path, split: str = "train", protocol: str = "iid",
-                 augment: bool = False, include_komega: bool = False):
+                 augment: bool = False, include_komega: bool = False,
+                 verify: bool = True):
         _require_h5py()
         if torch is None:
             raise ImportError(
@@ -190,6 +274,13 @@ class WccAeroDataset(_TorchDataset):
         self.protocol = protocol
         self.augment = bool(augment)
         self.include_komega = bool(include_komega)
+        if verify:
+            rep = verify_pack(self.h5_path.parent)
+            if not rep["ok"]:
+                raise ValueError(
+                    "pack manifest verification failed: "
+                    + "; ".join(rep["errors"][:5])
+                )
 
         idx = read_index(self.h5_path)
         self._index = idx
@@ -250,6 +341,8 @@ class WccAeroDataset(_TorchDataset):
         if self.augment and np.random.random() < 0.5:
             arrays = mirror_arrays(arrays)
         log10_re = float(self._index["log10_re"][idx_pos])
+        ped_z_h = float(self._index["ped_z_H"][idx_pos])
+        wind_speed = float(self._index["wind_speed"][idx_pos])
         x = build_inputs(arrays["sdf"], arrays["mask"], log10_re)
         y = np.concatenate([arrays["velocity"], arrays["cp"]], axis=0)
         out = {
@@ -260,6 +353,8 @@ class WccAeroDataset(_TorchDataset):
             "ped_cp": torch.from_numpy(arrays["ped_cp"]),
             "ped_mask": torch.from_numpy(arrays["ped_mask"] > 0.5),
             "log10_re": torch.tensor(log10_re, dtype=torch.float32),
+            "ped_z_H": torch.tensor(ped_z_h, dtype=torch.float32),
+            "wind_speed": torch.tensor(wind_speed, dtype=torch.float32),
             "sample_id": sid,
             "shape_id": _decode(self._index["shape_id"][idx_pos]),
         }

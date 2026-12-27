@@ -113,6 +113,12 @@ def _half(arr: np.ndarray, allow_float32: bool = False) -> np.ndarray:
 
 # ----------------------------------------------------------------- export
 
+def qa_verdict(reasons) -> dict:
+    """Pure QA verdict from failed gate reason codes: accepted iff none."""
+    rs = list(reasons)
+    return {"status": "accepted" if not rs else "rejected", "reasons": rs}
+
+
 def export_sample(
     case_dir,
     out_root,
@@ -125,6 +131,7 @@ def export_sample(
     primitives: list[dict] | None = None,
     solver_exit_code: int | None = None,
     generator_version: str = "dev",
+    source_case_key: str | None = None,
     now: str | None = None,
 ) -> tuple[str, dict]:
     """Export one solved case; returns (sample_id, metadata dict)."""
@@ -362,14 +369,11 @@ def export_sample(
         "log10_re": math.log10(Re),
         "p_ref_kin": p_ref,
         "solver": solver,
-        "qa": {
-            "status": "accepted" if not reasons else "rejected",
-            "reasons": reasons,
-        },
         "grid": grid,
         "channels": C.CHANNELS,
         "created": created,
         "seed": int(seed),
+        "source_case_key": source_case_key,
     }
 
     arrays = {
@@ -386,13 +390,17 @@ def export_sample(
         "faces": faces_i,
         "surface": surface,
     }
-    # post-cast audit: an fp16 cast must never turn a finite value into inf
-    if finite_ok and "non_finite_fields" not in reasons:
-        for nm in ("sdf", "velocity", "cp", "k", "omega",
-                   "ped_velocity", "ped_cp", "surface"):
-            if not np.isfinite(arrays[nm].astype(np.float64)).all():
+    # post-cast audit: a cast must never turn a finite value into inf
+    for nm in ("sdf", "velocity", "cp", "k", "omega",
+               "ped_velocity", "ped_cp", "vertices", "surface"):
+        if not np.isfinite(arrays[nm].astype(np.float64)).all():
+            if "non_finite_fields" not in reasons:
                 reasons.append("non_finite_fields")
-                break
+            break
+    # QA status is derived AFTER the post-cast audit, so status and reasons
+    # can never disagree.
+    meta["qa"] = qa_verdict(reasons)
+    assert (meta["qa"]["status"] == "accepted") == (not meta["qa"]["reasons"])
 
     out = Path(out_root) / "cases"
     _atomic_write_npz(out / f"{sample_id}.npz", arrays)
@@ -437,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="JSON primitives file (analytic SDF instead of STL mesh SDF)")
     ap.add_argument("--solver-exit-code", type=int, default=None)
     ap.add_argument("--generator-version", default="dev")
+    ap.add_argument("--source-case-key", default=None,
+                    help="run key of the source OpenFOAM work case (provenance)")
     args = ap.parse_args(argv)
 
     sample_id, meta = export_sample(
@@ -447,6 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         primitives=_load_primitives(args.primitives),
         solver_exit_code=args.solver_exit_code,
         generator_version=args.generator_version,
+        source_case_key=args.source_case_key,
     )
     qa = meta["qa"]
     print(f"sample {sample_id}  qa={qa['status']}"

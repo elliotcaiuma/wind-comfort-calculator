@@ -53,6 +53,23 @@ QA_MIN_VALID_FRACTION = 0.95
 QA_MAX_ABS_UHAT = 5.0
 QA_MAX_ABS_CP = 20.0
 
+# Every reason code the exporter can emit (spec §6).
+QA_REASON_CODES = (
+    "solver_incomplete",
+    "non_finite_fields",
+    "missing_mesh_quality",
+    "mesh_not_ok",
+    "too_many_cells",
+    "missing_residuals",
+    "residual_U_high",
+    "residual_p_high",
+    "missing_cd_drift",
+    "cd_drift_high",
+    "low_valid_fraction",
+    "velocity_range",
+    "cp_range",
+)
+
 # The channel contract (spec §4): order, group, shape template, dtype, meaning.
 # Shape templates use the canonical dims; "V"/"F"/"S" are per-sample geometry.
 CHANNELS = [

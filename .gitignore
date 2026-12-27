@@ -17,9 +17,18 @@ app/public/cache/mesh_*
 data/dataset/*
 !data/dataset/README.md
 
+# Training run outputs (checkpoints, metrics, predictions) — local only
+data/experiments/
+
 # Logs
 build-verify.log
 *.log
+
+# Local scratch (OpenFOAM test cases, temp job logs, fact-check harness)
+tmp-waketest/
+tmp-solvejob-events.txt
+scripts-tmp/
+slice_top_py.png
 
 # Agent tooling artifacts (browse reports, etc.)
 .gstack/

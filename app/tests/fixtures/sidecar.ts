@@ -30,7 +30,11 @@ export const FORCES: ForcesInfo = {
   iterations_averaged: 50,
   convergence: {
     cd_drift: 0.004,
-    residuals: { Ux: 1.2e-6, p: 3.4e-4 },
+    // the converter's real shape: per-equation {start, final, min}
+    residuals: {
+      Ux: { start: 2.4e-4, final: 1.2e-6, min: 1.1e-6 },
+      p: { start: 8.7e-4, final: 3.4e-4, min: 3.1e-4 },
+    },
   },
   momentum_balance: { deficit_N: 43000.0, ratio: 0.953, valid: true },
 };

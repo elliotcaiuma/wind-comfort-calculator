@@ -17,6 +17,7 @@ for p in (str(HERE), str(REPO / "scripts")):
         sys.path.insert(0, p)
 
 import _dataset_factory as F  # noqa: E402
+from dataset import canonical as C  # noqa: E402
 from dataset import pack as P  # noqa: E402
 
 requires_h5 = pytest.mark.skipif(P.h5py is None, reason="h5py not installed")
@@ -137,10 +138,12 @@ def test_read_cases_partitions_accepted_and_rejected(tmp_path):
 def _artifact_hashes(root: Path) -> dict[str, str]:
     root = Path(root)
     files = [root / "wcc-aero-v1.h5", root / "index.jsonl", root / "README.md",
+             root / "catalog.jsonl", root / "rejected.jsonl",
              root / "meta" / "schema.json",
              root / "meta" / "normalization.json",
              root / "meta" / "datasheet.md"]
     files += sorted((root / "splits").glob("*.json"))
+    files += sorted((root / "meta" / "normalization").glob("*.json"))
     return {
         str(f.relative_to(root)).replace("\\", "/"):
             hashlib.sha256(f.read_bytes()).hexdigest()
@@ -310,3 +313,359 @@ def test_pack_cli(tmp_path, packed_dataset, capsys):
     assert (out / "wcc-aero-v1.h5").exists()
     rc2 = P.main(["--root", str(tmp_path / "missing")])
     assert rc2 == 1
+
+
+# ---------------------------------------------- storage hardening (stage 2)
+
+def _one_shape_root(root, n=1):
+    for i in range(n):
+        F.make_sample(root, shape_id=f"box-{i}", family="box", azimuth=0.0,
+                      speed=10.0, generator_version="test")
+    return root
+
+
+@requires_h5
+def test_pack_zero_accepted_aborts_cleanly(tmp_path):
+    root = tmp_path / "only_rejected"
+    F.make_sample(root, shape_id="box-1", family="box", status="rejected",
+                  reasons=["cd_drift_high"])
+    with pytest.raises(P.PackError) as ei:
+        P.write_pack(root, seed=0, generator_version="test")
+    assert ei.value.exit_code == P.ZERO_ACCEPTED_EXIT == 2
+    assert not (root / "wcc-aero-v1.h5").exists()
+    assert not (root / "manifest.json").exists()
+    assert not list(root.glob(".staging-*"))
+    assert not (root / ".pack.lock").exists()
+    assert (root / "catalog.jsonl").exists()
+    rej = (root / "rejected.jsonl").read_text().strip().splitlines()
+    assert len(rej) == 1 and json.loads(rej[0])["qa_reasons"] == ["cd_drift_high"]
+    # CLI maps zero-accepted to the distinct exit code
+    assert P.main(["--root", str(root), "--seed", "0"]) == 2
+
+
+@requires_h5
+def test_pack_zero_accepted_never_touches_existing_pack(tmp_path):
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    out = tmp_path / "packed"
+    P.write_pack(root, out, seed=0, generator_version="test")
+    before = _artifact_hashes(out)
+    man_before = (out / "manifest.json").read_bytes()
+
+    rej_root = tmp_path / "only_rejected"
+    F.make_sample(rej_root, shape_id="box-1", family="box",
+                  status="rejected", reasons=["cd_drift_high"])
+    with pytest.raises(P.PackError):
+        P.write_pack(rej_root, out, seed=0, generator_version="test")
+    assert _artifact_hashes(out) == before
+    assert (out / "manifest.json").read_bytes() == man_before
+    assert not list(out.glob(".staging-*"))
+
+
+@requires_h5
+def test_pack_malformed_case_aborts_naming_row(tmp_path):
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    (root / "cases" / "broken.json").write_text("{not json")
+    with pytest.raises(P.PackError, match="broken"):
+        P.write_pack(root, seed=0, generator_version="test")
+    assert not (root / "wcc-aero-v1.h5").exists()
+    assert not (root / "manifest.json").exists()
+    assert (root / "catalog.jsonl").exists()
+
+
+@requires_h5
+def test_pack_out_differs_from_root(tmp_path):
+    from dataset import manifest as MAN
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    F.make_sample(root, shape_id="box-1", family="box", status="rejected",
+                  reasons=["cd_drift_high"], generator_version="test")
+    out = tmp_path / "out"
+    summary = P.write_pack(root, out, seed=0, generator_version="test")
+    assert summary["skipped"] is False
+    assert (out / "wcc-aero-v1.h5").exists()
+    assert not (root / "wcc-aero-v1.h5").exists()
+    assert not (root / "manifest.json").exists()
+    # catalog lives at the source root AND is copied into the pack
+    assert (root / "catalog.jsonl").exists()
+    assert (root / "rejected.jsonl").exists()
+    assert (out / "catalog.jsonl").read_text() == \
+        (root / "catalog.jsonl").read_text()
+    assert (out / "rejected.jsonl").read_text().strip()
+    rep = MAN.verify_manifest(out)
+    assert rep["ok"], rep["errors"]
+    # manifest covers every declared artifact and nothing else
+    man = json.loads((out / "manifest.json").read_text())
+    assert sorted(f["path"] for f in man["files"]) == MAN.artifact_paths()
+    assert set((out / "meta" / "normalization").glob("*.json")) and \
+        {p.stem for p in (out / "meta" / "normalization").glob("*.json")} == \
+        set(P.SPLIT_PROTOCOLS)
+    # datasheet takes root vs out separately and still has the rejection table
+    ds = (out / "meta" / "datasheet.md").read_text()
+    assert "1 accepted" in ds and "cd_drift_high" in ds
+
+
+@requires_h5
+def test_pack_repack_skips_when_identical(tmp_path):
+    from dataset import manifest as MAN
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    first = P.write_pack(root, seed=0, generator_version="test")
+    assert first["skipped"] is False and len(first["pack_id"]) == 64
+    before = _artifact_hashes(root)
+    second = P.write_pack(root, seed=0, generator_version="test")
+    assert second["skipped"] is True
+    assert second["pack_id"] == first["pack_id"]
+    assert _artifact_hashes(root) == before
+    assert MAN.verify_manifest(root)["ok"]
+    # no timestamp keys leaked into the deterministic manifest
+    man = json.loads((root / "manifest.json").read_text())
+    assert "created" not in man and "timestamp" not in man
+
+
+@requires_h5
+def test_manifest_detects_tamper_and_crash_before_manifest(tmp_path):
+    from dataset import manifest as MAN
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    P.write_pack(root, seed=0, generator_version="test")
+    assert MAN.verify_manifest(root)["ok"]
+    man_path = root / "manifest.json"
+    man = json.loads(man_path.read_text())
+
+    # artifact changed after the manifest (crash between artifacts + manifest)
+    readme = root / "README.md"
+    old = readme.read_bytes()
+    readme.write_bytes(old + b"\nchanged\n")
+    rep = MAN.verify_manifest(root)
+    assert not rep["ok"]
+    assert any("README.md" in e for e in rep["errors"])
+    assert any("pack_id mismatch" in e for e in rep["errors"])
+    readme.write_bytes(old)
+    assert MAN.verify_manifest(root)["ok"]
+
+    # missing artifact
+    readme.unlink()
+    rep = MAN.verify_manifest(root)
+    assert not rep["ok"] and any("README.md" in e for e in rep["errors"])
+    readme.write_bytes(old)
+    assert MAN.verify_manifest(root)["ok"]
+
+    # missing manifest
+    saved = man_path.read_text()
+    man_path.unlink()
+    assert not MAN.verify_manifest(root)["ok"]
+    man_path.write_text(saved)
+    assert MAN.verify_manifest(root)["ok"]
+    assert man["pack_id"] in saved
+
+
+@requires_h5
+def test_freeze_pins_pack_and_blocks_repack(tmp_path):
+    from dataset import manifest as MAN
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    P.write_pack(root, seed=0, generator_version="test")
+    res = MAN.freeze(root)
+    assert res["frozen"] is True and res["already"] is False
+    assert (root / "FROZEN").exists()
+    assert MAN.verify_manifest(root)["ok"]
+    # idempotent
+    res2 = MAN.freeze(root)
+    assert res2["already"] is True and res2["pack_id"] == res["pack_id"]
+
+    # frozen pack refuses a normal repack, force repacks
+    with pytest.raises(P.PackError, match="frozen"):
+        P.write_pack(root, seed=0, generator_version="test")
+    out = P.write_pack(root, seed=0, generator_version="test", force=True)
+    assert out["pack_id"] == res["pack_id"]
+    assert MAN.verify_manifest(root)["ok"]
+
+    # conflicting FROZEN marker is flagged and needs force to replace
+    marker = json.loads((root / "FROZEN").read_text())
+    marker["pack_id"] = "0" * 64
+    (root / "FROZEN").write_text(json.dumps(marker))
+    rep = MAN.verify_manifest(root)
+    assert not rep["ok"] and any("FROZEN" in e for e in rep["errors"])
+    with pytest.raises(ValueError, match="conflicting FROZEN"):
+        MAN.freeze(root)
+    MAN.freeze(root, force=True)
+    assert MAN.verify_manifest(root)["ok"]
+
+
+@requires_h5
+def test_per_protocol_normalization_is_train_only(packed_dataset):
+    root = packed_dataset
+    norms = {}
+    for proto in P.SPLIT_PROTOCOLS:
+        path = root / "meta" / "normalization" / f"{proto}.json"
+        norm = json.loads(path.read_text())
+        man = json.loads((root / "splits" / f"{proto}.json").read_text())
+        assert norm["protocol"] == proto
+        assert norm["n_samples"] == man["counts"]["train"]
+        assert norm["sample_ids"] == sorted(
+            r["sample_id"] for r in man["samples"] if r["split"] == "train")
+        assert proto in norm["note"]
+        norms[proto] = norm
+    # iid is the legacy artifact too
+    assert json.loads((root / "meta" / "normalization.json").read_text()) == \
+        norms["iid"]
+    # iid train uses ux=1.0 only; yaw_ood/re_ood train mixes held-out shapes
+    # (ux=3.0) -> proves the per-protocol stats are NOT the iid stats reused
+    assert norms["iid"]["n_samples"] == 18
+    assert norms["iid"]["channels"]["velocity"]["mean"][0] == \
+        pytest.approx(1.0)
+    assert norms["re_ood"]["n_samples"] == 10
+    assert norms["re_ood"]["channels"]["velocity"]["mean"][0] == \
+        pytest.approx(1.8)
+    assert norms["yaw_ood"]["n_samples"] == 15
+    assert norms["yaw_ood"]["channels"]["velocity"]["mean"][0] == \
+        pytest.approx(1.8)
+
+
+
+@requires_h5
+def test_pack_force_repack_clears_stale_frozen_marker(tmp_path):
+    from dataset import manifest as MAN
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    first = P.write_pack(root, seed=0, generator_version="test")
+    MAN.freeze(root)
+    assert (root / "FROZEN").exists()
+    # change the source so the repacked content (and pack_id) differs
+    _one_shape_root(root, n=2)
+    out = P.write_pack(root, seed=0, generator_version="test", force=True)
+    assert out["pack_id"] != first["pack_id"]
+    assert out["accepted"] == 2
+    assert not (root / "FROZEN").exists()
+    assert MAN.verify_manifest(root)["ok"]
+
+
+@requires_h5
+def test_pack_empty_train_in_any_protocol_aborts(tmp_path):
+    root = tmp_path / "src"
+    # single shape at azimuth 180 -> yaw_ood train is empty
+    F.make_sample(root, shape_id="box-1", family="box", azimuth=180.0,
+                  speed=10.0, generator_version="test")
+    with pytest.raises(P.PackError, match="yaw_ood") as ei:
+        P.write_pack(root, seed=0, generator_version="test")
+    assert ei.value.exit_code == P.ZERO_ACCEPTED_EXIT == 2
+    assert not (root / "wcc-aero-v1.h5").exists()
+    assert not (root / "manifest.json").exists()
+    assert not list(root.glob(".staging-*"))
+    assert not (root / ".pack.lock").exists()
+
+
+@requires_h5
+def test_pack_skips_orphan_npz_and_packs_accepted(tmp_path):
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    np.savez_compressed(root / "cases" / "orphan.npz",
+                        mask=np.zeros(2, dtype=np.uint8))
+    summary = P.write_pack(root, seed=0, generator_version="test")
+    assert summary["accepted"] == 1 and summary["skipped"] is False
+    assert (root / "wcc-aero-v1.h5").exists()
+    rows = [json.loads(line)
+            for line in (root / "catalog.jsonl").read_text(encoding="utf-8")
+            .splitlines() if line]
+    orphan = [r for r in rows if r["sample_id"] == "orphan"]
+    assert orphan and orphan[0]["qa_status"] == "malformed"
+
+
+@requires_h5
+def test_pack_zero_accepted_same_root_preserves_catalog_and_notes(
+        tmp_path, capsys):
+    root = tmp_path / "src"
+    _one_shape_root(root)
+    P.write_pack(root, seed=0, generator_version="test")
+    cat_before = (root / "catalog.jsonl").read_bytes()
+    rej_before = (root / "rejected.jsonl").read_bytes()
+    man_before = (root / "manifest.json").read_bytes()
+    # remove the accepted case and add a rejected-only case
+    for f in list((root / "cases").glob("*")):
+        f.unlink()
+    F.make_sample(root, shape_id="box-rej", family="box", azimuth=0.0,
+                  speed=10.0, status="rejected", reasons=["cd_drift_high"],
+                  generator_version="test")
+    with pytest.raises(P.PackError):
+        P.write_pack(root, seed=0, generator_version="test")
+    assert "left untouched" in capsys.readouterr().err
+    assert (root / "catalog.jsonl").read_bytes() == cat_before
+    assert (root / "rejected.jsonl").read_bytes() == rej_before
+    assert (root / "manifest.json").read_bytes() == man_before
+    assert not list(root.glob(".staging-*"))
+
+
+def test_read_cases_rejects_malformed_metadata_fields(tmp_path):
+    root = tmp_path / "meta_bad"
+    sid, meta = F.make_sample(root, shape_id="box-1", family="box")
+    jp = root / "cases" / f"{sid}.json"
+
+    bad = dict(meta)
+    bad["qa"] = {"status": "rejected", "reasons": ["totally_made_up"]}
+    jp.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="unknown qa reason"):
+        P.read_cases(root)
+
+    bad = dict(meta)
+    bad["qa"] = {"status": "accepted", "reasons": ["low_valid_fraction"]}
+    jp.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="inconsistent"):
+        P.read_cases(root)
+
+    # hash-neutral numeric fields are checked directly (Re, log10_re are not
+    # in SAMPLE_ID_KEYS, so the content-hash check still passes)
+    for key, val, match in (
+        ("Re", float("inf"), "must be a finite number"),
+        ("Re", True, "must be a finite number"),
+        ("log10_re", float("nan"), "must be a finite number"),
+    ):
+        bad = dict(meta)
+        bad[key] = val
+        jp.write_text(json.dumps(bad))
+        with pytest.raises(ValueError, match=match):
+            P.read_cases(root)
+
+    bad = dict(meta)
+    bad["solver"] = "not-an-object"
+    jp.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="solver must be a JSON object"):
+        P.read_cases(root)
+
+    bad = dict(meta)
+    bad["seed"] = "abc"
+    jp.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="seed must be an integer"):
+        P.read_cases(root)
+
+    # L_ref_m <= 0 with a self-consistent sample id hits the value guard
+    zero = dict(meta)
+    zero["L_ref_m"] = 0.0
+    new_sid = C.sample_id_for({k: zero[k] for k in C.SAMPLE_ID_KEYS})
+    zero["sample_id"] = new_sid
+    jp.unlink()
+    (root / "cases" / f"{new_sid}.json").write_text(json.dumps(zero))
+    with pytest.raises(ValueError, match="L_ref_m must be > 0"):
+        P.read_cases(root)
+
+
+@requires_h5
+def test_pack_null_seed_and_solver_defaults(tmp_path):
+    import h5py
+
+    from dataset import manifest as MAN
+
+    root = tmp_path / "nulls"
+    sid, meta = F.make_sample(root, shape_id="box-1", family="box")
+    jp = root / "cases" / f"{sid}.json"
+    meta["seed"] = None
+    meta["solver"] = None
+    jp.write_text(json.dumps(meta, indent=2))
+    summary = P.write_pack(root, seed=0, generator_version="test")
+    assert summary["skipped"] is False
+    row = json.loads((root / "index.jsonl").read_text().splitlines()[0])
+    assert row["seed"] == 0
+    with h5py.File(root / "wcc-aero-v1.h5", "r") as f:
+        assert int(f["index"]["seed"][0]) == 0
+    assert MAN.verify_manifest(root)["ok"]

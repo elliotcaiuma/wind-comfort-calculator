@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { initialSolveState, applySolveEvent, isTerminalPhase, plotEmptyLabel, type SolveUiState } from "../src/solve/uiState";
+import { initialSolveState, applySolveEvent, isTerminalPhase, jobToUiState, plotEmptyLabel, type SolveUiState } from "../src/solve/uiState";
+import type { SolvedJob } from "../src/data/workbenchModel";
 
 // The client reducer is the browser's "brain": it turns a stream of contract
 // events into the UI state the progress bar, convergence graph, Cd readout, and
@@ -169,5 +170,58 @@ describe("plotEmptyLabel (the chart's no-data message, per phase)", () => {
 
   it("idle (nothing selected / not run) is the generic no-data label", () => {
     expect(plotEmptyLabel(st())).toBe("no data yet");
+  });
+});
+
+describe("jobToUiState (a stored SolvedJob record → plot-ready state)", () => {
+  const rec = (over: Partial<SolvedJob>): SolvedJob => ({
+    objectId: "o1",
+    speed: 10,
+    thetaDeg: 90,
+    phiDeg: 0,
+    status: "done",
+    cd: 1.2,
+    resultKey: "44114ac26e30dddc",
+    error: null,
+    at: 1763280513000,
+    ...over,
+  });
+
+  it("a done record with a series: the last point drives iters/iter, the key lands on the state", () => {
+    const s = jobToUiState(
+      rec({
+        series: [
+          { iter: 1, residuals: { U: 0.2 } },
+          { iter: 50, residuals: { U: 0.01 }, cd: 1.18 },
+        ],
+      })
+    );
+    expect(s.phase).toBe("done");
+    expect(s.iters).toBe(50); // the last stored iter
+    expect(s.iter).toBe(50);
+    expect(s.points).toHaveLength(2);
+    expect(s.cd).toBe(1.2); // the record's final Cd, not a series point's
+    expect(s.key).toBe("44114ac26e30dddc");
+    expect(s.stage).toBeNull();
+    expect(s.meshProgress).toBeNull();
+    expect(s.error).toBeNull();
+  });
+
+  it("a record without a series: empty points, zero counters, and a null key stays undefined", () => {
+    const s = jobToUiState(rec({ resultKey: null }));
+    expect(s.phase).toBe("done");
+    expect(s.iters).toBe(0);
+    expect(s.points).toEqual([]);
+    expect(s.key).toBeUndefined();
+  });
+
+  it("a failed record keeps its error text and phase", () => {
+    const s = jobToUiState(
+      rec({ status: "failed", error: "segfault at iter 40", stage: "solving", cd: null })
+    );
+    expect(s.phase).toBe("failed");
+    expect(s.error).toBe("segfault at iter 40");
+    expect(s.cd).toBeNull();
+    expect(s.iters).toBe(0);
   });
 });

@@ -16,9 +16,19 @@ export interface GridInfo {
   dims: [number, number, number];
 }
 
+/** One equation's residual summary across the run, as the sidecar records it
+ *  (`convergence.residuals[<eq>]`): the first, last, and minimum residual the
+ *  solver logged. Fields optional — the converter's best-effort parse can
+ *  omit one (older sidecars), and consumers render "–" for an absent leg. */
+export interface ResidualRange {
+  start?: number;
+  final?: number;
+  min?: number;
+}
+
 export interface ConvergenceInfo {
   cd_drift: number | null;
-  residuals: Record<string, number>;
+  residuals: Record<string, ResidualRange>;
 }
 
 export interface MomentumBalance {
@@ -28,6 +38,9 @@ export interface MomentumBalance {
   /** Whether the ratio landed in the [0.75, 1.3] validation band. Absent on
    *  older sidecars; `valid` only means "el=0, applicable", not "passed". */
   passed?: boolean;
+  /** The outflow face's sample-point count the deficit was integrated over
+   *  (informational — the real sidecars carry it). Absent on older sidecars. */
+  n_points?: number;
   /** Human note explaining a failing diagnostic (wake not recovered, etc.). */
   note?: string;
 }

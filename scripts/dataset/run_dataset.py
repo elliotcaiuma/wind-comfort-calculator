@@ -429,6 +429,7 @@ def run_plan(
                         shape_params=sh["params"],
                         solver_exit_code=rc_solve,
                         generator_version=generator_version,
+                        source_case_key=key,
                     )
                     qa = meta.get("qa", {})
                     entry.update({

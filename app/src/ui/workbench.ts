@@ -165,6 +165,7 @@ import {
   applySolveEvent,
   initialSolveState,
   isTerminalPhase,
+  jobToUiState,
   type SolveUiState,
 } from "../solve/uiState";
 import {
@@ -3345,24 +3346,11 @@ export function makeWorkbench(
       : `${done} done · ${failed} failed`;
   }
 
-  /** A stored record as a plot-ready state (SOLVING-REQUIREMENTS §3.9a):
-   *  after a reload / workbench switch the in-memory points are gone, so the
-   *  plot draws the record's persisted `series` instead. `iters` = the last
-   *  stored iter — only the plot + PNG read this state (they plot points,
-   *  they do not draw a progress bar from it). */
+  /** A stored record as a plot-ready state (SOLVING-REQUIREMENTS §3.9a): the
+   *  shared stored-record → SolveUiState conversion in solve/uiState.ts, which
+   *  the Viewer's ⤓ Report chart uses too — one conversion, no drift. */
   function stateFromRecord(rec: SolvedJob): SolveUiState {
-    const last = rec.series?.[rec.series.length - 1];
-    return {
-      phase: rec.status,
-      iters: last?.iter ?? 0,
-      iter: last?.iter ?? 0,
-      stage: null,
-      points: rec.series ?? [],
-      cd: rec.cd,
-      error: rec.error,
-      key: rec.resultKey ?? undefined,
-      meshProgress: null, // a stored record has no live mesh sub-step
-    };
+    return jobToUiState(rec);
   }
 
   /** Which job the big plot shows — validate/choose `plotJobId`, then its

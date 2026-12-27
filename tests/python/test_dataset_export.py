@@ -537,6 +537,31 @@ def test_export_rejects_bad_geometry_placement(tmp_path):
         EX.export_sample(case3, tmp_path / "o3", "x", "box")
 
 
+def test_qa_verdict_pure():
+    assert EX.qa_verdict([]) == {"status": "accepted", "reasons": []}
+    assert EX.qa_verdict(["cd_drift_high"]) == {
+        "status": "rejected", "reasons": ["cd_drift_high"],
+    }
+
+
+def test_export_source_case_key_is_provenance_not_identity(tmp_path):
+    case = _write_case(tmp_path / "case")
+    out1 = tmp_path / "out1"
+    s1, m1 = EX.export_sample(
+        case, out1, "box_test", "box",
+        source_case_key="box_test__az30__u10",
+        now="2026-12-15T00:00:00Z",
+    )
+    s2, m2 = EX.export_sample(
+        case, tmp_path / "out2", "box_test", "box", now="2026-12-15T00:00:00Z",
+    )
+    assert m1["source_case_key"] == "box_test__az30__u10"
+    assert m2["source_case_key"] is None
+    assert s1 == s2  # provenance, not part of the sample-id content hash
+    saved = json.loads((out1 / "cases" / f"{s1}.json").read_text())
+    assert saved["source_case_key"] == "box_test__az30__u10"
+
+
 def test_export_cli_main(tmp_path, capsys):
     case = _write_case(tmp_path / "case")
     out = tmp_path / "out"

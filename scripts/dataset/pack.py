@@ -8,9 +8,23 @@ writes:
   <out>/index.jsonl          one metadata row per accepted sample
   <out>/splits/<protocol>.json   iid, shape_ood, yaw_ood, re_ood manifests
   <out>/meta/schema.json     channel/grid/layout contract
-  <out>/meta/normalization.json  train-only channel statistics
+  <out>/meta/normalization.json  iid train-only channel statistics
+  <out>/meta/normalization/<protocol>.json  per-protocol train-only stats
   <out>/meta/datasheet.md    dataset card
   <out>/README.md            loading example
+  <out>/catalog.jsonl, rejected.jsonl  catalog copy (also kept at <root>/)
+  <out>/manifest.json        deterministic checksum manifest (written LAST)
+
+Stage-then-publish: every artifact is written into `<out>/.staging-<uuid>/`,
+checksummed into the manifest, then moved into place with the manifest last.
+Zero accepted samples, or zero train samples in ANY protocol, writes only the
+catalog and aborts with exit code 2 — no HDF5, an existing valid pack is never
+touched (when `out == root` and a valid pack already exists, its hashed
+catalog/rejected are left untouched and a note is printed). Orphan NPZ cases
+(missing metadata JSON) are reported in the catalog but do not abort packing;
+malformed cases abort naming the offending row. Forcing a repack over an
+existing pack also removes a stale `FROZEN` marker (it pinned the old pack).
+A frozen pack (`manifest.is_frozen(out)`) refuses to repack unless `force=True`.
 
 Contract: `.claude/DATASET-SPEC.md`. Deterministic ordering (sorted sample_id)
 and no timestamps — re-packing the same cases produces identical artifacts.
@@ -19,8 +33,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import shutil
 import sys
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -36,8 +53,20 @@ if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 
 from dataset import canonical as C  # noqa: E402
+from dataset import catalog as CAT  # noqa: E402
+from dataset import manifest as MAN  # noqa: E402
+from dataset import _fsutil  # noqa: E402
 
 PACK_VERSION = "1.0"
+ZERO_ACCEPTED_EXIT = 2
+
+
+class PackError(ValueError):
+    """Pack aborted; ``exit_code`` distinguishes zero-accepted (2) from errors."""
+
+    def __init__(self, message: str, exit_code: int = 1):
+        super().__init__(message)
+        self.exit_code = exit_code
 
 # Fixed-shape arrays stacked per split (spec §4 minus the variable-length
 # geometry arrays, which live once per sample under /geometry/<sample_id>/).
@@ -176,7 +205,7 @@ def read_cases(root) -> dict:
     metas = []
     for jp in sorted(cases.glob("*.json")):
         try:
-            meta = json.loads(jp.read_text())
+            meta = json.loads(jp.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"{jp}: invalid JSON ({exc})") from exc
         if not isinstance(meta, dict):
@@ -203,6 +232,39 @@ def read_cases(root) -> dict:
         qa = meta.get("qa")
         if not isinstance(qa, dict) or qa.get("status") not in ("accepted", "rejected"):
             raise ValueError(f"{jp}: missing/invalid qa block")
+        qa_reasons = qa.get("reasons")
+        if not isinstance(qa_reasons, list) or not all(
+            isinstance(r, str) for r in qa_reasons
+        ):
+            raise ValueError(f"{jp}: qa.reasons is not a list of strings")
+        unknown_reasons = sorted(set(qa_reasons) - set(C.QA_REASON_CODES))
+        if unknown_reasons:
+            raise ValueError(
+                f"{jp}: unknown qa reason code(s) {unknown_reasons}"
+            )
+        if (qa["status"] == "accepted") != (not qa_reasons):
+            raise ValueError(
+                f"{jp}: qa.status {qa['status']!r} inconsistent with "
+                f"reasons {qa_reasons}"
+            )
+        for key in ("Re", "log10_re", "azimuth_deg", "wind_speed_mps",
+                    "L_ref_m"):
+            v = meta.get(key)
+            if (isinstance(v, bool) or not isinstance(v, (int, float))
+                    or not math.isfinite(float(v))):
+                raise ValueError(
+                    f"{jp}: {key} must be a finite number, got {v!r}"
+                )
+        if float(meta["L_ref_m"]) <= 0:
+            raise ValueError(f"{jp}: L_ref_m must be > 0")
+        solver = meta.get("solver")
+        if solver is not None and not isinstance(solver, dict):
+            raise ValueError(f"{jp}: solver must be a JSON object")
+        seed_val = meta.get("seed")
+        if (seed_val is not None
+                and (isinstance(seed_val, bool)
+                     or not isinstance(seed_val, int))):
+            raise ValueError(f"{jp}: seed must be an integer or null")
         npz = cases / f"{sid}.npz"
         if qa["status"] == "accepted" and not npz.exists():
             raise ValueError(f"{jp}: accepted sample is missing {npz.name}")
@@ -391,14 +453,17 @@ def normalization_update(acc: dict, arrays: dict, log10_re: float) -> None:
     acc["_log10_re"].append(float(log10_re))
 
 
-def normalization_finish(acc: dict, n_samples: int) -> dict:
+def normalization_finish(acc: dict, n_samples: int,
+                         protocol: str = "iid",
+                         sample_ids: list[str] | None = None) -> dict:
     n_valid = acc["velocity"].n
     out = {
         "split": "train",
-        "protocol": "iid",
+        "protocol": protocol,
         "n_samples": int(n_samples),
+        "sample_ids": sorted(sample_ids) if sample_ids is not None else [],
         "note": (
-            "Computed on the iid train split only, over valid voxels "
+            f"Computed on the {protocol} train split only, over valid voxels "
             "(mask==1; pedestrian arrays over ped_mask==1) except sdf (all "
             "voxels). Fields are already dimensionless; no per-sample "
             "normalization is applied."
@@ -453,10 +518,7 @@ def _h5_json(obj) -> str:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    _fsutil.atomic_write_text(path, text)
 
 
 def _atomic_write_json(path: Path, obj) -> None:
@@ -482,8 +544,21 @@ def _fnum(x) -> float:
     return v
 
 
+def _seed_of(meta: dict) -> int:
+    """Consistent seed convention for HDF5 + index.jsonl: absent/null -> 0."""
+    v = meta.get("seed")
+    if isinstance(v, bool) or not isinstance(v, int):
+        return 0
+    return int(v)
+
+
+def _solver_of(meta: dict) -> dict:
+    s = meta.get("solver")
+    return s if isinstance(s, dict) else {}
+
+
 def _index_row(meta: dict, splits: dict) -> dict:
-    s = meta.get("solver") or {}
+    s = _solver_of(meta)
     return {
         "sample_id": meta["sample_id"],
         "shape_id": meta["shape_id"],
@@ -505,7 +580,7 @@ def _index_row(meta: dict, splits: dict) -> dict:
         "qa_status": (meta.get("qa") or {}).get("status"),
         "qa_reasons": (meta.get("qa") or {}).get("reasons", []),
         "created": meta.get("created"),
-        "seed": meta.get("seed"),
+        "seed": _seed_of(meta),
         "splits": {
             p: next(r["split"] for r in splits[p]["samples"]
                     if r["sample_id"] == meta["sample_id"])
@@ -557,7 +632,11 @@ def write_schema(out: Path, accepted: list[dict], rejected: list[dict],
                       "speeds (2 speeds: train min, test max; 1 speed: all "
                       "train)",
         },
-        "normalization": "meta/normalization.json (iid train split only)",
+        "normalization": (
+            "meta/normalization.json (iid train split only); "
+            "meta/normalization/<protocol>.json carries each protocol's "
+            "own train-only stats"
+        ),
         "counts": {
             "accepted": len(accepted),
             "rejected": len(rejected),
@@ -572,7 +651,10 @@ def write_schema(out: Path, accepted: list[dict], rejected: list[dict],
 
 def write_datasheet(out: Path, accepted: list[dict], rejected: list[dict],
                     rejected_reasons: dict, splits: dict, norm: dict,
-                    license_str: str, generator_version: str) -> None:
+                    license_str: str, generator_version: str, *,
+                    catalog_rows: list[dict] | None = None) -> None:
+    cat_sum = CAT.summarize_catalog(catalog_rows) if catalog_rows is not None \
+        else None
     fam_counts: dict[str, int] = {}
     fam_shapes: dict[str, set] = {}
     for m in accepted:
@@ -583,10 +665,10 @@ def write_datasheet(out: Path, accepted: list[dict], rejected: list[dict],
     azimuths = sorted({float(m["azimuth_deg"]) for m in accepted})
     res = [m["Re"] for m in accepted]
     hs = [float(m["L_ref_m"]) for m in accepted]
-    cells = [m["solver"].get("cells") for m in accepted
-             if m["solver"].get("cells") is not None]
-    iters = [m["solver"].get("iterations") for m in accepted
-             if m["solver"].get("iterations") is not None]
+    cells = [_solver_of(m).get("cells") for m in accepted
+             if _solver_of(m).get("cells") is not None]
+    iters = [_solver_of(m).get("iterations") for m in accepted
+             if _solver_of(m).get("iterations") is not None]
 
     def rng(vals, fmt="{:g}"):
         if not vals:
@@ -619,7 +701,9 @@ def write_datasheet(out: Path, accepted: list[dict], rejected: list[dict],
         "- **Pedestrian plane:** 160 x 128 at physical z = 1.5 m.",
         "",
         f"- **Samples:** {len(accepted)} accepted, {len(rejected)} rejected "
-        f"(excluded; reasons: {rejected_reasons or 'none'}).",
+        f"(excluded; reasons: {rejected_reasons or 'none'})"
+        + (f", {cat_sum['malformed']} malformed (catalog only)."
+           if cat_sum and cat_sum["malformed"] else "."),
         f"- **Unique shapes:** {sum(len(v) for v in fam_shapes.values())}; "
         f"**wind speeds (m/s):** {speeds}; "
         f"**azimuths (deg):** {azimuths}",
@@ -643,7 +727,12 @@ def write_datasheet(out: Path, accepted: list[dict], rejected: list[dict],
         "- `cases/<sample_id>.{npz,json}` — per-sample atomic artifacts.",
         "- `index.jsonl` — metadata scalars + split membership per sample.",
         "- `splits/{iid,shape_ood,yaw_ood,re_ood}.json` — split manifests.",
-        "- `meta/schema.json`, `meta/normalization.json`, `meta/datasheet.md`.",
+        "- `meta/schema.json`, `meta/normalization.json`, "
+        "`meta/normalization/<protocol>.json`, `meta/datasheet.md`.",
+        "- `catalog.jsonl` / `rejected.jsonl` — every case in `cases/` "
+        "(accepted, rejected, malformed) and the rejected subset.",
+        "- `manifest.json` — checksum manifest (`pack_id`, per-file sha256); "
+        "`FROZEN` pins a verified pack.",
         "",
         "## Splits",
         "",
@@ -665,10 +754,25 @@ def write_datasheet(out: Path, accepted: list[dict], rejected: list[dict],
         "",
         "## Normalization",
         "",
-        "`meta/normalization.json` holds train-split-only channel statistics "
-        f"({norm['n_samples']} samples). Fields are dimensionless; no "
-        "per-sample normalization is applied.",
+        "`meta/normalization.json` holds iid train-split-only channel "
+        f"statistics ({norm['n_samples']} samples); "
+        "`meta/normalization/<protocol>.json` holds stats computed strictly "
+        "from that protocol's own train split (no test-shape leakage). Fields "
+        "are dimensionless; no per-sample normalization is applied.",
         "",
+    ]
+    reasons_table = (cat_sum or {}).get("reasons") or rejected_reasons or {}
+    if reasons_table:
+        lines += [
+            "## Rejections",
+            "",
+            "| reason | rejected cases |",
+            "|---|---|",
+        ]
+        for reason, count in sorted(reasons_table.items()):
+            lines.append(f"| {reason} | {count} |")
+        lines.append("")
+    lines += [
         "## Limitations",
         "",
         "- **RANS-consistent, not experimental truth:** steady RANS k-omega "
@@ -723,198 +827,411 @@ def _require_h5py():
     return h5py
 
 
+def _has_pack_artifacts(out: Path) -> bool:
+    return (out / "wcc-aero-v1.h5").exists() or \
+        (out / MAN.MANIFEST_NAME).exists()
+
+
+def _write_abort_catalog(root: Path, out: Path, rows: list[dict]) -> None:
+    """Write catalog/rejected on a pack abort without disturbing an existing
+    valid pack in ``out``."""
+    same = root.resolve() == out.resolve()
+    if _has_pack_artifacts(out):
+        if not same:
+            CAT.write_catalog(root, rows)
+        else:
+            # The existing manifest hashes catalog.jsonl/rejected.jsonl, so
+            # rewriting them here would invalidate the published pack.
+            print(
+                f"pack: note: existing pack in {out} left untouched; "
+                "catalog/rejected not rewritten (manifest hashes them)",
+                file=sys.stderr,
+            )
+        return
+    CAT.write_catalog(root, rows)
+    if not same:
+        CAT.write_catalog(out, rows)
+
+
 def write_pack(root, out=None, *, seed: int = 0,
                generator_version: str | None = None,
-               license_str: str = "CC-BY-4.0") -> dict:
+               license_str: str = "CC-BY-4.0",
+               force: bool = False) -> dict:
     """Pack accepted cases under `<root>/cases/` into `<out>/` artifacts."""
     h5 = _require_h5py()
     root = Path(root)
     out = Path(out) if out is not None else root
+
+    frozen = MAN.is_frozen(out)
+    if frozen is not None and not force:
+        raise PackError(
+            f"{out} is frozen (pack_id {frozen.get('pack_id')}); "
+            "pass force=True to repack", 1,
+        )
+
+    cat_rows = CAT.build_catalog(root)
+    cat_sum = CAT.summarize_catalog(cat_rows)
+    malformed = [r for r in cat_rows if r["qa_status"] == "malformed"]
+    # Orphan NPZs (arrays written, metadata JSON missing = interrupted export)
+    # are reported in the catalog but never abort the pack: there is no
+    # metadata to pack. Every other malformed row aborts naming the row.
+    hard_malformed = [r for r in malformed if not CAT.is_orphan(r)]
+    if hard_malformed:
+        _write_abort_catalog(root, out, cat_rows)
+        r0 = hard_malformed[0]
+        raise PackError(
+            f"{len(hard_malformed)} malformed case(s) in cases/ "
+            f"(e.g. {r0['sample_id']}: {r0['error']})", 1,
+        )
+
     out.mkdir(parents=True, exist_ok=True)
+    with _fsutil.exclusive_lock(out / MAN.PACK_LOCK_NAME):
+        # Re-check under the lock (freeze uses the same lock).
+        frozen = MAN.is_frozen(out)
+        if frozen is not None and not force:
+            raise PackError(
+                f"{out} is frozen (pack_id {frozen.get('pack_id')}); "
+                "pass force=True to repack", 1,
+            )
+        scanned = read_cases(root)
+        accepted = scanned["accepted"]
+        rejected = scanned["rejected"]
+        npz_paths = scanned["npz_path"]
+        rejected_reasons = scanned["rejected_reasons"]
+        if not accepted:
+            _write_abort_catalog(root, out, cat_rows)
+            raise PackError(
+                f"no accepted samples in {root / 'cases'} "
+                f"({len(rejected)} rejected, {cat_sum['malformed']} "
+                "malformed); catalog written, no HDF5 pack written",
+                ZERO_ACCEPTED_EXIT,
+            )
+        if generator_version is None:
+            versions = sorted({m.get("generator_version", "dev")
+                               for m in accepted})
+            generator_version = versions[0] if len(versions) == 1 else \
+                "+".join(versions)
+        gen_ver = generator_version or "dev"
 
-    scanned = read_cases(root)
-    accepted = scanned["accepted"]
-    rejected = scanned["rejected"]
-    npz_paths = scanned["npz_path"]
-    rejected_reasons = scanned["rejected_reasons"]
-    if accepted and generator_version is None:
-        versions = sorted({m.get("generator_version", "dev") for m in accepted})
-        generator_version = versions[0] if len(versions) == 1 else \
-            "+".join(versions)
-    gen_ver = generator_version or "dev"
+        splits = build_splits(accepted, seed)
+        iid_split = {r["sample_id"]: r["split"]
+                     for r in splits["iid"]["samples"]}
+        train_ids = {
+            p: {r["sample_id"] for r in splits[p]["samples"]
+                if r["split"] == "train"}
+            for p in SPLIT_PROTOCOLS
+        }
+        empty_train = [p for p in SPLIT_PROTOCOLS if not train_ids[p]]
+        if empty_train:
+            _write_abort_catalog(root, out, cat_rows)
+            raise PackError(
+                f"no train samples for protocol(s) {', '.join(empty_train)} "
+                "(no iid-train samples when 'iid' is listed); cannot compute "
+                "train-only normalization (no HDF5 pack written)",
+                ZERO_ACCEPTED_EXIT,
+            )
 
-    splits = build_splits(accepted, seed)
-    iid_split = {r["sample_id"]: r["split"] for r in splits["iid"]["samples"]}
-
-    by_split = {s: [m for m in accepted if iid_split[m["sample_id"]] == s]
-                for s in SPLIT_NAMES}
-    pos_in_split = {}
-    for s in SPLIT_NAMES:
-        for i, m in enumerate(by_split[s]):
-            pos_in_split[m["sample_id"]] = (s, i)
-
-    norm_acc = make_normalization()
-    n_train = 0
-    norm = None
-
-    h5_path = out / "wcc-aero-v1.h5"
-    tmp = h5_path.with_name(h5_path.name + ".tmp")
-    if tmp.exists():
-        tmp.unlink()
-    with h5.File(tmp, "w") as f:
-        # ---- preallocate split field datasets
-        # One dtype per array across ALL accepted samples (promotion of the
-        # per-sample NPZ dtypes), so /train/k and /val/k can never disagree.
-        global_dtypes: dict[str, np.dtype] = {}
-        for name in FIXED_ARRAYS:
-            dts = sorted({str(_npz_dtype(npz_paths[m["sample_id"]], name))
-                          for m in accepted})
-            global_dtypes[name] = (np.result_type(*[np.dtype(d) for d in dts])
-                                   if dts else np.dtype("float16"))
-        dsets: dict[str, dict[str, object]] = {s: {} for s in SPLIT_NAMES}
+        by_split = {s: [m for m in accepted if iid_split[m["sample_id"]] == s]
+                    for s in SPLIT_NAMES}
+        pos_in_split = {}
         for s in SPLIT_NAMES:
-            grp = f.create_group(s)
-            metas_s = by_split[s]
-            grp.attrs["n_samples"] = len(metas_s)
-            grp.attrs["sample_ids"] = _h5_json([m["sample_id"] for m in metas_s])
-            if not metas_s:
-                continue
-            for name in FIXED_ARRAYS:
-                sample_shape = channel_shape(name)
-                dtype = global_dtypes[name]
-                ds = grp.create_dataset(
-                    name,
-                    shape=(len(metas_s),) + sample_shape,
-                    dtype=dtype,
-                    chunks=(1,) + sample_shape,
-                    compression="gzip",
-                    compression_opts=4,
-                    shuffle=True,
+            for i, m in enumerate(by_split[s]):
+                pos_in_split[m["sample_id"]] = (s, i)
+
+        norm_accs = {p: make_normalization() for p in SPLIT_PROTOCOLS}
+        train_counts = {p: 0 for p in SPLIT_PROTOCOLS}
+
+        staging = out / f".staging-{uuid.uuid4().hex}"
+        staging.mkdir(parents=True)
+        try:
+            h5_path = staging / "wcc-aero-v1.h5"
+            with h5.File(h5_path, "w") as f:
+                # ---- preallocate split field datasets
+                # One dtype per array across ALL accepted samples (promotion
+                # of the per-sample NPZ dtypes), so /train/k and /val/k can
+                # never disagree.
+                global_dtypes: dict[str, np.dtype] = {}
+                for name in FIXED_ARRAYS:
+                    dts = sorted({str(_npz_dtype(npz_paths[m["sample_id"]], name))
+                                  for m in accepted})
+                    global_dtypes[name] = (
+                        np.result_type(*[np.dtype(d) for d in dts])
+                        if dts else np.dtype("float16")
+                    )
+                dsets: dict[str, dict[str, object]] = {
+                    s: {} for s in SPLIT_NAMES
+                }
+                for s in SPLIT_NAMES:
+                    grp = f.create_group(s)
+                    metas_s = by_split[s]
+                    grp.attrs["n_samples"] = len(metas_s)
+                    grp.attrs["sample_ids"] = _h5_json(
+                        [m["sample_id"] for m in metas_s]
+                    )
+                    if not metas_s:
+                        continue
+                    for name in FIXED_ARRAYS:
+                        sample_shape = channel_shape(name)
+                        dtype = global_dtypes[name]
+                        ds = grp.create_dataset(
+                            name,
+                            shape=(len(metas_s),) + sample_shape,
+                            dtype=dtype,
+                            chunks=(1,) + sample_shape,
+                            compression="gzip",
+                            compression_opts=4,
+                            shuffle=True,
+                            track_times=False,
+                        )
+                        dsets[s][name] = ds
+
+                geometry_grp = f.create_group("geometry")
+
+                # ---- stream samples: fill arrays, geometry, train stats
+                for m in accepted:
+                    sid = m["sample_id"]
+                    with np.load(npz_paths[sid], allow_pickle=False) as z:
+                        arrays = {k: np.array(z[k]) for k in z.files}
+                    errors = array_contract_errors(arrays)
+                    if errors:
+                        raise PackError(
+                            f"{sid}: array contract violation: {errors}", 1
+                        )
+                    s, i = pos_in_split[sid]
+                    for name in FIXED_ARRAYS:
+                        ds = dsets[s][name]
+                        ds[i] = arrays[name].astype(ds.dtype, copy=False)
+                    g = geometry_grp.create_group(sid)
+                    for gname, chunk_n in (("vertices", 1024), ("faces", 2048),
+                                           ("surface", 1024)):
+                        arr = arrays[gname]
+                        g.create_dataset(
+                            gname,
+                            data=arr,
+                            chunks=(min(chunk_n, max(1, arr.shape[0])),
+                                    arr.shape[1]),
+                            compression="gzip",
+                            compression_opts=4,
+                            shuffle=True,
+                            track_times=False,
+                        )
+                    for proto in SPLIT_PROTOCOLS:
+                        if sid in train_ids[proto]:
+                            normalization_update(
+                                norm_accs[proto], arrays, m["log10_re"]
+                            )
+                            train_counts[proto] += 1
+
+                norms = {
+                    p: normalization_finish(
+                        norm_accs[p], train_counts[p], protocol=p,
+                        sample_ids=sorted(train_ids[p]),
+                    )
+                    for p in SPLIT_PROTOCOLS
+                }
+                norm = norms["iid"]
+
+                # ---- index (all accepted samples, sorted by sample_id)
+                idx = f.create_group("index")
+                str_dt = h5.string_dtype(encoding="utf-8")
+                cols = {name: [] for name in INDEX_FIELDS}
+                for m in accepted:
+                    s = _solver_of(m)
+                    cols["sample_id"].append(m["sample_id"])
+                    cols["shape_id"].append(m["shape_id"])
+                    cols["shape_family"].append(m["shape_family"])
+                    cols["Re"].append(_fnum(m.get("Re")))
+                    cols["log10_re"].append(_fnum(m.get("log10_re")))
+                    cols["wind_speed"].append(_fnum(m.get("wind_speed_mps")))
+                    cols["L_ref"].append(_fnum(m.get("L_ref_m")))
+                    cols["azimuth"].append(_fnum(m.get("azimuth_deg")))
+                    cols["cd"].append(_fnum(s.get("cd")))
+                    cols["cl"].append(_fnum(s.get("cl")))
+                    cols["iterations"].append(_fnum(s.get("iterations")))
+                    cols["residual_U"].append(
+                        _fnum((s.get("residuals_final") or {}).get("U"))
+                    )
+                    cols["residual_p"].append(
+                        _fnum((s.get("residuals_final") or {}).get("p"))
+                    )
+                    cols["cells"].append(_fnum(s.get("cells")))
+                    cols["seed"].append(_seed_of(m))
+                    cols["status"].append((m.get("qa") or {}).get("status", ""))
+                    cols["split_iid"].append(iid_split[m["sample_id"]])
+                    cols["ped_z_H"].append(
+                        _fnum(C.PED_Z_M / float(m["L_ref_m"]))
+                    )
+                idx.create_dataset(
+                    "sample_id",
+                    data=np.array(cols["sample_id"], dtype=object),
+                    dtype=str_dt, track_times=False,
+                )
+                idx.create_dataset(
+                    "shape_id",
+                    data=np.array(cols["shape_id"], dtype=object),
+                    dtype=str_dt, track_times=False,
+                )
+                idx.create_dataset(
+                    "shape_family",
+                    data=np.array(cols["shape_family"], dtype=object),
+                    dtype=str_dt, track_times=False,
+                )
+                idx.create_dataset(
+                    "status",
+                    data=np.array(cols["status"], dtype=object),
+                    dtype=str_dt, track_times=False,
+                )
+                idx.create_dataset(
+                    "split_iid",
+                    data=np.array(cols["split_iid"], dtype=object),
+                    dtype=str_dt, track_times=False,
+                )
+                for name in ("Re", "log10_re", "wind_speed", "L_ref", "azimuth",
+                             "cd", "cl", "iterations", "residual_U",
+                             "residual_p", "cells", "ped_z_H"):
+                    idx.create_dataset(
+                        name,
+                        data=np.array(cols[name], dtype=np.float64),
+                        track_times=False,
+                    )
+                idx.create_dataset(
+                    "seed", data=np.array(cols["seed"], dtype=np.int64),
                     track_times=False,
                 )
-                dsets[s][name] = ds
 
-        geometry_grp = f.create_group("geometry")
+                # ---- /meta attrs
+                mg = f.create_group("meta")
+                grid = dataset_grid()
+                mg.attrs["schema"] = C.SCHEMA_VERSION
+                mg.attrs["grid"] = _h5_json(grid)
+                mg.attrs["frame"] = _h5_json(grid["frame"])
+                mg.attrs["normalization"] = _h5_json(norm)
+                mg.attrs["channels"] = _h5_json(C.CHANNELS)
+                mg.attrs["license"] = license_str
+                mg.attrs["generator"] = _h5_json({
+                    "generator_version": gen_ver,
+                    "pack_version": PACK_VERSION,
+                    "seed": int(seed),
+                })
+                mg.attrs["counts"] = _h5_json({
+                    "accepted": len(accepted),
+                    "rejected": len(rejected),
+                    "rejected_reasons": rejected_reasons,
+                    "splits": {p: splits[p]["counts"]
+                               for p in SPLIT_PROTOCOLS},
+                })
 
-        # ---- stream samples: fill arrays, geometry, train-only stats
-        for m in accepted:
-            sid = m["sample_id"]
-            with np.load(npz_paths[sid], allow_pickle=False) as z:
-                arrays = {k: np.array(z[k]) for k in z.files}
-            errors = array_contract_errors(arrays)
-            if errors:
-                raise ValueError(f"{sid}: array contract violation: {errors}")
-            s, i = pos_in_split[sid]
-            for name in FIXED_ARRAYS:
-                ds = dsets[s][name]
-                ds[i] = arrays[name].astype(ds.dtype, copy=False)
-            g = geometry_grp.create_group(sid)
-            for name, chunk_n in (("vertices", 1024), ("faces", 2048),
-                                  ("surface", 1024)):
-                arr = arrays[name]
-                g.create_dataset(
-                    name,
-                    data=arr,
-                    chunks=(min(chunk_n, max(1, arr.shape[0])), arr.shape[1]),
-                    compression="gzip",
-                    compression_opts=4,
-                    shuffle=True,
-                    track_times=False,
+            # ---- sidecar artifacts into the staging dir
+            rows = [_index_row(m, splits) for m in accepted]
+            lines = [json.dumps(r, sort_keys=True, separators=(",", ":"),
+                                allow_nan=False) for r in rows]
+            _atomic_write_text(
+                staging / "index.jsonl",
+                "\n".join(lines) + ("\n" if lines else ""),
+            )
+            for protocol in SPLIT_PROTOCOLS:
+                _atomic_write_json(
+                    staging / "splits" / f"{protocol}.json",
+                    splits[protocol],
                 )
-            if s == "train":
-                normalization_update(norm_acc, arrays, m["log10_re"])
-                n_train += 1
+                _atomic_write_json(
+                    staging / "meta" / "normalization" / f"{protocol}.json",
+                    norms[protocol],
+                )
+            _atomic_write_json(staging / "meta" / "normalization.json", norm)
+            write_schema(staging, accepted, rejected, rejected_reasons, splits,
+                         license_str, gen_ver, seed)
+            write_datasheet(staging, accepted, rejected, rejected_reasons,
+                            splits, norm, license_str, gen_ver,
+                            catalog_rows=cat_rows)
+            write_readme(staging)
+            CAT.write_catalog(staging, cat_rows)
 
-        norm = normalization_finish(norm_acc, n_train)
+            counts = {
+                "accepted": len(accepted),
+                "rejected": len(rejected),
+                "rejected_reasons": rejected_reasons,
+                "malformed": cat_sum["malformed"],
+                "splits": {p: splits[p]["counts"] for p in SPLIT_PROTOCOLS},
+            }
+            h5_summary = {
+                "path": "wcc-aero-v1.h5",
+                "datasets": {name: str(global_dtypes[name])
+                             for name in FIXED_ARRAYS},
+                "sample_shapes": {name: list(channel_shape(name))
+                                  for name in FIXED_ARRAYS},
+                "chunk": "one sample: (1, ...)",
+                "compression": {"name": "gzip", "level": 4, "shuffle": True},
+                "track_times": False,
+                "geometry_arrays": list(GEOMETRY_ARRAYS),
+                "index_fields": list(INDEX_FIELDS),
+                "split_counts": {s: len(by_split[s]) for s in SPLIT_NAMES},
+            }
+            man = MAN.build_manifest(
+                staging, counts=counts, seed=seed,
+                generator_version=gen_ver, license_str=license_str,
+                h5_summary=h5_summary, pack_version=PACK_VERSION,
+            )
+            MAN.write_manifest(staging, man)
 
-        # ---- index (all accepted samples, sorted by sample_id)
-        idx = f.create_group("index")
-        str_dt = h5.string_dtype(encoding="utf-8")
-        n = len(accepted)
-        cols = {name: [] for name in INDEX_FIELDS}
-        for m in accepted:
-            s = m.get("solver") or {}
-            cols["sample_id"].append(m["sample_id"])
-            cols["shape_id"].append(m["shape_id"])
-            cols["shape_family"].append(m["shape_family"])
-            cols["Re"].append(_fnum(m.get("Re")))
-            cols["log10_re"].append(_fnum(m.get("log10_re")))
-            cols["wind_speed"].append(_fnum(m.get("wind_speed_mps")))
-            cols["L_ref"].append(_fnum(m.get("L_ref_m")))
-            cols["azimuth"].append(_fnum(m.get("azimuth_deg")))
-            cols["cd"].append(_fnum(s.get("cd")))
-            cols["cl"].append(_fnum(s.get("cl")))
-            cols["iterations"].append(_fnum(s.get("iterations")))
-            cols["residual_U"].append(_fnum((s.get("residuals_final") or {}).get("U")))
-            cols["residual_p"].append(_fnum((s.get("residuals_final") or {}).get("p")))
-            cols["cells"].append(_fnum(s.get("cells")))
-            cols["seed"].append(int(m.get("seed", 0)))
-            cols["status"].append((m.get("qa") or {}).get("status", ""))
-            cols["split_iid"].append(iid_split[m["sample_id"]])
-            cols["ped_z_H"].append(_fnum(C.PED_Z_M / float(m["L_ref_m"])))
-        idx.create_dataset("sample_id", data=np.array(cols["sample_id"], dtype=object),
-                           dtype=str_dt, track_times=False)
-        idx.create_dataset("shape_id", data=np.array(cols["shape_id"], dtype=object),
-                           dtype=str_dt, track_times=False)
-        idx.create_dataset("shape_family",
-                           data=np.array(cols["shape_family"], dtype=object),
-                           dtype=str_dt, track_times=False)
-        idx.create_dataset("status", data=np.array(cols["status"], dtype=object),
-                           dtype=str_dt, track_times=False)
-        idx.create_dataset("split_iid",
-                           data=np.array(cols["split_iid"], dtype=object),
-                           dtype=str_dt, track_times=False)
-        for name in ("Re", "log10_re", "wind_speed", "L_ref", "azimuth",
-                     "cd", "cl", "iterations", "residual_U", "residual_p",
-                     "cells", "ped_z_H"):
-            idx.create_dataset(name, data=np.array(cols[name], dtype=np.float64),
-                               track_times=False)
-        idx.create_dataset("seed", data=np.array(cols["seed"], dtype=np.int64),
-                           track_times=False)
-        del n
+            existing = None
+            if (out / MAN.MANIFEST_NAME).is_file():
+                try:
+                    existing = MAN.read_manifest(out)
+                except (OSError, ValueError):
+                    existing = None
+            if (isinstance(existing, dict)
+                    and existing.get("pack_id") == man["pack_id"]
+                    and MAN.verify_manifest(out, check_frozen=False)["ok"]):
+                # identical pack already published — nothing to move, but keep
+                # the source root's catalog fresh when --out != --root
+                if root.resolve() != out.resolve():
+                    CAT.write_catalog(root, cat_rows)
+                return {
+                    "accepted": len(accepted),
+                    "rejected": len(rejected),
+                    "malformed": cat_sum["malformed"],
+                    "rejected_reasons": rejected_reasons,
+                    "splits": {p: splits[p]["counts"]
+                               for p in SPLIT_PROTOCOLS},
+                    "pack_id": man["pack_id"],
+                    "skipped": True,
+                    "out": str(out),
+                    "h5": str(out / "wcc-aero-v1.h5"),
+                }
 
-        # ---- /meta attrs
-        mg = f.create_group("meta")
-        grid = dataset_grid()
-        mg.attrs["schema"] = C.SCHEMA_VERSION
-        mg.attrs["grid"] = _h5_json(grid)
-        mg.attrs["frame"] = _h5_json(grid["frame"])
-        mg.attrs["normalization"] = _h5_json(norm)
-        mg.attrs["channels"] = _h5_json(C.CHANNELS)
-        mg.attrs["license"] = license_str
-        mg.attrs["generator"] = _h5_json({
-            "generator_version": gen_ver,
-            "pack_version": PACK_VERSION,
-            "seed": int(seed),
-        })
-        mg.attrs["counts"] = _h5_json({
-            "accepted": len(accepted),
-            "rejected": len(rejected),
-            "rejected_reasons": rejected_reasons,
-            "splits": {p: splits[p]["counts"] for p in SPLIT_PROTOCOLS},
-        })
-    os.replace(tmp, h5_path)
+            # ---- publish: artifacts first, manifest LAST (commit marker).
+            # A crash mid-publish leaves the old manifest mismatching the new
+            # artifacts, which verify_manifest detects; a repack repairs it.
+            for rel in MAN.artifact_paths():
+                dst = out / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(staging / rel, dst)
+            os.replace(staging / MAN.MANIFEST_NAME,
+                       out / MAN.MANIFEST_NAME)
+            # A forced repack over a frozen pack drops the stale FROZEN marker
+            # (it pinned the previous pack_id/hash). Done after the manifest
+            # swap so a crash before this point is still caught by verify.
+            frozen_marker = out / MAN.FROZEN_NAME
+            if frozen_marker.exists():
+                frozen_marker.unlink()
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
 
-    # ---- sidecar artifacts (all deterministic)
-    rows = [_index_row(m, splits) for m in accepted]
-    lines = [json.dumps(r, sort_keys=True, separators=(",", ":"),
-                        allow_nan=False) for r in rows]
-    _atomic_write_text(out / "index.jsonl", "\n".join(lines) + ("\n" if lines else ""))
-    for protocol in SPLIT_PROTOCOLS:
-        _atomic_write_json(out / "splits" / f"{protocol}.json", splits[protocol])
-    _atomic_write_json(out / "meta" / "normalization.json", norm)
-    write_schema(out, accepted, rejected, rejected_reasons, splits, license_str,
-                 gen_ver, seed)
-    write_datasheet(out, accepted, rejected, rejected_reasons, splits, norm,
-                    license_str, gen_ver)
-    write_readme(out)
+    if root.resolve() != out.resolve():
+        CAT.write_catalog(root, cat_rows)
+
     return {
         "accepted": len(accepted),
         "rejected": len(rejected),
+        "malformed": cat_sum["malformed"],
         "rejected_reasons": rejected_reasons,
         "splits": {p: splits[p]["counts"] for p in SPLIT_PROTOCOLS},
+        "pack_id": man["pack_id"],
+        "skipped": False,
         "out": str(out),
-        "h5": str(h5_path),
+        "h5": str(out / "wcc-aero-v1.h5"),
     }
 
 
@@ -932,13 +1249,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--generator-version", default=None)
     ap.add_argument("--license", default="CC-BY-4.0", dest="license_str")
+    ap.add_argument("--force", action="store_true",
+                    help="repack even if the output directory is FROZEN")
     args = ap.parse_args(argv)
     try:
         summary = write_pack(
             args.root, args.out, seed=args.seed,
             generator_version=args.generator_version,
             license_str=args.license_str,
+            force=args.force,
         )
+    except PackError as exc:
+        print(f"pack: error: {exc}", file=sys.stderr)
+        return exc.exit_code
     except (ValueError, RuntimeError) as exc:
         print(f"pack: error: {exc}", file=sys.stderr)
         return 1
@@ -946,7 +1269,8 @@ def main(argv: list[str] | None = None) -> int:
           + (f" ({summary['rejected_reasons']})" if summary["rejected"] else ""))
     for p, c in summary["splits"].items():
         print(f"  {p}: train={c['train']} val={c['val']} test={c['test']}")
-    print(f"  wrote {summary['h5']}")
+    print(f"  {'unchanged' if summary.get('skipped') else 'wrote'} "
+          f"{summary['h5']}  pack_id={summary['pack_id']}")
     return 0
 
 
